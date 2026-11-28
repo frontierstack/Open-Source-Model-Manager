@@ -77,6 +77,14 @@ function create(deps) {
                 if (config.data && Array.isArray(config.data.stop) && config.data.stop.length > 4) {
                     config.data = { ...config.data, stop: config.data.stop.slice(0, 4) };
                 }
+                // Requests carry our instance name (Qwen3.8-Flash-Next-UD-Q2_0), but
+                // Strata serves its own id (qwen3.8-flash-next-unsloth-ud-q2_0) and
+                // rejects other Strata-looking names with a 404. Each container
+                // serves exactly one model, so leave the name out and let it answer.
+                if (config.data && typeof config.data === 'object' && typeof config.data.model === 'string') {
+                    const { model: _instanceName, ...rest } = config.data;
+                    config.data = rest;
+                }
             }
         } catch (_) { /* relative URL: not an engine */ }
         return config;
