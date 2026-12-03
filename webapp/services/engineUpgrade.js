@@ -184,9 +184,16 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
         restoring = true;
         try {
             const data = JSON.parse(fs.readFileSync(RESTORE_FILE, 'utf8'));
+            // The file is written before the unload and the helper start, so the
+            // status on disk may still be the PREVIOUS run's "succeeded". Wait
+            // until this run has written its own status (with a stale-file escape
+            // after 6 h so a helper that never started cannot strand the model).
+            const ranSince = (st?.updatedAt || 0) * 1000 >= (data.at || 0);
+            if (!ranSince && Date.now() - (data.at || 0) < 6 * 3600 * 1000) return;
+            // An instance still in the registry is still stopping: retry next tick.
+            if ((data.instances || []).some(o => modelInstances.has(o.name))) return;
             fs.unlinkSync(RESTORE_FILE);
             for (const opts of data.instances || []) {
-                if (modelInstances.has(opts.name)) continue;
                 try {
                     await engineManager.createStrataInstance(opts);
                     log(`Loading ${opts.name} again on Strata ${engineManager.engineVersion('strata')}`, 'success');
