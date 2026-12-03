@@ -2868,6 +2868,10 @@ let systemModelRoles = { primary: '', secondary: '', mode: 'auto', firstPass: tr
 async function roleModelExists(name) {
     if (!name) return true;
     if (modelInstances.has(name)) return true;
+    // Strata models have no /models/<name> folder (weights live in its own data
+    // dir) and are named from a fixed catalog; unloading one must not wipe it.
+    const strataNames = new Set(['Qwen3.8-Flash-Next', ...Object.values(engineRouter.FLASH_NEXT_SIZES || {}).map(s => s.name).filter(Boolean)]);
+    if (strataNames.has(name)) return true;
     const candidates = [];
     if (isValidModelName(name)) candidates.push(path.join('/models', name));
     if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(name)) candidates.push(path.join('/hf-cache/hub', 'models--' + name.replace('/', '--')));
