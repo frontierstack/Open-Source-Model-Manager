@@ -5,12 +5,15 @@
 #   sudo ./scripts/engine-upgrade.sh [--engine E] check     # is a newer release out?
 #   sudo ./scripts/engine-upgrade.sh [--engine E] upgrade [--version X] [--force] [--if-newer]
 #   sudo ./scripts/engine-upgrade.sh [--engine E] rollback
+#   sudo ./scripts/engine-upgrade.sh upgrade-all [--force]   # every installed engine with a newer release
 #   sudo ./scripts/engine-upgrade.sh effective-ref [llamacpp|sglang]
 #
 # E = llamacpp (default) | strata | vllm | sglang. Nothing replaces the working
 # engine until the new one has passed its test:
 #   llamacpp  build modelserver-llamacpp:next at the release, run :next and
-#             :latest on the same small GGUF and card; the new one must answer,
+#             :latest on the same GGUF (any model under models/, the smallest
+#             first; on one card when it fits, else split over the cards, else
+#             the GPUs + RAM, else the CPU); the new one must answer,
 #             make a valid tool call when the old one can, and decode at least
 #             UPGRADE_MIN_SPEED_RATIO (0.85) as fast
 #   strata    pull the release image, run the old and the new image on the real
@@ -21,6 +24,9 @@
 #             model is kept on this server to compare with)
 #   sglang    build modelserver-sglang:next on the release base image with our
 #             patches; it must import and start its server help (same reason)
+# --force installs the new version whatever the test says (and without a test
+# when none can run: no GGUF, a Strata model loaded); the verdict is still
+# recorded. update.sh uses it: an unattended update always upgrades.
 # Promotion keeps a rollback point: llama.cpp / SGLang tag :latest as
 # :pre-<version>; Strata / vLLM keep the previous image and record the version
 # in the override file the webapp, engines.sh and update.sh read
@@ -261,43 +267,73 @@ PROMPT_PROSE='Explain in three short paragraphs why the sky is blue.'
 TOOL_REQ='{"messages":[{"role":"user","content":"What is the weather in Paris right now? Use the tool."}],"tools":[{"type":"function","function":{"name":"get_weather","description":"Current weather for a city","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}],"max_tokens":300,"temperature":0,"chat_template_kwargs":{"enable_thinking":false}}'
 
 # ---- llama.cpp test harness -----------------------------------------------------
-# Smallest usable single-file GGUF between 1 and 12 GB (no mmproj, no split
-# parts after the first). Prints "<size_bytes> <path relative to MODELS_DIR>".
-pick_test_model() {
-    find "$MODELS_DIR" -path "$MODELS_DIR/.modelserver" -prune -o -type f -name '*.gguf' -size +1000M -size -12000M -printf '%s %P\n' 2>/dev/null \
-        | grep -viE 'mmproj|-0000[2-9]-of-|-000[1-9][0-9]-of-' | sort -n | head -1
+# Any chat GGUF under the models directory will do. The smallest one is tried
+# first (fastest to load), preferring files of 1 GB and up (smaller ones are
+# usually draft / embedding helpers). A split model counts with all its parts
+# and is passed by its first part. Prints "<size_bytes> <path relative to
+# MODELS_DIR>" per candidate, best first.
+list_test_models() {
+    find "$MODELS_DIR" \( -path "$MODELS_DIR/.modelserver" -o -path "$MODELS_DIR/.strata-data" \) -prune -o -type f -name '*.gguf' -size +100M -printf '%s %P\n' 2>/dev/null \
+        | grep -viE 'mmproj|embed|rerank|vocab|-0000[2-9]-of-|-000[1-9][0-9]-of-' \
+        | while read -r size rel; do
+            # First part of a split model: add up every part.
+            if [[ "$rel" =~ -00001-of-([0-9]{5})\.gguf$ ]]; then
+                local base="${rel%-00001-of-*}" total=0 f
+                for f in "$MODELS_DIR/$base"-*-of-"${BASH_REMATCH[1]}".gguf; do
+                    [ -f "$f" ] && total=$(( total + $(stat -c %s "$f") ))
+                done
+                size=$total
+            fi
+            local small=1; [ "$size" -ge 1073741824 ] && small=0
+            echo "$small $size $rel"
+        done | sort -k1,1n -k2,2n | cut -d' ' -f2-
 }
+pick_test_model() { list_test_models | head -1; }
 
-# GPU index with room for the model, or "cpu".
+# Where to run a model that needs <need_mb> MB: the GPU with the most room when
+# it fits on one card ("<index>"), every card when it fits across them ("all"),
+# else "fit" (every card, llama.cpp keeps what does not fit in RAM). "cpu" when
+# no GPU is visible.
 pick_device() {
-    local need_mb="$1" image="$2" idx total used best="" best_free=0
+    local need_mb="$1" image="$2" idx total used best="" best_free=0 sum=0 n=0
     while IFS=',' read -r idx total used; do
         idx=${idx// /}; total=${total// /}; used=${used// /}
         [ -z "$idx" ] && continue
-        local free=$(( total - used ))
+        local free=$(( total - used )); n=$(( n + 1 )); sum=$(( sum + free ))
         if [ "$free" -ge "$need_mb" ] && [ "$free" -gt "$best_free" ]; then best="$idx"; best_free="$free"; fi
     done < <(docker run --rm --gpus all --entrypoint nvidia-smi "$image" \
         --query-gpu=index,memory.total,memory.used --format=csv,noheader,nounits 2>/dev/null)
-    echo "${best:-cpu}"
+    if [ -n "$best" ]; then echo "$best"
+    elif [ "$n" -gt 1 ] && [ "$sum" -ge "$need_mb" ]; then echo all
+    elif [ "$n" -gt 0 ]; then echo fit
+    else echo cpu; fi
 }
+device_label() { case "$1" in cpu) echo "the CPU" ;; all) echo "all GPUs" ;; fit) echo "the GPUs + RAM" ;; *) echo "GPU $1" ;; esac; }
 
-# test_image <image> <tag-label> <model-rel> <device> → prints a JSON object
+# test_image <image> <tag-label> <model-rel> <device> [size-bytes] → prints a JSON object
 test_image() {
-    local image="$1" label="$2" model="$3" device="$4"
+    local image="$1" label="$2" model="$3" device="$4" size="${5:-0}"
     local name="lcb-upgrade-$label-$$"
     # The binary links libcuda, so even a CPU run needs the driver mounted;
     # no device is made visible then.
     local -a gpu=(--gpus all -e CUDA_VISIBLE_DEVICES=-1) ngl=(-ngl 0)
-    if [ "$device" != cpu ]; then gpu=(--gpus "device=$device"); ngl=(-ngl 999); fi
+    case "$device" in
+        cpu) ;;
+        all) gpu=(--gpus all); ngl=(-ngl 999) ;;
+        fit) gpu=(--gpus all); ngl=() ;;          # llama.cpp fits what it can on the cards
+        *)   gpu=(--gpus "device=$device"); ngl=(-ngl 999) ;;
+    esac
+    # Loading takes longer for big models (and from RAM): 6 min + 20 s per GB.
+    local tries=$(( 120 + size / 1073741824 * 7 ))
     docker rm -f "$name" > /dev/null 2>&1 || true
     if ! docker run -d --name "$name" "${gpu[@]}" -v "$MODELS_DIR:/models:ro" \
             --entrypoint llama-server "$image" \
-            -m "/models/$model" --host 127.0.0.1 --port "$TEST_PORT" -c 4096 "${ngl[@]}" \
+            -m "/models/$model" --host 127.0.0.1 --port "$TEST_PORT" -c 4096 "${ngl[@]+"${ngl[@]}"}" \
             --jinja > /dev/null 2>>"$LOG_FILE"; then
         echo '{"ok":false,"error":"container did not start"}'; return
     fi
     local i healthy=false
-    for i in $(seq 1 120); do
+    for i in $(seq 1 "$tries"); do
         if ! docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null | grep -q true; then break; fi
         if docker exec "$name" curl -fs "http://127.0.0.1:$TEST_PORT/health" > /dev/null 2>&1; then healthy=true; break; fi
         sleep 3
@@ -309,9 +345,9 @@ test_image() {
     fi
     local req='{"messages":[{"role":"user","content":"PROMPT"}],"max_tokens":200,"temperature":0,"cache_prompt":false,"chat_template_kwargs":{"enable_thinking":false}}'
     local r1 r2 r3
-    r1=$(docker exec "$name" curl -s --max-time 300 "http://127.0.0.1:$TEST_PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "${req/PROMPT/$PROMPT_CODE}")
-    r2=$(docker exec "$name" curl -s --max-time 300 "http://127.0.0.1:$TEST_PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "${req/PROMPT/$PROMPT_PROSE}")
-    r3=$(docker exec "$name" curl -s --max-time 300 "http://127.0.0.1:$TEST_PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "$TOOL_REQ")
+    r1=$(docker exec "$name" curl -s --max-time 600 "http://127.0.0.1:$TEST_PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "${req/PROMPT/$PROMPT_CODE}")
+    r2=$(docker exec "$name" curl -s --max-time 600 "http://127.0.0.1:$TEST_PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "${req/PROMPT/$PROMPT_PROSE}")
+    r3=$(docker exec "$name" curl -s --max-time 600 "http://127.0.0.1:$TEST_PORT/v1/chat/completions" -H 'Content-Type: application/json' -d "$TOOL_REQ")
     docker rm -f "$name" > /dev/null 2>&1
     judge "$r1" "$r2" "$r3" 0 0
 }
@@ -427,10 +463,28 @@ cmd_check() {
     echo "$LABEL $cur is current."; return 1
 }
 
+# One line per finished run (installed, failed, rolled back) for the console's history.
+history_add() {   # history_add <state> <message>
+    python3 - "$STATE_DIR/history.jsonl" "$ENGINE" "$1" "$FROM_VER" "$TARGET" "$2" "$([ -n "${WARNING:-}" ] && echo true || echo false)" "${VERDICT:-}" <<'PY'
+import json, sys, time
+path, eng, state, frm, tgt, msg, forced, verdict = sys.argv[1:9]
+rec = {"engine": eng, "state": state, "from": frm, "target": tgt, "message": msg, "at": int(time.time())}
+if forced == "true": rec["forced"] = True
+if verdict: rec["verdict"] = verdict
+try:
+    lines = open(path).read().splitlines()[-199:]
+except Exception:
+    lines = []
+lines.append(json.dumps(rec))
+open(path, "w").write("\n".join(lines) + "\n")
+PY
+}
+
 fail() {
     local msg="$1"
     log "FAILED: $msg"
     status failed "$msg" "\"error\":$(json_str "$msg")${KEEP:+,$KEEP}"
+    history_add failed "$msg"
     return 1
 }
 
@@ -459,7 +513,7 @@ cmd_upgrade() {
     : > "$LOG_FILE"
     local prev_rollback; prev_rollback=$(prev_field rollbackTag)
     KEEP=""; [ -n "$prev_rollback" ] && KEEP="\"rollbackTag\":$(json_str "$prev_rollback")"
-    log "Upgrading $LABEL ${FROM_VER:-?} -> $TARGET"
+    log "Upgrading $LABEL ${FROM_VER:-?} -> $TARGET$([ "$force" = true ] && echo ' (--force: installed whatever the test says)')"
     local free; free=$(free_gb); [ -z "$free" ] && free=$(df -BG --output=avail "$PROJECT_DIR" | tail -1 | tr -dc '0-9')
     if [ "${free:-0}" -lt "$MIN_FREE_GB" ]; then fail "Not enough disk: ${MIN_FREE_GB} GB needed, ${free} GB free"; return 1; fi
 
@@ -476,12 +530,18 @@ decide() {   # decide <new-json> <old-json> <force> <extra-test-fields>
     local new="$1" old="$2" force="$3" extra="$4" v
     v=$(verdict "$new" "$old")
     log "Verdict: $v"
+    VERDICT="$v"
     TEST_JSON="\"test\":{${extra:+$extra,}\"new\":$new,\"old\":$old,\"verdict\":$(json_str "$v")}"
     case "$v" in
         OK*) return 0 ;;
-        SLOW*) if [ "$force" != true ]; then fail "${v#SLOW } (use --force to install anyway)"; return 1; fi; return 0 ;;
-        *) fail "${v#FAIL }"; return 1 ;;
     esac
+    if [ "$force" = true ]; then
+        log "WARNING: the test did not pass (${v#* }); installing anyway because of --force. Roll back with: sudo ./scripts/engine-upgrade.sh --engine $ENGINE rollback"
+        WARNING="Installed although the test did not pass: ${v#* }"
+        return 0
+    fi
+    fail "${v#* } (use --force to install anyway)"
+    return 1
 }
 
 upgrade_llamacpp() {
@@ -502,19 +562,26 @@ upgrade_llamacpp() {
     pick=$(pick_test_model)
     TEST_JSON=""
     if [ -z "$pick" ]; then
-        if [ "$force" != true ]; then fail "No GGUF between 1 and 12 GB under $MODELS_DIR to test with (use --force to skip the test)"; return 1; fi
-        log "No test model found; --force given, skipping the comparison."
+        if [ "$force" != true ]; then fail "No GGUF model under $MODELS_DIR to test with (use --force to install without a test)"; return 1; fi
+        log "No GGUF model found; --force given, installing without the comparison."
+        WARNING="Installed without a test: no GGUF model on this server"
     else
         size=${pick%% *}; model=${pick#* }
         need=$(( size / 1048576 * 13 / 10 + 1536 ))
         dev=$(pick_device "$need" "$IMAGE_REPO:next")
-        local where="CPU"; [ "$dev" != cpu ] && where="GPU $dev"
-        log "Test model: $model ($(( size / 1048576 )) MB) on $where"
+        log "Test model: $model ($(( size / 1048576 )) MB) on $(device_label "$dev")"
         local new old
-        stage 1 "Testing $TARGET on $model"
-        new=$(test_image "$IMAGE_REPO:next" new "$model" "$dev"); log "New ($TARGET): $new"
-        stage 2 "Testing ${FROM_VER:-the current build} on $model"
-        old=$(test_image "$IMAGE_REPO:latest" old "$model" "$dev"); log "Current (${FROM_VER:-latest}): $old"
+        stage 1 "Testing $TARGET on $model ($(device_label "$dev"))"
+        new=$(test_image "$IMAGE_REPO:next" new "$model" "$dev" "$size"); log "New ($TARGET): $new"
+        # A GPU run that did not even start (cards busy, out of memory) is
+        # retried on the CPU; both builds are then compared there.
+        if [ "$dev" != cpu ] && echo "$new" | grep -qE 'did not start|never became healthy'; then
+            log "The new build did not start on $(device_label "$dev"); trying the CPU"
+            dev=cpu
+            new=$(test_image "$IMAGE_REPO:next" new "$model" "$dev" "$size"); log "New ($TARGET, CPU): $new"
+        fi
+        stage 2 "Testing ${FROM_VER:-the current build} on $model ($(device_label "$dev"))"
+        old=$(test_image "$IMAGE_REPO:latest" old "$model" "$dev" "$size"); log "Current (${FROM_VER:-latest}): $old"
         decide "$new" "$old" "$force" "\"model\":$(json_str "$model"),\"device\":$(json_str "$dev")" || return 1
     fi
     stage 3 "Installing $TARGET"
@@ -523,6 +590,20 @@ upgrade_llamacpp() {
     docker tag "$IMAGE_REPO:next" "$IMAGE_REPO:latest"
     record_build_state
     finish "$rollback" true
+}
+
+# smoke_gate <json> <force>: pass, or install anyway with --force, or fail.
+smoke_gate() {
+    SMOKE_PREFIX=OK
+    python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]).get("ok") else 1)' "$1" 2>/dev/null && return 0
+    local err; err=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("error") or "test failed")' "$1" 2>/dev/null || echo "test failed")
+    VERDICT="FAIL $err"
+    if [ "$2" = true ]; then
+        log "WARNING: the test did not pass ($err); installing anyway because of --force."
+        WARNING="Installed although the test did not pass: $err"; SMOKE_PREFIX="FAIL (installed anyway):"
+        return 0
+    fi
+    fail "$err (use --force to install anyway)"; return 1
 }
 
 upgrade_sglang() {
@@ -538,10 +619,8 @@ upgrade_sglang() {
     stage 1 "Testing SGLang $TARGET"
     local new old; new=$(smoke_sglang "$IMAGE_REPO:next"); log "New ($TARGET): $new"
     old='{"ok":true}'
-    if ! python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]).get("ok") else 1)' "$new"; then
-        fail "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("error") or "test failed")' "$new")"; return 1
-    fi
-    TEST_JSON="\"test\":{\"new\":$new,\"verdict\":$(json_str "OK imports, sees $(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("gpus"))' "$new") GPUs, server starts")}"
+    smoke_gate "$new" "$force" || return 1
+    TEST_JSON="\"test\":{\"new\":$new,\"verdict\":$(json_str "$SMOKE_PREFIX imports, sees $(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("gpus"))' "$new") GPUs, server starts")}"
     stage 2 "Installing $TARGET"
     local rollback="$IMAGE_REPO:pre-$TARGET"
     has_image "$IMAGE_REPO:latest" && docker tag "$IMAGE_REPO:latest" "$rollback"
@@ -553,7 +632,12 @@ upgrade_sglang() {
 upgrade_strata() {
     local force="$1" new_img old_img
     new_img=$(strata_image "$TARGET"); old_img=$(strata_image "$FROM_VER")
-    if [ -n "$(strata_loaded)" ]; then
+    local skip_test=false
+    if [ -n "$(strata_loaded)" ] && [ "$force" = true ]; then
+        log "A Strata model is loaded ($(strata_loaded)); --force given, installing without the real-model test. It keeps running $FROM_VER until it is loaded again."
+        WARNING="Installed without a test: a Strata model was loaded (it runs the new version once it is loaded again)"
+        skip_test=true
+    elif [ -n "$(strata_loaded)" ]; then
         fail "A Strata model is loaded ($(strata_loaded)). The test needs every GPU: unload it first (the console's Upgrade button does that and loads it again afterwards)."; return 1
     fi
     stage 0 "Downloading Strata $TARGET"
@@ -569,6 +653,13 @@ upgrade_strata() {
     # a copy so a rollback finds it as it was.
     local backup="$STATE_DIR/strata-state-$FROM_VER.tar.gz"
     tar -C "$MODELS_DIR/.strata-data" -czf "$backup" config state install home 2>/dev/null && log "Saved Strata's settings to $(basename "$backup")"
+    if [ "$skip_test" = true ]; then
+        TEST_JSON=""
+        stage 3 "Installing Strata $TARGET"
+        set_override strata "$TARGET"
+        finish "$old_img" false
+        return
+    fi
     log "Test settings: $(strata_test_env | tr '\n' ' ')"
     local new old
     stage 1 "Testing Strata $TARGET on the real model (loads it, about 3-10 min)"
@@ -594,10 +685,8 @@ upgrade_vllm() {
     if ! pull_image "$new_img"; then fail "Could not download $new_img"; return 1; fi
     stage 1 "Testing vLLM $TARGET"
     local new; new=$(smoke_vllm "$new_img"); log "New ($TARGET): $new"
-    if ! python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]).get("ok") else 1)' "$new"; then
-        fail "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("error") or "test failed")' "$new")"; return 1
-    fi
-    TEST_JSON="\"test\":{\"new\":$new,\"verdict\":$(json_str "OK starts and sees $(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("gpus"))' "$new") GPUs")}"
+    smoke_gate "$new" "$force" || return 1
+    TEST_JSON="\"test\":{\"new\":$new,\"verdict\":$(json_str "$SMOKE_PREFIX starts and sees $(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("gpus"))' "$new") GPUs")}"
     stage 2 "Installing vLLM $TARGET"
     set_override vllm "$TARGET"
     finish "$old_img" false
@@ -608,7 +697,9 @@ finish() {
     local rollback="$1" reload="$2" extra="${3:-}" now; now=$(date +%s)
     STAGE_INDEX=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' "$STAGES")
     local img; case "$ENGINE" in llamacpp|sglang) img=$(image_id "$IMAGE_REPO:latest") ;; strata) img=$(image_id "$(strata_image "$TARGET")") ;; vllm) img=$(image_id "$(vllm_image "$TARGET")") ;; esac
-    status succeeded "Installed $TARGET" "\"promotedAt\":$now,\"rollbackTag\":$(json_str "$rollback"),\"rollbackVersion\":$(json_str "$FROM_VER"),\"imageId\":$(json_str "$img"),\"reloadInstances\":$reload${extra:+,$extra}${TEST_JSON:+,$TEST_JSON}"
+    local warn=""; [ -n "${WARNING:-}" ] && warn=",\"warning\":$(json_str "$WARNING"),\"forced\":true"
+    status succeeded "Installed $TARGET" "\"promotedAt\":$now,\"rollbackTag\":$(json_str "$rollback"),\"rollbackVersion\":$(json_str "$FROM_VER"),\"imageId\":$(json_str "$img"),\"reloadInstances\":$reload${extra:+,$extra}${TEST_JSON:+,$TEST_JSON}$warn"
+    history_add succeeded "${WARNING:-Installed $TARGET}"
     log "Installed $LABEL $TARGET. Rollback: sudo ./scripts/engine-upgrade.sh --engine $ENGINE rollback"
     [ "$reload" = true ] && log "Running models move to the new build when they are idle (the webapp reloads them)."
     return 0
@@ -645,29 +736,66 @@ cmd_rollback() {
             status succeeded "Rolled back to $TARGET" "\"promotedAt\":$(date +%s),\"rolledBack\":true,\"reloadInstances\":false$( [ "$ENGINE" = strata ] && echo ',"restoreInstances":true')"
             ;;
     esac
+    history_add rolledback "Rolled back $FROM_VER -> $TARGET"
     log "Rolled back $LABEL $FROM_VER -> $TARGET."
+}
+
+# Is this engine installed here? (upgrade-all only upgrades installed engines.)
+engine_installed() {
+    case "$1" in
+        llamacpp) has_image modelserver-llamacpp:latest ;;
+        sglang)   has_image modelserver-sglang:latest ;;
+        strata)   has_image "$(strata_image "$(pulled_version strata)")" ;;
+        vllm)     has_image "$(vllm_image "$(pulled_version vllm)")" ;;
+    esac
+}
+
+# upgrade-all [--force]: every installed engine with a newer release, one after
+# the other. One result line per engine; exit 1 when an upgrade was not installed.
+cmd_upgrade_all() {
+    local -a extra=(); local e rc=0 msg crc w a
+    for a in "$@"; do case "$a" in --force) extra+=(--force) ;; *) echo "Unknown option $a" >&2; return 2 ;; esac; done
+    # Strata first: its test needs every GPU, and a model the console unloaded
+    # for it is loaded again as soon as it is done.
+    for e in strata llamacpp sglang vllm; do
+        if ! engine_installed "$e"; then echo "$(LABEL_OF "$e"): not installed, skipped"; continue; fi
+        msg=$("$SCRIPT_PATH" --engine "$e" check 2>/dev/null); crc=$?
+        if [ $crc -eq 1 ]; then echo "$msg"; continue; fi
+        if [ $crc -ne 0 ]; then echo "$(LABEL_OF "$e"): ${msg:-could not check for a newer release}"; rc=1; continue; fi
+        echo "$msg Upgrading..."
+        if "$SCRIPT_PATH" --engine "$e" upgrade --if-newer "${extra[@]+"${extra[@]}"}" > /dev/null 2>&1; then
+            w=$("$SCRIPT_PATH" --engine "$e" last-warning)
+            echo "$(LABEL_OF "$e"): $("$SCRIPT_PATH" --engine "$e" last-step)${w:+ — WARNING: $w}"
+        else
+            rc=1; echo "$(LABEL_OF "$e"): NOT installed — $("$SCRIPT_PATH" --engine "$e" last-step)"
+        fi
+    done
+    return $rc
 }
 
 case "${1:-status}" in
     status) cmd_status ;;
     check) cmd_check ;;
     upgrade) shift; cmd_upgrade "$@" ;;
+    upgrade-all) shift; cmd_upgrade_all "$@" ;;
+    test-models) list_test_models ;;   # the GGUFs the llama.cpp test would use, best first
     rollback) cmd_rollback ;;
     effective-ref)
         [ -n "${2:-}" ] && { ENGINE="$2"; REF_FILE="$BUILD_STATE_DIR/$ENGINE.ref"; }
         effective_ref ;;
     current) current_version ;;
     last-step) prev_field step ;;
+    last-warning) [ "$(prev_field state)" = succeeded ] && prev_field warning; true ;;
     selftest)  # run the comparison harness on the current version only
         case "$ENGINE" in
             llamacpp)
                 pick=$(pick_test_model); [ -z "$pick" ] && { echo "no test model"; exit 1; }
                 size=${pick%% *}; model=${pick#* }
                 dev=$(pick_device $(( size / 1048576 * 13 / 10 + 1536 )) "$IMAGE_REPO:latest")
-                echo "model=$model device=$dev"; test_image "$IMAGE_REPO:latest" self "$model" "$dev" ;;
+                echo "model=$model device=$dev"; test_image "$IMAGE_REPO:latest" self "$model" "$dev" "$size" ;;
             strata) [ -n "$(strata_loaded)" ] && { echo "unload the Strata model first"; exit 1; }; test_strata "$(strata_image "$(current_version)")" self ;;
             vllm) smoke_vllm "$(vllm_image "$(current_version)")" ;;
             sglang) smoke_sglang "modelserver-sglang:latest" ;;
         esac ;;
-    *) echo "Usage: $0 [--engine llamacpp|strata|vllm|sglang] status | check | upgrade [--version X] [--force] [--if-newer] | rollback" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--engine llamacpp|strata|vllm|sglang] status | check | upgrade [--version X] [--force] [--if-newer] | rollback | upgrade-all [--force] | test-models" >&2; exit 2 ;;
 esac

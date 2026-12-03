@@ -193,9 +193,10 @@ usage() {
     --skip-tests         Do not run the post-update checks
     --no-cleanup         Leave dangling images / stale cache / orphan files
     --deep-clean         Also prune ALL unused build cache (next full rebuild is slower)
-    --no-engine-upgrade  Do not move llama.cpp to a newer upstream release
-                         (by default a new release is built, tested against the
-                         current build and installed only if it passes)
+    --no-engine-upgrade  Do not move the engines to newer upstream releases
+                         (by default every installed engine with a newer release
+                         is upgraded: tested against the current version, then
+                         installed whatever the test says; rollback is kept)
     --dry-run            Show the plan (fetch + checksum), change nothing
     -h, --help           This help
 
@@ -753,18 +754,19 @@ if [ "$ANY_BUILD" = false ] && [ "$COMPOSE_CHANGED" = false ] && [ "${REDEPLOY_S
     log_success "Nothing to rebuild"
 fi
 
+# Every installed engine with a newer upstream release is upgraded at the end
+# of the run (scripts/engine-upgrade.sh upgrade-all --force): tested against the
+# current version, and installed even when the test does not pass (the result
+# is reported, and the previous version stays available for rollback).
 if [ -x "$PROJECT_DIR/scripts/engine-upgrade.sh" ]; then
-    up_msg=$("$PROJECT_DIR/scripts/engine-upgrade.sh" check 2>/dev/null) && {
-        if [ "$ENGINE_UPGRADE" = true ]; then log_step "$up_msg It will be built, tested against the current build and installed if it passes."
-        else log_skip "$up_msg Not upgrading (--no-engine-upgrade)."; fi
-    }
-    # The other engines are upgraded from the console (Engines card) or with
-    # engine-upgrade.sh --engine <id>: Strata's test needs every GPU, vLLM and
-    # SGLang downloads are large. Just say when a newer release is out.
-    for eng in strata vllm sglang; do
-        [ "$eng" = vllm ] && ! docker images --format '{{.Repository}}' | grep -qx 'vllm/vllm-openai' && continue
-        eng_msg=$("$PROJECT_DIR/scripts/engine-upgrade.sh" --engine "$eng" check 2>/dev/null) && \
-            log_skip "$eng_msg Upgrade it from My Models → Inference engines, or: sudo ./scripts/engine-upgrade.sh --engine $eng upgrade"
+    for eng in llamacpp sglang strata vllm; do
+        case "$eng" in
+            vllm) docker images --format '{{.Repository}}' | grep -qx 'vllm/vllm-openai' || continue ;;
+            sglang) docker image inspect modelserver-sglang:latest > /dev/null 2>&1 || continue ;;
+        esac
+        eng_msg=$("$PROJECT_DIR/scripts/engine-upgrade.sh" --engine "$eng" check 2>/dev/null) || continue
+        if [ "$ENGINE_UPGRADE" = true ]; then log_step "$eng_msg It will be upgraded at the end of this run."
+        else log_skip "$eng_msg Not upgrading (--no-engine-upgrade)."; fi
     done
 fi
 
@@ -1266,27 +1268,31 @@ if [ "$DRY_RUN" != true ] && [ "$DO_BUILD" = true ] && [ -x "$PROJECT_DIR/script
     "$PROJECT_DIR/scripts/engines.sh" refresh || log_warning "Optional engine refresh failed; run sudo ./engines.sh status"
 fi
 
-# A newer llama.cpp release: build it, test it against the current build on a
-# small model, and install it only if it passes (scripts/engine-upgrade.sh).
-# The working image is untouched until then; running models move over when
-# the webapp finds them idle.
+# Newer engine releases: every installed engine (llama.cpp, SGLang, Strata,
+# vLLM) is moved to its latest release, one after the other. Each is tested
+# against the current version on a model that is on disk, and an unattended
+# update installs it whatever the test says (--force): the verdict is printed
+# and the previous version is kept for `engine-upgrade.sh --engine <e> rollback`.
+# Running llama.cpp / SGLang models move over when the webapp finds them idle.
 UPGRADE_SH="$PROJECT_DIR/scripts/engine-upgrade.sh"
 if [ -x "$UPGRADE_SH" ] && [ "$DO_BUILD" = true ]; then
     section "Engine upgrade"
-    check_msg=$("$UPGRADE_SH" check 2>/dev/null); check_rc=$?
-    if [ $check_rc -ne 0 ]; then
-        log_skip "${check_msg:-llama.cpp: no upgrade information}"
-    elif [ "$ENGINE_UPGRADE" != true ]; then
-        log_skip "$check_msg Skipped (--no-engine-upgrade)."
+    if [ "$ENGINE_UPGRADE" != true ]; then
+        log_skip "Skipped (--no-engine-upgrade)."
     else
-        start_spinner "$check_msg Building and testing (20-90 min, log: models/.modelserver/engine-upgrade/upgrade.log)"
-        if "$UPGRADE_SH" upgrade --if-newer > /dev/null 2>&1; then
-            stop_spinner
-            log_success "$("$UPGRADE_SH" last-step)"
-        else
-            stop_spinner
-            log_warning "llama.cpp upgrade not installed: $("$UPGRADE_SH" last-step). The current build is unchanged."
-        fi
+        start_spinner "Upgrading engines with newer releases (a llama.cpp build takes 20-90 min; logs: models/.modelserver/engine-upgrade/)"
+        up_out=$("$UPGRADE_SH" upgrade-all --force 2>/dev/null); up_rc=$?
+        stop_spinner
+        while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            case "$line" in
+                *" is current."*|*"not installed, skipped"*) log_skip "$line" ;;
+                *"Upgrading..."*) ;;
+                *"WARNING:"*|*"NOT installed"*|*"could not check"*|*"Could not reach"*) log_warning "$line" ;;
+                *) log_success "$line" ;;
+            esac
+        done <<< "$up_out"
+        [ $up_rc -ne 0 ] && log_warning "An engine upgrade did not finish; the engines above that were not installed keep their current version."
     fi
 fi
 

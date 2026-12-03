@@ -20,6 +20,7 @@
 //     settings (on the new version if it was installed, else the old one).
 
 const fs = require('fs');
+const axios = require('axios');
 const os = require('os');
 const path = require('path');
 
@@ -42,6 +43,11 @@ const IDLE_TICKS_BEFORE_RELOAD = 2;      // ~40 s with nothing in flight
 const RELOAD_READY_TIMEOUT_MS = 15 * 60 * 1000;
 const STALE_RUN_MS = 4 * 3600 * 1000;     // a build can sit on one step for 90 min
 const VERSION_RE = /^(v?\d+(\.\d+){1,3}(rc\d+)?|b\d{3,6})$/;
+const UPSTREAM = { llamacpp: 'ggml-org/llama.cpp', sglang: 'sgl-project/sglang', strata: 'Niko1221/Strata', vllm: 'vllm-project/vllm' };
+const RELEASES_TTL_MS = 30 * 60 * 1000;
+const HISTORY_FILE = path.join(STATE_DIR, 'history.jsonl');
+// Containers an upgrade run starts: removed when it is cancelled.
+const TEST_CONTAINER_RE = /^\/?(lcb-upgrade-|msup-strata-)/;
 
 const statusFile = (id) => path.join(STATE_DIR, id === 'llamacpp' ? 'status.json' : `status-${id}.json`);
 const logFile = (id) => path.join(STATE_DIR, id === 'llamacpp' ? 'upgrade.log' : `upgrade-${id}.log`);
@@ -99,13 +105,54 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
         return [...ours.slice(-lines), ...tail];
     }
 
+    function readHistory(limit = 40) {
+        try {
+            return fs.readFileSync(HISTORY_FILE, 'utf8').split('\n').filter(Boolean)
+                .map(l => { try { return JSON.parse(l); } catch (_) { return null; } })
+                .filter(Boolean).slice(-limit).reverse();
+        } catch (_) { return []; }
+    }
+    function appendHistory(rec) {
+        try {
+            fs.mkdirSync(STATE_DIR, { recursive: true });
+            fs.appendFileSync(HISTORY_FILE, JSON.stringify({ ...rec, at: Math.floor(Date.now() / 1000) }) + '\n');
+        } catch (_) { /* history is a convenience */ }
+    }
+
+    // Recent upstream releases for the version picker and release notes.
+    const releasesCache = new Map();
+    async function releases(id) {
+        const hit = releasesCache.get(id);
+        if (hit && Date.now() - hit.at < RELEASES_TTL_MS) return hit.list;
+        const { data } = await axios.get(`https://api.github.com/repos/${UPSTREAM[id]}/releases?per_page=12`, {
+            timeout: 10000, headers: { 'User-Agent': 'modelserver', Accept: 'application/vnd.github+json' },
+        });
+        const list = (Array.isArray(data) ? data : []).filter(r => !r.draft && r.tag_name).map(r => ({
+            tag: r.tag_name,
+            // Strata's pins carry no leading "v"; the script normalises it too.
+            version: id === 'strata' ? String(r.tag_name).replace(/^v/, '') : r.tag_name,
+            name: r.name || r.tag_name,
+            prerelease: !!r.prerelease,
+            publishedAt: r.published_at || null,
+            url: r.html_url || null,
+            notes: String(r.body || '').slice(0, 4000),
+        }));
+        releasesCache.set(id, { at: Date.now(), list });
+        return list;
+    }
+
     async function helperInfo() {
         try {
             const info = await docker.getContainer(HELPER_NAME).inspect();
             if (!info.State.Running) return null;
             const args = info.Config.Cmd || [];
+            if (args.includes('upgrade-all')) {
+                // One engine after the other: the one with a running status now.
+                const now = ENGINES.find(id => readStatus(id)?.state === 'running') || null;
+                return { engine: now, all: true, startedAt: Date.parse(info.State.StartedAt) || null };
+            }
             const i = args.indexOf('--engine');
-            return { engine: i >= 0 ? args[i + 1] : 'llamacpp' };
+            return { engine: i >= 0 ? args[i + 1] : 'llamacpp', all: false, startedAt: Date.parse(info.State.StartedAt) || null };
         } catch (_) { return null; }
     }
 
@@ -180,16 +227,22 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
     async function restoreStrata() {
         if (restoring || !fs.existsSync(RESTORE_FILE)) return;
         const st = readStatus('strata');
-        if (st?.state === 'running' || await helperInfo()) return;
+        if (st?.state === 'running') return;
+        const helper = await helperInfo();
+        if (helper && !helper.all) return;
         restoring = true;
         try {
             const data = JSON.parse(fs.readFileSync(RESTORE_FILE, 'utf8'));
+            // "Upgrade all" does Strata first; once its run is over the model is
+            // loaded again while the other engines carry on.
+            if (helper && (helper.engine === 'strata' || (st?.updatedAt || 0) * 1000 < (data.at || 0))) return;
             // The file is written before the unload and the helper start, so the
             // status on disk may still be the PREVIOUS run's "succeeded". Wait
-            // until this run has written its own status (with a stale-file escape
-            // after 6 h so a helper that never started cannot strand the model).
+            // until this run has written its own status, or (no helper running)
+            // a minute has passed: an "upgrade all" run may never reach Strata,
+            // and a helper that never started must not strand the model.
             const ranSince = (st?.updatedAt || 0) * 1000 >= (data.at || 0);
-            if (!ranSince && Date.now() - (data.at || 0) < 6 * 3600 * 1000) return;
+            if (!ranSince && Date.now() - (data.at || 0) < 60 * 1000) return;
             // An instance still in the registry is still stopping: retry next tick.
             if ((data.instances || []).some(o => modelInstances.has(o.name))) return;
             fs.unlinkSync(RESTORE_FILE);
@@ -370,6 +423,7 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
             rollbackAvailable: await rollbackAvailable(engine, status),
             pendingReloads: await pendingReloads(engine, status),
             restorePending: engine === 'strata' && fs.existsSync(RESTORE_FILE),
+            history: readHistory(200).filter(h => h.engine === engine).slice(0, 8),
             log: admin ? logTail(engine, 30) : [],
         };
     }
@@ -381,7 +435,7 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
             const admin = callerIsAdmin(req);
             const out = {};
             for (const id of ENGINES) out[id] = await engineState(id, { admin, helper });
-            res.json({ engines: out, busy: helper ? helper.engine : null });
+            res.json({ engines: out, busy: helper ? (helper.engine || 'all') : null, all: !!helper?.all, helperStartedAt: helper?.startedAt || null });
         });
 
         // Kept for older pages and scripts.
@@ -389,6 +443,69 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
             const helper = await helperInfo();
             const s = await engineState('llamacpp', { admin: callerIsAdmin(req), helper });
             res.json({ ...s, helperRunning: !!helper });
+        });
+
+        app.get('/api/engines/:id/releases', requireAuth, async (req, res) => {
+            const id = req.params.id;
+            if (!ENGINES.includes(id)) return res.status(404).json({ error: 'Unknown engine' });
+            try { res.json({ releases: await releases(id) }); } catch (e) {
+                res.status(502).json({ error: `Could not reach GitHub: ${e.message}`, releases: [] });
+            }
+        });
+
+        // Every installed engine with a newer release, one after the other.
+        app.post('/api/engines/upgrade-all', requireAuth, async (req, res) => {
+            if (!callerIsAdmin(req)) return res.status(403).json({ error: 'Admin only' });
+            const { force, unload } = req.body || {};
+            if (await helperInfo()) return res.status(409).json({ error: 'An engine upgrade is already running.' });
+            let unloaded = [];
+            if (unload === true && strataInstances().length) {
+                try { unloaded = await unloadStrataForUpgrade(); } catch (e) { return res.status(500).json({ error: `Could not unload Strata: ${e.message}` }); }
+            }
+            const args = ['upgrade-all'];
+            if (force === true) args.push('--force');
+            try {
+                await startHelper(args);
+                log(`Upgrading every engine with a newer release${force === true ? ' (installed even if a test does not pass)' : ''}`);
+                res.status(202).json({ message: `Upgrading every engine with a newer release, one after the other.${unloaded.length ? ` ${unloaded.join(', ')} was unloaded and is loaded again afterwards.` : ''}` });
+            } catch (e) {
+                if (unloaded.length) restoreStrata().catch(() => {});
+                res.status(e.status || 500).json({ error: e.message });
+            }
+        });
+
+        // Stop the running upgrade: the helper and its build / test containers.
+        // Nothing has been installed until the Install stage, which is a couple
+        // of image tags, so the current version stays as it was.
+        app.post('/api/engines/upgrade/cancel', requireAuth, async (req, res) => {
+            if (!callerIsAdmin(req)) return res.status(403).json({ error: 'Admin only' });
+            const helper = await helperInfo();
+            if (!helper) return res.status(409).json({ error: 'No engine upgrade is running.' });
+            const runningId = ENGINES.find(id => readStatus(id)?.state === 'running');
+            const st = runningId ? readStatus(runningId) : null;
+            if (st && Array.isArray(st.stages) && st.stageIndex >= st.stages.length - 1) {
+                return res.status(409).json({ error: 'The new version is being installed right now; it takes a few seconds. Roll back afterwards instead.' });
+            }
+            try { await docker.getContainer(HELPER_NAME).kill(); } catch (_) { /* already stopped */ }
+            try { await docker.getContainer(HELPER_NAME).remove({ force: true }); } catch (_) { /* auto-removed */ }
+            try {
+                const list = await docker.listContainers({ all: true });
+                for (const c of list) {
+                    if ((c.Names || []).some(n => TEST_CONTAINER_RE.test(n))) {
+                        try { await docker.getContainer(c.Id).remove({ force: true }); } catch (_) { /* gone */ }
+                    }
+                }
+            } catch (_) { /* best effort */ }
+            if (st) {
+                const now = Math.floor(Date.now() / 1000);
+                const next = { ...st, state: 'cancelled', step: 'Cancelled from the console', updatedAt: now };
+                try { fs.writeFileSync(statusFile(runningId), JSON.stringify(next) + '\n'); } catch (_) { /* read-only? */ }
+                appendHistory({ engine: runningId, state: 'cancelled', from: st.from, target: st.target, message: 'Cancelled from the console' });
+                try { fs.appendFileSync(logFile(runningId), `${new Date().toTimeString().slice(0, 8)} Cancelled from the console\n`); } catch (_) { /* ignore */ }
+            }
+            log(`${runningId ? LABEL[runningId] : 'Engine'} upgrade cancelled; the current version is unchanged`, 'warning');
+            restoreStrata().catch(() => {});
+            res.json({ message: `${runningId ? LABEL[runningId] : 'The'} upgrade was cancelled. The current version is unchanged.` });
         });
 
         app.post('/api/engines/:id/upgrade', requireAuth, async (req, res) => {
@@ -411,7 +528,7 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
             if (force === true) args.push('--force');
             try {
                 await startHelper(args);
-                log(`${LABEL[id]}: started${version ? ` (target ${version})` : ''}. The new version is installed only if it passes its test.`);
+                log(`${LABEL[id]}: started${version ? ` (target ${version})` : ''}. ${force === true ? 'It is installed even if its test does not pass.' : 'The new version is installed only if it passes its test.'}`);
                 res.status(202).json({ message: `${LABEL[id]} upgrade started.${unloaded.length ? ` ${unloaded.join(', ')} was unloaded and is loaded again afterwards.` : ''} The current version stays in place until the new one passes.` });
             } catch (e) {
                 if (unloaded.length) restoreStrata().catch(() => {});

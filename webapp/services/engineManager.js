@@ -435,6 +435,8 @@ function create(deps) {
 
         app.get('/api/engines', requireAuth, needs('models'), async (req, res) => {
             try {
+                // "Check for updates" in the console asks GitHub again now.
+                if (req.query.refresh === '1' && callerIsAdmin(req)) upstreamCache.at = 0;
                 const [hardware, images, tags] = await Promise.all([hardwareProfile(), installedEngines(), upstreamVersions()]);
                 const running = {};
                 for (const [name, inst] of modelInstances.entries()) (running[inst.backend] = running[inst.backend] || []).push(name);
@@ -448,7 +450,7 @@ function create(deps) {
                         running: running[id] || [],
                     };
                 });
-                res.json({ engines, hardware, flashNextSizes: router.FLASH_NEXT_SIZES });
+                res.json({ engines, hardware, flashNextSizes: router.FLASH_NEXT_SIZES, checkedAt: upstreamCache.at || null });
             } catch (error) { res.status(500).json({ error: error.message }); }
         });
 
