@@ -6472,15 +6472,24 @@ async function monitorContainerHealth(container, modelName, port) {
                 // Container exited
                 const exitCode = containerInfo.State.ExitCode;
                 const error = containerInfo.State.Error || 'Container exited unexpectedly';
+                // The container (and its logs) is removed below, so name the
+                // engine's own reason now: its last error line.
+                let cause = '';
+                try {
+                    const raw = await container.logs({ stdout: true, stderr: true, tail: 80 });
+                    const lines = String(raw).replace(/[\x00-\x08\x0e-\x1f]/g, '').split('\n').map((l) => l.trim()).filter(Boolean);
+                    const errLine = [...lines].reverse().find((l) => /\b(error|failed|unknown|out of memory|not within the file bounds)\b/i.test(l) && !/exiting due to|cleaning up/i.test(l));
+                    if (errLine) cause = errLine.replace(/^[\d.]+\s+[EWI]\s+/, '').slice(0, 300);
+                } catch (_) { /* logs unavailable */ }
 
                 broadcast({
                     type: 'log',
-                    message: `[${modelName}] Container exited with code ${exitCode}: ${error}`,
+                    message: `[${modelName}] Container exited with code ${exitCode}: ${cause || error}`,
                     level: 'error'
                 });
                 broadcast({
                     type: 'status',
-                    message: `Instance ${modelName} failed to start (exit code ${exitCode})`,
+                    message: `Instance ${modelName} failed to start (exit code ${exitCode})${cause ? `: ${cause}` : ''}`,
                     level: 'error'
                 });
 
