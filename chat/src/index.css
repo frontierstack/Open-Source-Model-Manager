@@ -5953,3 +5953,12 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
   .chart-bartop-path { animation: none; stroke-dashoffset: 0; stroke-dasharray: none; }
   .chart-bartop-dot { animation: none; opacity: 1; }
 }
+
+/* Reasoning effort has six levels (Default…X-High): on a phone six equal
+   columns truncate the labels, so it becomes a 3 × 2 grid. */
+@media (max-width: 640px) {
+    .set-seg.set-seg--effort {
+        grid-auto-flow: row;
+        grid-template-columns: repeat(3, 1fr);
+    }
+}

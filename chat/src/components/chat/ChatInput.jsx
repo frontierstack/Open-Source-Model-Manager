@@ -28,10 +28,12 @@ const EFFORT_LEVELS = [
     { id: 'off',     label: 'Off',     desc: 'Answer directly, no thinking trace' },
     { id: 'low',     label: 'Low',     desc: 'Brief thinking, fastest' },
     { id: 'medium',  label: 'Medium',  desc: 'Balanced' },
-    { id: 'high',    label: 'High',    desc: 'Deep, thorough reasoning — slowest' },
+    { id: 'high',    label: 'High',    desc: 'Deep, thorough reasoning' },
+    { id: 'xhigh',   label: 'X-High',  desc: 'Maximum reasoning — slowest' },
 ];
 const EFFORT_SUPPORT_NOTE = {
     native: 'Native effort control',
+    template: 'Native effort control',
     toggle: 'Thinking on/off + budget hint',
     hint: 'Guided by prompt only',
 };
@@ -252,6 +254,9 @@ export default function ChatInput({
     const effortIsSet = effortLevel.id !== 'default';
     const effortSupportNote = EFFORT_SUPPORT_NOTE[selectedModelData?.effortSupport] || null;
     const effortLoadedOff = !!selectedModelData?.thinkingLoadedOff;
+    // Levels the model's own chat template offers (Qwen4: xhigh/high/low/off).
+    // A level it lacks is sent as the nearest one it has.
+    const effortModelLevels = Array.isArray(selectedModelData?.effortLevels) ? selectedModelData.effortLevels : null;
     const getModelStatusColor = (status) => {
         if (status === 'running') return 'var(--ok)';
         if (status === 'loading' || status === 'starting') return 'var(--warning, #f59e0b)';
@@ -1119,10 +1124,11 @@ export default function ChatInput({
                                                     </button>
                                                 ))}
                                             </div>
-                                            {(effortSupportNote || effortLoadedOff) && (
+                                            {(effortSupportNote || effortLoadedOff || effortModelLevels) && (
                                                 <div style={{ borderTop: '1px solid var(--rule)', marginTop: 4, padding: '6px 10px 4px', fontSize: 10.5, color: 'var(--ink-3)', lineHeight: 1.4 }}>
                                                     {effortSupportNote && <div>{effortSupportNote}</div>}
-                                                    {effortLoadedOff && <div>Model was loaded with thinking off — Low/Medium/High turn it on per request</div>}
+                                                    {effortModelLevels && <div>This model offers: {effortModelLevels.map(l => (EFFORT_LEVELS.find(x => x.id === l) || { label: l }).label).join(', ')} — other levels use the nearest one</div>}
+                                                    {effortLoadedOff && <div>Model was loaded with thinking off — Low/Medium/High/X-High turn it on per request</div>}
                                                 </div>
                                             )}
                                         </div>

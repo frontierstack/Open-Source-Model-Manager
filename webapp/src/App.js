@@ -605,8 +605,37 @@ const App = () => {
         // cards decode in parallel (2 cards only).
         splitMode: '',
         // Sample on the GPU (only the chosen token crosses PCIe).
-        backendSampling: false
+        backendSampling: false,
+        // Models with a per-layer n-gram table (Qwen4 engram): where the table
+        // lives ('auto' | 'gpu' | 'ram' | 'disk') and an optional replacement
+        // table file at another precision ('' = the model's own).
+        ngramOffload: 'auto',
+        ngramTable: ''
     });
+    // N-gram table facts + the server's auto placement for the model in the
+    // load dialog (null = not fetched / model has none).
+    const [ngramInfo, setNgramInfo] = useState(null);
+
+    useEffect(() => {
+        if (!llamacppLoadDialog.open || !llamacppLoadDialog.modelName) { setNgramInfo(null); return undefined; }
+        let cancelled = false;
+        const t = setTimeout(() => {
+            const q = new URLSearchParams({
+                contextSize: String(llamacppConfig.contextSize || 4096),
+                cacheTypeK: llamacppConfig.cacheTypeK || 'f16',
+                cacheTypeV: llamacppConfig.cacheTypeV || 'f16',
+                nGpuLayers: String(llamacppConfig.nGpuLayers ?? -1),
+                mode: llamacppConfig.ngramOffload || 'auto',
+            });
+            if (Array.isArray(llamacppConfig.gpuDevices) && llamacppConfig.gpuDevices.length) q.set('gpuDevices', llamacppConfig.gpuDevices.join(','));
+            if (llamacppConfig.ngramTable) q.set('table', llamacppConfig.ngramTable);
+            fetch(`/api/models/${encodeURIComponent(llamacppLoadDialog.modelName)}/ngram-table?${q}`)
+                .then(r => r.ok ? r.json() : null)
+                .then(d => { if (!cancelled) setNgramInfo(d && d.supported ? d : null); })
+                .catch(() => { if (!cancelled) setNgramInfo(null); });
+        }, 250);
+        return () => { cancelled = true; clearTimeout(t); };
+    }, [llamacppLoadDialog.open, llamacppLoadDialog.modelName, llamacppConfig.contextSize, llamacppConfig.cacheTypeK, llamacppConfig.cacheTypeV, llamacppConfig.nGpuLayers, llamacppConfig.gpuDevices, llamacppConfig.ngramOffload, llamacppConfig.ngramTable]);
 
     // Optimal settings state
     const [loadingOptimalSettings, setLoadingOptimalSettings] = useState(false);
@@ -7160,6 +7189,7 @@ console.log(chip);`
                 splitMode: data.settings.splitMode || '',
                 backendSampling: data.settings.backendSampling === true,
                 specNgram: data.settings.specNgram === true,
+                ...(data.settings.ngramOffload ? { ngramOffload: data.settings.ngramOffload } : {}),
                 ...(data.settings.specType ? { specType: data.settings.specType } : {}),
                 ...(data.settings.specDraftNMax ? { specDraftNMax: data.settings.specDraftNMax } : {})
             }));
@@ -13131,6 +13161,66 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                 </FormControl>
                             </Tooltip>
                         )}
+
+                        {ngramInfo && (() => {
+                            const gb = (n) => `${(Number(n || 0) / 1e9).toFixed(1)} GB`;
+                            const where = { gpu: 'VRAM', ram: 'system RAM', disk: 'the SSD (read on demand)' };
+                            const plan = ngramInfo.plan || {};
+                            const ownLabel = `Model's own table${ngramInfo.tableSource === 'bundled' && ngramInfo.tableType ? ` (${ngramInfo.tableType}, ${gb(ngramInfo.tableBytes)})` : ''}`;
+                            return (
+                                <Box sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1, display: 'flex', flexDirection: 'column', gap: 1.5 }}>
+                                    <Box>
+                                        <Typography variant="subtitle2">N-gram table</Typography>
+                                        <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block' }}>
+                                            This model has a {gb(ngramInfo.tableBytes)} n-gram lookup table{ngramInfo.ngramSize ? ` (${ngramInfo.ngramSize}-grams)` : ''}. Each token reads only a few rows of it, so it can stay out of VRAM.
+                                        </Typography>
+                                    </Box>
+                                    <Tooltip title="Auto: VRAM only when the model, the table and the context all fit with room to spare; otherwise system RAM when it is free; otherwise the table stays on the SSD and rows are read as needed (the OS caches the ones in use)." placement="top-start">
+                                        <FormControl size="small">
+                                            <InputLabel>N-gram table location</InputLabel>
+                                            <Select
+                                                value={llamacppConfig.ngramOffload || 'auto'}
+                                                label="N-gram table location"
+                                                onChange={e => setLlamacppConfig(c => ({ ...c, ngramOffload: e.target.value }))}
+                                                disabled={llamacppLoading}
+                                            >
+                                                <MenuItem value="auto">Auto{(llamacppConfig.ngramOffload || 'auto') === 'auto' && plan.placement ? ` — ${where[plan.placement]}` : ''}</MenuItem>
+                                                <MenuItem value="gpu">VRAM{plan.fitsVram === false ? ' (does not fit well)' : ''}</MenuItem>
+                                                <MenuItem value="ram">System RAM{plan.fitsRam === false ? ' (not enough free)' : ''}</MenuItem>
+                                                <MenuItem value="disk">SSD, read on demand</MenuItem>
+                                            </Select>
+                                        </FormControl>
+                                    </Tooltip>
+                                    {(ngramInfo.tables || []).length > 0 && (
+                                        <Tooltip title="Swap the table for one at another precision (llama.cpp --ple). A higher precision is closer to the original model; it costs RAM or SSD space, not VRAM, unless the table is placed in VRAM." placement="top-start">
+                                            <FormControl size="small">
+                                                <InputLabel>Table precision</InputLabel>
+                                                <Select
+                                                    value={llamacppConfig.ngramTable || ''}
+                                                    label="Table precision"
+                                                    onChange={e => setLlamacppConfig(c => ({ ...c, ngramTable: e.target.value }))}
+                                                    disabled={llamacppLoading}
+                                                >
+                                                    <MenuItem value="">{ownLabel}</MenuItem>
+                                                    {ngramInfo.tables.map(t => (
+                                                        <MenuItem key={t.name} value={t.name}>{t.type || 'table'} · {gb(t.bytes)} · {t.name}</MenuItem>
+                                                    ))}
+                                                </Select>
+                                            </FormControl>
+                                        </Tooltip>
+                                    )}
+                                    {plan.reason && (
+                                        <Typography variant="caption" sx={{ color: 'text.secondary' }}>
+                                            {(llamacppConfig.ngramOffload || 'auto') === 'auto' ? `Auto picks ${where[plan.placement] || '—'}: ${plan.reason}.` : plan.reason}
+                                            {ngramInfo.host?.availableBytes ? ` RAM free now: ${gb(ngramInfo.host.availableBytes)}.` : ''}
+                                        </Typography>
+                                    )}
+                                    {(ngramInfo.missingParts || []).length > 0 && (
+                                        <Alert severity="warning" sx={{ py: 0 }}>The model's table file is missing — finish the download or choose a table above.</Alert>
+                                    )}
+                                </Box>
+                            );
+                        })()}
 
                         <FormControl size="small">
                             <InputLabel>GPU Layers</InputLabel>

@@ -339,6 +339,7 @@ const assistantQueue = require('./services/assistantQueue');
 // comparing its tensor table against the real file size.
 const downloadState = require('./services/downloadState');
 const ggufInspect = require('./services/ggufInspect');
+const ngramOffload = require('./services/ngramOffload');
 
 // Scrapling service for captcha-evading web scraping
 let scraplingService = null;
@@ -2701,7 +2702,11 @@ async function syncModelInstances() {
                     splitMode: getEnvValue('LLAMA_SPLIT_MODE') || '',
                     backendSampling: getEnvValue('LLAMA_BACKEND_SAMPLING') === 'true',
                     // Which GPUs this container was pinned to, if any (null = all).
-                    gpuDevices: normalizeGpuDevices(getEnvValue('MODELSERVER_GPU_DEVICES'), 0)
+                    gpuDevices: normalizeGpuDevices(getEnvValue('MODELSERVER_GPU_DEVICES'), 0),
+                    // Where the n-gram table was placed (models that have one).
+                    ngramPlacement: getEnvValue('MODELSERVER_NGRAM_OFFLOAD') || null,
+                    ngramOffload: getEnvValue('MODELSERVER_NGRAM_MODE') || (getEnvValue('MODELSERVER_NGRAM_OFFLOAD') ? 'auto' : undefined),
+                    ngramTable: getEnvValue('MODELSERVER_NGRAM_TABLE') || ''
                 };
             }
 
@@ -5401,6 +5406,35 @@ app.post('/api/models/:modelName/load', requireAuth, async (req, res) => {
             }
             delete config._instanceCount;
 
+            // N-gram table (models that have one): where it goes and which
+            // precision. Auto picks VRAM only when everything fits with room to
+            // spare, then RAM, then the SSD (read on demand).
+            {
+                const reqMode = ngramOffload.normalizeNgramOffload(req.body.ngramOffload);
+                if (reqMode === null) return res.status(400).json({ error: `ngramOffload must be one of ${ngramOffload.MODES.join(', ')}` });
+                const pleFile = await resolveNgramTablePath(modelPath, req.body.ngramTable);
+                let np = null;
+                try { np = await planNgramForModel(modelPath, fullPath, config, { mode: reqMode, pleFile }); }
+                catch (e) { console.warn(`[${modelName}] n-gram table inspection failed: ${e.message}`); }
+                if (np && np.tableBytes > 0) {
+                    if (np.missingParts.length) {
+                        return res.status(400).json({ error: `The model's n-gram table file is missing (${np.missingParts.map(p => path.basename(p)).join(', ')}). Finish the download, or choose a table file under "N-gram table".` });
+                    }
+                    config.ngramOffload = reqMode;
+                    config.ngramPlacement = np.plan.placement;
+                    if (np.plan.gpuIndex != null) config.ngramGpuIndex = np.plan.gpuIndex;
+                    config.ngramTable = pleFile;
+                    config.ngramTableType = np.tableType;
+                    config.ngramTableBytes = np.tableBytes;
+                    const where = { gpu: 'VRAM', ram: 'system RAM', disk: 'the SSD (read on demand)' }[np.plan.placement];
+                    const msg = `[${modelName}] N-gram table: ${(np.tableBytes / 1e9).toFixed(1)} GB ${np.tableType || ''}${pleFile ? ` from ${path.basename(pleFile)}` : ''} → ${where} (${reqMode === 'auto' ? 'auto: ' : ''}${np.plan.reason})`;
+                    console.log(msg);
+                    broadcast({ type: 'log', level: 'info', message: msg });
+                } else if (reqMode !== 'auto' || pleFile) {
+                    broadcast({ type: 'log', level: 'warn', message: `[${modelName}] This model has no n-gram table — the n-gram offload setting was ignored.` });
+                }
+            }
+
             broadcast({ type: 'log', message: `Creating llama.cpp instance for ${modelName}...` });
             result = await createLlamacppInstance(modelName, fullPath, config);
         } else {
@@ -5413,6 +5447,35 @@ app.post('/api/models/:modelName/load', requireAuth, async (req, res) => {
         console.error(`Error loading model ${modelName}:`, error.message);
         broadcast({ type: 'log', message: `Error: ${error.message}` });
         res.status(error.statusCode || 500).json({ error: error.message });
+    }
+});
+
+// N-gram table facts + the auto placement for a local model (load dialog).
+// Query: contextSize, cacheTypeK, cacheTypeV, gpuDevices (comma list), mode, table.
+app.get('/api/models/:name/ngram-table', requireAuth, async (req, res) => {
+    if (!checkPermission(req.apiKeyData, 'models')) return res.status(403).json({ error: 'Models permission required' });
+    const modelName = req.params.name;
+    if (!isValidModelName(modelName)) return res.status(400).json({ error: 'Invalid model name' });
+    const modelDir = path.join('/models', modelName);
+    try {
+        const files = await fs.readdir(modelDir, { recursive: true });
+        const primary = pickPrimaryGguf(files.filter(f => f.endsWith('.gguf') && !/mmproj|(^|\/)mtp-/i.test(f)));
+        if (!primary) return res.json({ supported: false, reason: 'no GGUF file' });
+        const mode = ngramOffload.normalizeNgramOffload(req.query.mode) || 'auto';
+        let gpuDevices = null;
+        try { gpuDevices = normalizeGpuDevices(req.query.gpuDevices ? String(req.query.gpuDevices).split(',').map(Number) : null, 0); } catch (_) {}
+        const pleFile = req.query.table ? await resolveNgramTablePath(modelDir, req.query.table) : '';
+        const cfg = {
+            contextSize: Number(req.query.contextSize) || 32768,
+            cacheTypeK: req.query.cacheTypeK || 'f16', cacheTypeV: req.query.cacheTypeV || 'f16',
+            gpuDevices, nGpuLayers: req.query.nGpuLayers != null ? Number(req.query.nGpuLayers) : -1,
+            cacheRam: req.query.cacheRam ? Number(req.query.cacheRam) : 0,
+        };
+        const np = await planNgramForModel(modelDir, path.join(modelDir, primary), cfg, { mode, pleFile });
+        if (!np) return res.json({ supported: false });
+        res.json({ ...np, tables: np.tables.map(t => ({ ...t, file: t.file })) });
+    } catch (e) {
+        res.status(e.statusCode || 500).json({ error: e.message });
     }
 });
 
@@ -5937,6 +6000,125 @@ async function createSglangHfInstance(repoId, format, config) {
 // LLAMA.CPP INSTANCE MANAGEMENT
 // ============================================================================
 
+// ---------------------------------------------------------------------------
+// N-gram table planning (models with a per-layer n-gram embedding table, e.g.
+// Qwen4's engram). The table is a lookup table, so it can live in VRAM, RAM
+// or stay on the SSD; services/ngramOffload.js decides, this gathers the facts.
+// ---------------------------------------------------------------------------
+async function hostMemAvailableBytes() {
+    try {
+        const txt = await fs.readFile('/proc/meminfo', 'utf8');
+        const m = txt.match(/^MemAvailable:\s+(\d+)\s+kB/m);
+        if (m) return Number(m[1]) * 1024;
+    } catch (_) {}
+    return os.freemem();
+}
+
+// Free VRAM per card the instance will see, in container order (DeviceIDs
+// renumber the pinned cards 0..n-1). [] when no GPU / nvidia-smi fails.
+async function gpuFreeBytesFor(gpuDevices) {
+    try {
+        const { stdout } = await execPromise('nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits');
+        const rows = stdout.trim().split('\n').map((l) => l.split(',').map((x) => parseInt(x.trim(), 10))).filter((r) => r.length >= 2 && !isNaN(r[0]));
+        const pick = Array.isArray(gpuDevices) && gpuDevices.length ? rows.filter((r) => gpuDevices.includes(r[0])) : rows;
+        return pick.map((r) => ({ index: r[0], freeBytes: (r[1] || 0) * 1024 * 1024 }));
+    } catch (_) { return []; }
+}
+
+// Alternative n-gram tables next to the model (Unsloth's engram/*.gguf_file,
+// or any .gguf/.gguf_file in the model dir whose only tensor is the table).
+async function listNgramTables(modelDir) {
+    const out = [];
+    const walk = async (dir, depth) => {
+        let ents = [];
+        try { ents = await fs.readdir(dir, { withFileTypes: true }); } catch (_) { return; }
+        for (const e of ents) {
+            const p = path.join(dir, e.name);
+            if (e.isDirectory() && depth < 1) { await walk(p, depth + 1); continue; }
+            if (!e.isFile() || !/\.gguf(_file)?$/i.test(e.name) || /mmproj|imatrix/i.test(e.name)) continue;
+            // A split set's own table part is the bundled table, listed separately.
+            if (/-\d{5}-of-\d{5}\.gguf$/i.test(e.name)) continue;
+            if (!/engram|ngram|ple/i.test(e.name) && !/\.gguf_file$/i.test(e.name)) continue;
+            try {
+                const sum = await ggufInspect.summarizeModelCached(p);
+                if (sum.tableBytes > 0 && sum.weightBytes < sum.tableBytes * 0.05) {
+                    const st = await fs.stat(p);
+                    out.push({ file: p, name: path.relative(modelDir, p), type: sum.tableType, bytes: sum.tableBytes, fileBytes: st.size });
+                }
+            } catch (_) {}
+        }
+    };
+    await walk(modelDir, 0);
+    return out.sort((a, b) => b.bytes - a.bytes);
+}
+
+const KV_DTYPE_BYTES_FACTOR = { f32: 2, f16: 1, bf16: 1, q8_0: 0.53, q5_1: 0.375, q5_0: 0.34, q4_1: 0.31, q4_0: 0.28, iq4_nl: 0.28 };
+
+/**
+ * Plan the n-gram table for a llama.cpp load. Returns null for a model without one.
+ * @param {string} modelDir  /models/<name>
+ * @param {string} primaryFile  first split / the gguf
+ * @param {object} cfg  load config (contextSize, parallelSlots, cacheTypeK/V, gpuDevices, cacheRam, nGpuLayers)
+ * @param {object} opts { mode, pleFile }
+ */
+async function planNgramForModel(modelDir, primaryFile, cfg = {}, opts = {}) {
+    const sum = await ggufInspect.summarizeModelCached(primaryFile, { pleFile: opts.pleFile || null });
+    if (!sum || !sum.hasNgramTable) return null;
+    const gpus = Number(cfg.nGpuLayers) === 0 ? [] : await gpuFreeBytesFor(cfg.gpuDevices);
+    const ctx = Math.max(256, Number(cfg.contextSize) || 4096);
+    const perTok = sum.kvBytesPerTokenF16 || 120 * 1024;
+    const kvF = ((KV_DTYPE_BYTES_FACTOR[String(cfg.cacheTypeK || 'f16').toLowerCase()] || 1) + (KV_DTYPE_BYTES_FACTOR[String(cfg.cacheTypeV || 'f16').toLowerCase()] || 1)) / 2;
+    const kvBytes = ctx * perTok * kvF * (cfg.swaFull ? 1.2 : 1);
+    const avail = await hostMemAvailableBytes();
+    const cacheRamBytes = Math.max(0, Number(cfg.cacheRam) || 0) * 1024 * 1024;
+    const tables = await listNgramTables(modelDir);
+    const plan = ngramOffload.planNgramOffload({
+        mode: opts.mode || 'auto',
+        tableBytes: sum.tableBytes,
+        weightBytes: sum.weightBytes,
+        kvBytes,
+        gpuFreeBytes: gpus.map((g) => g.freeBytes),
+        hostAvailableBytes: avail,
+        hostCommittedBytes: cacheRamBytes,
+    });
+    // GPU placement: the roomiest card (container order).
+    let gpuIndex = null;
+    if (plan.placement === 'gpu' && gpus.length) {
+        let best = 0;
+        gpus.forEach((g, i) => { if (g.freeBytes > gpus[best].freeBytes) best = i; });
+        gpuIndex = best;
+    }
+    return {
+        supported: true,
+        architecture: sum.architecture,
+        ngramSize: sum.ngramSize,
+        tableBytes: sum.tableBytes,
+        tableType: sum.tableType,
+        tableSource: sum.tableSource,
+        tableFile: sum.tableFile,
+        weightBytes: sum.weightBytes,
+        kvBytesPerTokenF16: sum.kvBytesPerTokenF16,
+        mtpLayers: sum.mtpLayers,
+        missingParts: sum.missingParts,
+        tables,
+        host: { availableBytes: avail, totalBytes: os.totalmem() },
+        gpus,
+        kvBytes,
+        plan: { ...plan, gpuIndex },
+    };
+}
+
+// Resolve a requested replacement table to a real file under /models.
+async function resolveNgramTablePath(modelDir, value) {
+    if (!value) return '';
+    const raw = String(value).trim();
+    const p = path.resolve(raw.startsWith('/') ? raw : path.join(modelDir, raw));
+    if (!p.startsWith('/models/') || !/\.gguf(_file)?$/i.test(p)) { const e = new Error('ngramTable must be a .gguf or .gguf_file under /models'); e.statusCode = 400; throw e; }
+    const st = await fs.stat(p).catch(() => null);
+    if (!st || !st.isFile()) { const e = new Error(`ngramTable not found: ${p}`); e.statusCode = 400; throw e; }
+    return p;
+}
+
 async function createLlamacppInstance(modelName, modelPath, config) {
     const port = allocatePort();
     const containerName = `llamacpp-${modelName}`;
@@ -6036,6 +6218,14 @@ async function createLlamacppInstance(modelName, modelPath, config) {
         }
 
         envVars.push(...gpuDevicesEnv(config.gpuDevices));
+        // N-gram table placement (Qwen4 engram and similar): see
+        // services/ngramOffload.js. Sent through llama-server's own env
+        // bindings (LLAMA_ARG_OVERRIDE_TENSOR / LLAMA_ARG_LAZY_MODE /
+        // LLAMA_ARG_SHARD), so no entrypoint change is needed.
+        if (config.ngramPlacement || config.ngramTable) {
+            envVars.push(...ngramOffload.ngramOffloadEnv(config.ngramPlacement, { gpuIndex: config.ngramGpuIndex, pleFile: config.ngramTable || '' }));
+            if (config.ngramOffload) envVars.push(`MODELSERVER_NGRAM_MODE=${config.ngramOffload}`);
+        }
 
         await removeStaleContainerByName(containerName);
 
@@ -6697,7 +6887,7 @@ app.get('/api/sglang/instances', requireAuth, (req, res) => {
         .map(([name, info]) => ({
             name,
             ...info,
-            effortSupport: reasoningEffort.detectEffortSupport(info.modelName || name),
+            ...instanceEffortFields(info, name),
             thinkingLoadedOff: !!(info.config && info.config.disableThinking),
         }));
     res.json(instances);
@@ -6796,7 +6986,7 @@ app.get('/api/llamacpp/instances', requireAuth, (req, res) => {
         .map(([name, info]) => ({
             name,
             ...info,
-            effortSupport: reasoningEffort.detectEffortSupport(info.modelName || name),
+            ...instanceEffortFields(info, name),
             thinkingLoadedOff: !!(info.config && info.config.disableThinking),
         }));
     res.json(instances);
@@ -7979,7 +8169,24 @@ app.post('/api/system/optimal-settings', requireAuth, async (req, res) => {
         const effectiveBudgetGB = smallestGpuFreeGB * gpuCount;
         const imbalanced = gpuCount > 1 && (largestGpuFreeGB - smallestGpuFreeGB) > 1.5;
 
-        const modelSizeGB = modelFileSize / (1024 * 1024 * 1024);
+        // Read the GGUF when the model is local: a per-layer n-gram table
+        // (Qwen4 engram) does not need VRAM, and hybrid models hold KV in only
+        // their full-attention layers — both change what fits.
+        let ggufSummary = null;
+        let ngramInfo = null;
+        if (modelName && backend === 'llamacpp' && isValidModelName(String(modelName))) {
+            try {
+                const dir = path.join('/models', String(modelName));
+                const files = await fs.readdir(dir, { recursive: true });
+                const primary = pickPrimaryGguf(files.filter(f => f.endsWith('.gguf') && !/mmproj|(^|\/)mtp-/i.test(f)));
+                if (primary) {
+                    ggufSummary = await ggufInspect.summarizeModelCached(path.join(dir, primary));
+                    if (ggufSummary && ggufSummary.tableBytes > 0) ngramInfo = { dir, primary };
+                }
+            } catch (_) { ggufSummary = null; }
+        }
+        const ngramTableBytes = ngramInfo ? ggufSummary.tableBytes : 0;
+        const modelSizeGB = Math.max(0, modelFileSize - ngramTableBytes) / (1024 * 1024 * 1024);
         const ramGB = totalMemory / (1024 * 1024 * 1024);
         // Aliases for backwards-compat with the rest of this handler.
         const gpuMemoryGB = totalGpuMemoryGB;
@@ -8017,7 +8224,7 @@ app.post('/api/system/optimal-settings', requireAuth, async (req, res) => {
             };
             // A main model that kept its multi-token-prediction heads (the
             // "-MTP-" checkpoints) drafts with them; no second model needed.
-            if (/(^|[-_.])mtp([-_.]|$)/i.test(String(modelName || ''))) {
+            if (/(^|[-_.])mtp([-_.]|$)/i.test(String(modelName || '')) || (ggufSummary && ggufSummary.mtpLayers > 0)) {
                 llamacppSettings.specType = 'draft-mtp';
                 llamacppSettings.specDraftNMax = LLAMACPP_SPEC_DRAFT_N_MAX_DEFAULT;
             }
@@ -8070,8 +8277,12 @@ app.post('/api/system/optimal-settings', requireAuth, async (req, res) => {
             // These numbers are deliberately on the high side — we'd rather
             // recommend a slightly smaller ctx than OOM on load.
 
-            const KV_PER_TOKEN_F16_DENSE = 120 * 1024;   // bytes/tok
-            const KV_PER_TOKEN_F16_SWAFULL = 200 * 1024; // bytes/tok with --swa-full
+            // Real per-token KV from the GGUF when it was readable (a hybrid
+            // DeltaNet/attention model holds KV in 1 of 4 layers); else the
+            // conservative dense average.
+            const ggufKv = ggufSummary && ggufSummary.kvBytesPerTokenF16;
+            const KV_PER_TOKEN_F16_DENSE = ggufKv || 120 * 1024;   // bytes/tok
+            const KV_PER_TOKEN_F16_SWAFULL = ggufKv ? Math.ceil(ggufKv * 1.2) : 200 * 1024; // bytes/tok with --swa-full
             const COMPUTE_SCRATCH_GB = 1.5;
             const MIN_HEADROOM_GB = 1.0;
             const KV_DTYPE_FACTOR = { f16: 1.0, q8_0: 0.5, q4_0: 0.25 };
@@ -8226,7 +8437,20 @@ app.post('/api/system/optimal-settings', requireAuth, async (req, res) => {
                 notes.push(`Tensor split (the biggest decode lever on multi-GPU) needs exactly 2 cards — pin this model to 2 of the ${gpuCount} GPUs to use it and keep the rest for another model.`);
             }
             if (llamacppSettings.specType === 'draft-mtp') {
-                notes.push(`MTP heads detected in the name — speculative decoding on (draft ${llamacppSettings.specDraftNMax} tokens per step)`);
+                notes.push(`MTP heads detected ${ggufSummary && ggufSummary.mtpLayers > 0 ? 'in the model file' : 'in the name'} — speculative decoding on (draft ${llamacppSettings.specDraftNMax} tokens per step)`);
+            }
+            if (ngramInfo) {
+                llamacppSettings.ngramOffload = 'auto';
+                try {
+                    const np = await planNgramForModel(ngramInfo.dir, path.join(ngramInfo.dir, ngramInfo.primary), {
+                        contextSize: llamacppSettings.contextSize, cacheTypeK: llamacppSettings.cacheTypeK, cacheTypeV: llamacppSettings.cacheTypeV,
+                        gpuDevices: selectedGpus, nGpuLayers: llamacppSettings.nGpuLayers, swaFull: llamacppSettings.swaFull,
+                    }, { mode: 'auto' });
+                    if (np) {
+                        const where = { gpu: 'VRAM', ram: 'system RAM', disk: 'the SSD, read on demand' }[np.plan.placement];
+                        notes.push(`N-gram table: ${(np.tableBytes / 1e9).toFixed(1)} GB ${np.tableType || ''} kept out of the VRAM budget → auto places it in ${where} (${np.plan.reason})`);
+                    }
+                } catch (_) {}
             }
             notes.push('N-gram drafting on — speeds up output that repeats text already in context (file rewrites, quoted tool results); no cost otherwise.');
             if (llamacppSettings.backendSampling) notes.push('GPU sampling on — only the chosen token crosses PCIe instead of the full vocabulary of logits.');
@@ -19424,13 +19648,15 @@ app.post('/api/chat', requireAuth, async (req, res) => {
         const contextShift = targetInstance.config?.contextShift || false;
         const disableThinking = targetInstance.config?.disableThinking || false;
         // Per-request reasoning effort (see services/reasoningEffort.js).
+        if (requestedEffort) await ensureTemplateInfo(targetInstance);
         const effortDirectives = reasoningEffort.buildEffortDirectives({
             effort: requestedEffort, modelName: targetModel, backend: targetInstance.backend,
             loadedThinkingOff: disableThinking, supportsNoThinkPrefix: modelSupportsNoThinkPrefix,
+            templateEfforts: templateEffortsFor(targetInstance),
         });
         const effortBodyFields = effortDirectives.effort ? {
             ...effortDirectives.requestFields,
-            ...(Object.keys(effortDirectives.templateKwargs).length ? { chat_template_kwargs: effortDirectives.templateKwargs } : {}),
+            ...(Object.keys(effortDirectives.templateKwargs).length ? { chat_template_kwargs: { ...effortDirectives.templateKwargs } } : {}),
         } : {};
         if (effortDirectives.effort) console.log(`[Chat] Effort: ${effortDirectives.effort} (${effortDirectives.support}) → ${reasoningEffort.describeDirectives(effortDirectives)}`);
 
@@ -20252,20 +20478,62 @@ function latestUserAskFromBody(inputMessages, message) {
 // (the 27B's) gains nothing, and there the flag measurably raised stray
 // "</think>" + restated answers from ~2/8 to 6/8. Read once from /props;
 // unknown until then (the flag is simply not sent).
-const preserveThinkingByInstance = new Map();
-function templateOptsIntoPreserveThinking(inst) {
-    if (!inst || inst.backend !== 'llamacpp') return false;
-    const key = inst.containerId || inst.containerName;
-    if (preserveThinkingByInstance.has(key)) return preserveThinkingByInstance.get(key) === true;
-    preserveThinkingByInstance.set(key, 'pending');
+// One /props read per instance gives two template facts: whether it opts
+// into preserve_thinking, and which reasoning efforts its chat template
+// accepts (Qwen4: xhigh/high/low/off — anything else makes it raise).
+const templateInfoByInstance = new Map(); // key → {preserveThinking, efforts} | Promise
+function templateInfoKey(inst) { return inst && (inst.containerId || inst.containerName); }
+function fetchTemplateInfo(inst) {
+    const key = templateInfoKey(inst);
+    if (!key || !inst || !['llamacpp', 'sglang', 'vllm'].includes(inst.backend)) return Promise.resolve(null);
+    const cur = templateInfoByInstance.get(key);
+    if (cur && typeof cur.then === 'function') return cur;
+    if (cur) return Promise.resolve(cur);
     const host = instanceHost(inst);
-    axios.get(`http://${host}:${inst.internalPort || inst.port}/props`, { timeout: 5000 })
+    const p = axios.get(`http://${host}:${inst.internalPort || inst.port}/props`, { timeout: 5000 })
         .then((r) => {
             const t = String((r.data && r.data.chat_template) || '');
-            preserveThinkingByInstance.set(key, /preserve_thinking is defined and preserve_thinking is true/.test(t));
+            const info = {
+                preserveThinking: /preserve_thinking is defined and preserve_thinking is true/.test(t),
+                efforts: reasoningEffort.parseTemplateEfforts(t),
+            };
+            templateInfoByInstance.set(key, info);
+            return info;
         })
-        .catch(() => preserveThinkingByInstance.delete(key));
-    return false;
+        .catch(() => { templateInfoByInstance.delete(key); return null; });
+    templateInfoByInstance.set(key, p);
+    return p;
+}
+function cachedTemplateInfo(inst) {
+    const v = templateInfoByInstance.get(templateInfoKey(inst));
+    if (v && typeof v.then !== 'function') return v;
+    if (!v) fetchTemplateInfo(inst);
+    return null;
+}
+// Wait briefly for the template facts (first turn after a load); cached after.
+async function ensureTemplateInfo(inst, ms = 1500) {
+    const c = cachedTemplateInfo(inst);
+    if (c) return c;
+    return Promise.race([fetchTemplateInfo(inst), new Promise((r) => setTimeout(() => r(null), ms))]);
+}
+function templateEffortsFor(inst) { const i = cachedTemplateInfo(inst); return i ? i.efforts : null; }
+// Did this instance's chat template opt into preserving past reasoning only
+// when `preserve_thinking` is explicitly true (the 14B's Unsloth template)?
+// Only those need the flag; a template that already defaults to preserving
+// (the 27B's) gains nothing, and there the flag measurably raised stray
+// "</think>" + restated answers from ~2/8 to 6/8. Unknown until /props was
+// read (the flag is simply not sent).
+function templateOptsIntoPreserveThinking(inst) {
+    if (!inst || inst.backend !== 'llamacpp') return false;
+    const i = cachedTemplateInfo(inst);
+    return !!(i && i.preserveThinking);
+}
+function instanceEffortFields(info, name) {
+    const levels = templateEffortsFor(info);
+    return {
+        effortSupport: levels ? 'template' : reasoningEffort.detectEffortSupport(info.modelName || name),
+        effortLevels: levels || null,
+    };
 }
 
 // Re-point the busy accounting after the turn's model changes.
@@ -20616,9 +20884,12 @@ const chatStreamHandlerInner = async (req, res) => {
         // the 14B spun 7,000 tokens of repetitive reasoning — 72 s — before a
         // loop guard cut it; the 27B that used to take the turn is loaded off).
         const turnEffort = requestedEffort || (handoff && handoff.easy && !req.delegate ? 'off' : null);
+        if (turnEffort) await ensureTemplateInfo(targetInstance);
+        else cachedTemplateInfo(targetInstance);
         const effortDirectives = reasoningEffort.buildEffortDirectives({
             effort: turnEffort, modelName: targetModel, backend: targetInstance.backend,
             loadedThinkingOff: disableThinking, supportsNoThinkPrefix: modelSupportsNoThinkPrefix,
+            templateEfforts: templateEffortsFor(targetInstance),
         });
         const effortActive = !!effortDirectives.effort;
         const effortNoThink = effortDirectives.noThinkPrefix;
@@ -24443,7 +24714,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // `--reasoning off` sets — without this the 27B's template
                             // opened a <think> block and the "thought" leaked into the
                             // answer (it wrote short answers twice).
-                            if (Object.keys(kw).length && kw.enable_thinking === undefined && targetInstance && targetInstance.config && targetInstance.config.disableThinking) kw.enable_thinking = false;
+                            if (Object.keys(kw).length && kw.enable_thinking === undefined && kw.reasoning_effort === undefined && targetInstance && targetInstance.config && targetInstance.config.disableThinking) kw.enable_thinking = false;
+                            reasoningEffort.reconcileThinkingKwargs(kw, templateEffortsFor(targetInstance));
                             return Object.keys(kw).length ? { chat_template_kwargs: kw } : {};
                         })(),
                     };
@@ -29381,7 +29653,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     // Legwork runs with thinking off (a lookup plan does not need
                     // a reasoning pass before every call) unless the user asked
                     // for more effort on this turn.
-                    reasoningEffort: (ctx.reasoningEffort === 'medium' || ctx.reasoningEffort === 'high') ? ctx.reasoningEffort : 'off',
+                    reasoningEffort: (ctx.reasoningEffort === 'medium' || ctx.reasoningEffort === 'high' || ctx.reasoningEffort === 'xhigh') ? ctx.reasoningEffort : 'off',
                     modelRoles: { primary: job.model || model, secondary: '', mode: 'off', checkWorkers: false, review: 'off' },
                     workspaceBucket: ctx.workspaceBucket,
                     depth: (ctx.delegateDepth || 0),
@@ -31846,6 +32118,30 @@ app.all('/v1/*', requireAuth, async (req, res) => {
         // compaction-summarizer call when IT overflows (otherwise overflow
         // recovery wedges: every compact attempt fails on its own summary
         // request). See services/v1ContextGuard.js.
+        // Reasoning effort through /v1: a template that names its own efforts
+        // (Qwen4: xhigh/high/low/off) raises on any other value, and clients
+        // send whatever their own UI offers ("medium", "max"). Map a top-level
+        // or template-kwarg reasoning_effort to the nearest level the routed
+        // model offers, and drop flags that would contradict it.
+        if (req.method === 'POST' && req.path === '/v1/chat/completions' && req.body && typeof req.body === 'object'
+            && (req.body.reasoning_effort !== undefined || (req.body.chat_template_kwargs && req.body.chat_template_kwargs.reasoning_effort !== undefined))) {
+            try {
+                const info = await ensureTemplateInfo(firstInstance, 1500);
+                const levels = info && info.efforts;
+                if (levels) {
+                    const kw = { ...(req.body.chat_template_kwargs || {}) };
+                    const raw = kw.reasoning_effort !== undefined ? kw.reasoning_effort : req.body.reasoning_effort;
+                    const want = reasoningEffort.normalizeEffort(raw);
+                    const mapped = want ? reasoningEffort.mapEffortToLevels(want, levels) : null;
+                    delete req.body.reasoning_effort;
+                    if (mapped) kw.reasoning_effort = mapped; else delete kw.reasoning_effort;
+                    if (!mapped && want === 'off') kw.enable_thinking = false;
+                    reasoningEffort.reconcileThinkingKwargs(kw, levels);
+                    if (Object.keys(kw).length) req.body.chat_template_kwargs = kw; else delete req.body.chat_template_kwargs;
+                    if (String(raw) !== String(mapped)) console.log(`[V1 Proxy] reasoning_effort "${raw}" → ${mapped ? `"${mapped}"` : 'not sent'} (${firstInstance.modelName} offers ${levels.join('/')})`);
+                }
+            } catch (_) {}
+        }
         const proxyEffCtx = v1ContextGuard.effectiveContextSize(firstInstance);
         if (req.method === 'POST' && req.path === '/v1/chat/completions' && Array.isArray(req.body?.messages)) {
             let guard = null;

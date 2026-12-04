@@ -79,6 +79,7 @@ function specsFor(instance) {
         ['Reasoning', cfg.disableThinking ? 'Off' : 'On', 'Whether the model thinks before answering'],
         ...(cfg.flashAttention ? [['Flash attention', 'On', 'Flash attention', true]] : []),
         ...(cfg.backendSampling ? [['GPU sampling', 'On', 'Sampling runs on the GPU', true]] : []),
+        ...(cfg.ngramPlacement ? [['N-gram table', `${{ gpu: 'VRAM', ram: 'RAM', disk: 'SSD' }[cfg.ngramPlacement] || cfg.ngramPlacement}${cfg.ngramTableType ? ` · ${cfg.ngramTableType}` : ''}${cfg.ngramOffload === 'auto' ? ' (auto)' : ''}`, `Where the model's n-gram lookup table lives${cfg.ngramTable ? ` — table file ${cfg.ngramTable}` : ''}`, true]] : []),
         ...common,
     ];
 }

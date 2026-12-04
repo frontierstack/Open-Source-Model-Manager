@@ -194,7 +194,14 @@ function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChan
     const installable = engine.installed || engine.id === 'vllm';
     const canUpgrade = isAdmin && !running && installable && (engine.updateAvailable || engine.installed);
     const canRollback = isAdmin && info?.rollbackAvailable && !running;
-    const showResult = st && !running && (['failed', 'interrupted', 'cancelled'].includes(st.state)
+    // A run that did not install anything is worth showing only while it still
+    // matters: an update is still available and the engine is still on the
+    // version that run started from. Once the engine is up to date (or was
+    // changed since), the old "was cancelled / not installed" note is stale.
+    const vnorm = (v) => String(v || '').replace(/^v/i, '').trim();
+    const staleNoInstall = st && ['failed', 'interrupted', 'cancelled'].includes(st.state)
+        && (!engine.updateAvailable || (st.from && engine.version && vnorm(st.from) !== vnorm(engine.version)));
+    const showResult = st && !running && ((['failed', 'interrupted', 'cancelled'].includes(st.state) && !staleNoInstall)
         || (st.state === 'succeeded' && Date.now() / 1000 - (st.promotedAt || 0) < 7 * 86400));
     const stages = Array.isArray(st?.stages) ? st.stages : [];
     const value = info?.progress?.value;
@@ -290,7 +297,7 @@ function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChan
                     ))}
                 </ul>
             )}
-            {isAdmin && info?.log?.length > 0 && (running || ['failed', 'cancelled'].includes(st?.state) || forced) && (
+            {isAdmin && info?.log?.length > 0 && (running || (['failed', 'cancelled'].includes(st?.state) && !staleNoInstall) || forced) && (
                 <Box>
                     <Button size="small" onClick={() => setShowLog(v => !v)} sx={{ textTransform: 'none', p: 0, minWidth: 0 }}>
                         {showLog ? 'Hide log' : 'Show log'}

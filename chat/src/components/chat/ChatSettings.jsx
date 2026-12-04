@@ -537,13 +537,13 @@ export default function ChatSettings({
                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                                             </svg>
                                             <span className="set-tooltip">
-                                                How much the model thinks before answering. Off disables the thinking trace; Low/Medium cap it (fast); High lets it reason at length. Default keeps the model's own setting. Applied natively where the model supports it, otherwise as a prompt hint.
+                                                How much the model thinks before answering. Off disables the thinking trace; Low/Medium cap it (fast); High lets it reason at length; X-High is the model's maximum (Qwen4 and other models that offer it; elsewhere it is treated as High). Default keeps the model's own setting. Applied natively where the model supports it, otherwise as a prompt hint.
                                             </span>
                                         </span>
                                     </label>
                                 </div>
-                                <div className="set-seg" role="radiogroup" aria-label="Reasoning effort">
-                                    {[['default','Default'],['off','Off'],['low','Low'],['medium','Medium'],['high','High']].map(([v, label]) => (
+                                <div className="set-seg set-seg--effort" role="radiogroup" aria-label="Reasoning effort">
+                                    {[['default','Default'],['off','Off'],['low','Low'],['medium','Medium'],['high','High'],['xhigh','X-High']].map(([v, label]) => (
                                         <button
                                             key={v}
                                             type="button"
