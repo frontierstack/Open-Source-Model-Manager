@@ -910,7 +910,7 @@ export default function ChatInput({
                                         <span className="composer-chip-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
                                             {selectedPrompt ? selectedPrompt.name : 'Persona'}
                                         </span>
-                                        <ChevronDown className={`w-[11px] h-[11px] transition-transform duration-150 ${promptDropdownOpen ? 'rotate-180' : ''}`} strokeWidth={1.75} />
+                                        <ChevronDown className={`composer-chip-caret w-[11px] h-[11px] transition-transform duration-150 ${promptDropdownOpen ? 'rotate-180' : ''}`} strokeWidth={1.75} />
                                     </button>
                                     {promptDropdownOpen && (
                                         <div style={popover} className="composer-popover animate-slide-up">
@@ -981,7 +981,7 @@ export default function ChatInput({
                                             <span style={{ flexShrink: 0, color: 'var(--accent)', fontWeight: 600 }}>+1</span>
                                         )}
                                         <ChevronDown
-                                            className={`w-[11px] h-[11px] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`}
+                                            className={`composer-chip-caret w-[11px] h-[11px] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`}
                                             strokeWidth={1.75}
                                         />
                                     </button>
@@ -1103,7 +1103,7 @@ export default function ChatInput({
                                                 {effortIsSet ? effortLevel.label : 'Effort'}
                                             </span>
                                         )}
-                                        <ChevronDown className={`w-[11px] h-[11px] transition-transform duration-150 ${effortDropdownOpen ? 'rotate-180' : ''}`} strokeWidth={1.75} />
+                                        <ChevronDown className={`composer-chip-caret w-[11px] h-[11px] transition-transform duration-150 ${effortDropdownOpen ? 'rotate-180' : ''}`} strokeWidth={1.75} />
                                     </button>
                                     {effortDropdownOpen && (
                                         <div style={{ ...popover, left: 'auto', right: 0 }} className="composer-popover animate-slide-up">

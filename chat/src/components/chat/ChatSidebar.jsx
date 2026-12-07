@@ -1000,9 +1000,12 @@ export default function ChatSidebar({
                     borderRight: '1px solid var(--rule)',
                     transform: isMobileOpen ? 'translateX(0)' : 'translateX(-100%)',
                     transition: 'transform 0.3s ease-out',
+                    paddingTop: 'env(safe-area-inset-top)',
+                    paddingBottom: 'env(safe-area-inset-bottom)',
+                    boxShadow: isMobileOpen ? '0 12px 40px rgba(0,0,0,0.35)' : 'none',
                 }}
             >
-                <div style={asideInner}>
+                <div style={{ ...asideInner, width: '100%', minWidth: 0 }}>
                     {sidebarContent}
                 </div>
             </aside>

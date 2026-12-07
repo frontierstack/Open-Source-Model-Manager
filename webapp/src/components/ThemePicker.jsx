@@ -74,7 +74,8 @@ export default function ThemePicker() {
                 // 1px border, ~14px horizontal padding, 0.75rem font. Keeps the
                 // header row consistent with the Connected / Active / username
                 // chips that sit beside this picker.
-                className="inline-flex h-8 items-center gap-2 rounded-2xl border px-3 text-xs font-medium transition"
+                className="inline-flex h-8 items-center gap-2 rounded-2xl border px-2.5 sm:px-3 text-xs font-medium transition"
+                aria-label={`Theme: ${currentMeta.label}`}
                 style={{
                     borderColor: 'var(--border-primary)',
                     backgroundColor: 'transparent',
@@ -89,8 +90,8 @@ export default function ThemePicker() {
                     className="inline-block h-3 w-3 rounded-full ring-1 ring-black/30"
                     style={{ background: currentMeta.dot }}
                 />
-                <span>{currentMeta.label}</span>
-                <svg className="h-3 w-3 opacity-60" viewBox="0 0 20 20" fill="currentColor"><path d="M5.516 7.548a.75.75 0 011.06 0L10 10.972l3.424-3.424a.75.75 0 111.06 1.06l-3.954 3.954a.75.75 0 01-1.06 0L5.516 8.608a.75.75 0 010-1.06z"/></svg>
+                <span className="hidden sm:inline">{currentMeta.label}</span>
+                <svg className="hidden sm:block h-3 w-3 opacity-60" viewBox="0 0 20 20" fill="currentColor"><path d="M5.516 7.548a.75.75 0 011.06 0L10 10.972l3.424-3.424a.75.75 0 111.06 1.06l-3.954 3.954a.75.75 0 01-1.06 0L5.516 8.608a.75.75 0 010-1.06z"/></svg>
             </button>
 
             {open && (

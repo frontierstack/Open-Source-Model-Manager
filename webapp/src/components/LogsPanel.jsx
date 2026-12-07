@@ -548,7 +548,9 @@ export default function LogsPanel({
                     {/* Header — identity, live state, actions */}
                     <div className="mb-3 flex items-start justify-between gap-3">
                         <div className="flex min-w-0 items-center gap-3">
-                            <TerminalIcon size={20} strokeWidth={1.75} style={{ color: 'var(--accent-primary)' }} />
+                            <span className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg" style={{ backgroundColor: 'var(--accent-muted)', color: 'var(--accent-primary)' }}>
+                                <TerminalIcon size={18} strokeWidth={1.75} />
+                            </span>
                             <div className="min-w-0">
                                 <div className="flex items-center gap-2">
                                     <span className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
@@ -671,11 +673,11 @@ export default function LogsPanel({
                         )}
 
                         <div
-                            className="ml-auto flex h-7 items-center gap-1.5 rounded-md border px-2"
+                            className={`flex items-center gap-1.5 rounded-md border px-2 ${isMobile ? 'h-9 w-full' : 'ml-auto h-7'}`}
                             style={{
                                 backgroundColor: 'var(--bg-tertiary)',
                                 borderColor: logSearch ? 'var(--border-focus)' : 'var(--border-primary)',
-                                minWidth: 200,
+                                minWidth: isMobile ? 0 : 200,
                             }}
                         >
                             <SearchIcon size={14} strokeWidth={2} style={{ color: 'var(--text-tertiary)' }} />
@@ -684,8 +686,8 @@ export default function LogsPanel({
                                 placeholder="Search logs..."
                                 value={logSearch}
                                 onChange={(e) => setLogSearch(e.target.value)}
-                                className="flex-1 bg-transparent text-xs outline-none"
-                                style={{ color: 'var(--text-primary)', fontFamily: '"Fira Code", monospace' }}
+                                className="min-w-0 flex-1 bg-transparent text-xs outline-none"
+                                style={{ color: 'var(--text-primary)', fontFamily: '"Fira Code", monospace', fontSize: isMobile ? 16 : undefined }}
                             />
                             {logSearch && (
                                 <button

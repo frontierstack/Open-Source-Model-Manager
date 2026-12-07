@@ -395,6 +395,71 @@ const DOC_SECTIONS = [
 // Compact table styling for docs — uses theme tokens so it reads correctly
 // on light themes (the previous rgba(255,255,255,...) literals washed out
 // to invisible borders against a white background).
+// Phones: render a wide table as a stack of cards — the header row is hidden,
+// each row becomes a bordered card, the first cell is its title and every
+// other cell shows its column name on the left. Nothing is cut off or hidden
+// behind a sideways scroll. Desktop is untouched.
+const stackedTableSx = (labels) => (theme) => {
+    const before = {};
+    labels.forEach((label, i) => {
+        if (i === 0) return;
+        if (!label) { before[`& tbody td:nth-of-type(${i + 1})`] = { justifyContent: 'flex-end' }; return; }
+        before[`& tbody td:nth-of-type(${i + 1})::before`] = { content: `"${label}"` };
+    });
+    return {
+        [theme.breakpoints.down('md')]: {
+            display: 'block',
+            '& thead': { display: 'none' },
+            '& tbody': { display: 'block' },
+            '& tbody tr': {
+                display: 'block',
+                border: '1px solid var(--border-primary)',
+                borderRadius: '12px',
+                background: 'var(--bg-secondary)',
+                padding: '10px 12px',
+                marginBottom: '10px',
+            },
+            '& tbody td': {
+                display: 'flex',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '6px 12px',
+                border: 0,
+                padding: '5px 0',
+                textAlign: 'right',
+                minWidth: 0,
+                wordBreak: 'break-word',
+            },
+            '& tbody td > *': { minWidth: 0, maxWidth: '100%', marginLeft: 'auto' },
+            // index.css forces nowrap !important on boxes inside table cells
+            // (desktop rows stay one line); a stacked card must wrap instead.
+            '& tbody td > .MuiBox-root': { flexWrap: 'wrap !important', justifyContent: 'flex-end', whiteSpace: 'normal' },
+            '& tbody td::before': {
+                flexShrink: 0,
+                fontSize: '0.72rem',
+                fontWeight: 600,
+                letterSpacing: '0.04em',
+                textTransform: 'uppercase',
+                color: 'var(--text-secondary)',
+                textAlign: 'left',
+            },
+            '& tbody td:first-of-type > *': { marginLeft: 0 },
+            '& tbody td:first-of-type': {
+                display: 'block',
+                textAlign: 'left',
+                fontWeight: 600,
+                fontSize: '0.95rem',
+                paddingBottom: '8px',
+                marginBottom: '4px',
+                borderBottom: '1px solid var(--border-secondary)',
+            },
+            ...before,
+        },
+    };
+};
+
 const compactTableSx = {
     // On phones let each table scroll horizontally inside its own box instead of
     // widening the page (several of these have fixed-width, nowrap cells).
@@ -7005,8 +7070,8 @@ console.log(chip);`
 
     // Shared renderer for a Sandbox Workspace section (Agents / Webchat).
     const renderWsTable = (rows) => (
-        <TableContainer component={Paper} variant="outlined">
-            <Table size="small">
+        <TableContainer component={Paper} variant="outlined" sx={{ overflowX: { xs: 'visible', md: 'auto' }, border: { xs: 0, md: undefined }, background: { xs: 'transparent', md: undefined } }}>
+            <Table size="small" className="ms-stacked" sx={stackedTableSx(['Workspace', ...(agentWsIsAdmin ? ['Owner'] : []), 'Type', 'Files', 'Size', 'Last used', ''])}>
                 <TableHead>
                     <TableRow>
                         <TableCell>Workspace</TableCell>
@@ -7796,13 +7861,19 @@ console.log(chip);`
                     {/* Header */}
                     <Box sx={{
                         px: { xs: 1.5, md: 3 },
-                        py: { xs: 1.5, md: 3 },
-                        minHeight: '72px',
+                        py: { xs: 1, md: 3 },
+                        minHeight: { xs: '56px', md: '72px' },
+                        display: { xs: 'flex', md: 'block' },
+                        alignItems: 'center',
+                        position: { xs: 'sticky', md: 'static' },
+                        top: 0,
+                        zIndex: { xs: 20, md: 'auto' },
+                        pt: { xs: 'calc(8px + env(safe-area-inset-top))', md: 3 },
                         borderBottom: '1px solid',
                         borderColor: 'divider',
                         bgcolor: 'background.paper',
                     }}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, minWidth: 0 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, minWidth: 0, width: '100%' }}>
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flex: 1 }}>
                                 <IconButton
                                     aria-label="open navigation"
@@ -7871,12 +7942,16 @@ console.log(chip);`
                                     size="medium"
                                     variant="outlined"
                                     onClick={handleUserMenuOpen}
+                                    aria-label={`Account menu — ${user?.username || 'User'}`}
                                     sx={{
                                         height: 32,
                                         fontSize: '0.75rem',
                                         borderColor: 'divider',
                                         color: 'text.primary',
-                                        '& .MuiChip-icon': { ml: 0.5 },
+                                        '& .MuiChip-icon': { ml: { xs: 0, sm: 0.5 }, mr: { xs: 0, sm: undefined } },
+                                        '& .MuiChip-label': { display: { xs: 'none', sm: 'block' } },
+                                        minWidth: { xs: 32, sm: 0 },
+                                        justifyContent: 'center',
                                         cursor: 'pointer',
                                         '&:hover': { bgcolor: (theme) => alpha(theme.palette.text.primary, 0.08) }
                                     }}
@@ -8088,7 +8163,7 @@ console.log(chip);`
                                                     />
                                                 ))}
 
-                                                <Box sx={{ width: 1, height: 16, borderLeft: '1px solid', borderColor: 'divider', mx: 0.5 }} />
+                                                <Box sx={{ width: 1, height: 16, borderLeft: '1px solid', borderColor: 'divider', mx: 0.5, display: { xs: 'none', sm: 'block' } }} /><Box sx={{ flexBasis: '100%', height: 4, display: { xs: 'block', sm: 'none' } }} />
 
                                                 <Typography variant="caption" sx={{ color: 'text.secondary', mr: 0.5, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: 0.5 }}>Size</Typography>
                                                 {[
@@ -8114,7 +8189,7 @@ console.log(chip);`
                                                     />
                                                 ))}
 
-                                                <Box sx={{ width: 1, height: 16, borderLeft: '1px solid', borderColor: 'divider', mx: 0.5 }} />
+                                                <Box sx={{ width: 1, height: 16, borderLeft: '1px solid', borderColor: 'divider', mx: 0.5, display: { xs: 'none', sm: 'block' } }} /><Box sx={{ flexBasis: '100%', height: 4, display: { xs: 'block', sm: 'none' } }} />
 
                                                 <Typography variant="caption" sx={{ color: 'text.secondary', mr: 0.5, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: 0.5 }}>Format</Typography>
                                                 {[
@@ -9703,7 +9778,7 @@ console.log(chip);`
                                 <Grid item xs={12}>
                                     <Card>
                                         <CardContent>
-                                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 3, gap: 1 }}>
+                                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, mb: { xs: 2, sm: 3 }, gap: 1.5 }}>
                                                 <SectionHeader
                                                     icon={<VpnKeyIcon />}
                                                     title="API Key Management"
@@ -10042,8 +10117,8 @@ console.log(chip);`
                                                     </Typography>
                                                 </Box>
                                             ) : (
-                                                <TableContainer>
-                                                    <Table size="small">
+                                                <TableContainer sx={{ overflowX: { xs: 'visible', md: 'auto' } }}>
+                                                    <Table size="small" className="ms-stacked" sx={stackedTableSx(['Name', 'Key', 'Secret', 'Permissions', 'Limits', 'Status', 'Tokens today', 'Created', 'Actions'])}>
                                                         <TableHead>
                                                             <TableRow>
                                                                 <TableCell>Name</TableCell>
@@ -12307,10 +12382,10 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                 </CardContent></Card>
                             );
                             return (
-                            <Box sx={{ p: 3 }}>
+                            <Box sx={{ p: { xs: 0.5, md: 3 } }}>
                                 <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 2, gap: 2, flexWrap: 'wrap' }}>
                                     <Box>
-                                        <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5 }}>Sandbox Workspaces</Typography>
+                                        <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5, fontSize: { xs: '1.2rem', md: undefined } }}>Sandbox Workspaces</Typography>
                                         <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 760 }}>
                                             Persistent sandbox workspaces produced by skill execution. Deleting one permanently
                                             wipes every file stored in it.
@@ -12341,7 +12416,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                     <>
                                         {/* Section 1: Agents (one per API key) */}
                                         <Typography variant="subtitle1" sx={{ fontWeight: 600, mt: 1, mb: 1 }}>
-                                            Agents <Typography component="span" variant="body2" color="text.secondary">— one workspace per API key (omp / bearer / key+secret)</Typography>
+                                            Agents <Typography component="span" variant="body2" color="text.secondary" sx={{ display: { xs: 'block', sm: 'inline' }, mt: { xs: 0.25, sm: 0 } }}><Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>— </Box>one workspace per API key (omp / bearer / key+secret)</Typography>
                                         </Typography>
                                         {agentRows.length
                                             ? renderWsTable(agentRows)
@@ -12349,7 +12424,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                                         {/* Section 2: Webchat sessions + shared */}
                                         <Typography variant="subtitle1" sx={{ fontWeight: 600, mt: 3, mb: 1 }}>
-                                            Webchat Sessions <Typography component="span" variant="body2" color="text.secondary">— per-conversation + shared (global) workspaces</Typography>
+                                            Webchat Sessions <Typography component="span" variant="body2" color="text.secondary" sx={{ display: { xs: 'block', sm: 'inline' }, mt: { xs: 0.25, sm: 0 } }}><Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>— </Box>per-conversation + shared (global) workspaces</Typography>
                                         </Typography>
                                         {chatRows.length
                                             ? renderWsTable(chatRows)
@@ -12412,14 +12487,14 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                         <Grid item xs={12} key={app.name}>
                                             <Card>
                                                 <CardContent>
-                                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
-                                                        <Box>
+                                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 2, gap: 1.5 }}>
+                                                        <Box sx={{ minWidth: 0 }}>
                                                             <Typography variant="h6">{app.displayName}</Typography>
                                                             <Typography variant="body2" color="text.secondary">
                                                                 {app.description}
                                                             </Typography>
                                                         </Box>
-                                                        <Chip label="Integrated" size="small" color="success" />
+                                                        <Chip label="Integrated" size="small" color="success" sx={{ flexShrink: 0, mt: 0.25 }} />
                                                     </Box>
 
                                                     {/* Tools */}

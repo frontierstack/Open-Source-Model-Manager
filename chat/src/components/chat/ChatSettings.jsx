@@ -343,9 +343,9 @@ export default function ChatSettings({
     const currentTheme = theme || 'system';
 
     const tabs = [
-        { id: 'chat', label: 'Chat Settings', icon: Settings },
-        { id: 'prompts', label: 'System Prompts', icon: MessageSquare },
-        { id: 'appearance', label: 'Appearance', icon: Palette },
+        { id: 'chat', label: 'Chat Settings', short: 'Chat', icon: Settings },
+        { id: 'prompts', label: 'System Prompts', short: 'Prompts', icon: MessageSquare },
+        { id: 'appearance', label: 'Appearance', short: 'Look', icon: Palette },
     ];
 
     const handleStartEdit = (prompt) => {
@@ -427,6 +427,7 @@ export default function ChatSettings({
                             >
                                 <Icon strokeWidth={1.75} />
                                 <span className="hidden sm:inline">{tab.label}</span>
+                                <span className="sm:hidden">{tab.short}</span>
                             </button>
                         );
                     })}

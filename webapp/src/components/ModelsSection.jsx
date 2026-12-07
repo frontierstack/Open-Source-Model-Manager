@@ -48,7 +48,7 @@ export default function ModelsSection({ id, icon: Icon, title, summary, count, a
             className="mm-section rounded-2xl border"
             style={{ backgroundColor: 'var(--surface-primary)', borderColor: 'var(--border-primary)', scrollMarginTop: 16 }}
         >
-            <div className="flex items-center gap-3 px-5 py-4">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-4 sm:flex-nowrap sm:px-5">
                 <button
                     type="button"
                     onClick={toggle}
@@ -76,7 +76,7 @@ export default function ModelsSection({ id, icon: Icon, title, summary, count, a
                         {summary && <span className="mt-0.5 block truncate text-xs" style={{ color: 'var(--text-tertiary)' }}>{summary}</span>}
                     </span>
                 </button>
-                {actions && <div className="flex flex-shrink-0 items-center gap-1">{actions}</div>}
+                {actions && <div className="order-last flex w-full flex-shrink-0 items-center gap-1 pl-11 sm:order-none sm:w-auto sm:pl-0">{actions}</div>}
                 <button
                     type="button"
                     onClick={toggle}
@@ -90,7 +90,7 @@ export default function ModelsSection({ id, icon: Icon, title, summary, count, a
             {mounted && (
                 <div className={`mm-collapse ${shown ? 'is-open' : ''}`} aria-hidden={!open}>
                     <div className="mm-collapse-inner">
-                        <div className="px-5 pb-5 pt-1">{children}</div>
+                        <div className="px-4 pb-5 pt-1 sm:px-5">{children}</div>
                     </div>
                 </div>
             )}

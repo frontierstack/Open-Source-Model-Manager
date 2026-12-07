@@ -189,9 +189,11 @@ function SystemResourceMonitor({ current, history }) {
     return (
         <Card sx={{ flexShrink: 0, bgcolor: 'var(--surface-primary)', border: '1px solid var(--border-primary)' }}>
             <CardContent sx={{ p: 2 }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5 }}>
-                    <SpeedIcon sx={{ fontSize: 22, color: 'var(--accent-primary)' }} />
-                    <Box>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: { xs: 'wrap', sm: 'nowrap' } }}>
+                    <Box sx={{ width: 36, height: 36, borderRadius: '8px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', bgcolor: 'var(--accent-muted)', flexShrink: 0 }}>
+                        <SpeedIcon sx={{ fontSize: 20, color: 'var(--accent-primary)' }} />
+                    </Box>
+                    <Box sx={{ minWidth: 0, flex: { xs: '1 1 200px', sm: '0 1 auto' } }}>
                         <Typography sx={{ fontWeight: 600, fontSize: '1rem', color: 'var(--text-primary)' }}>System Resources</Typography>
                         <Typography variant="caption" sx={{ color: 'var(--text-secondary)' }}>
                             Live CPU, RAM and GPU usage — updated every 3s
@@ -202,7 +204,7 @@ function SystemResourceMonitor({ current, history }) {
                             label="Waiting for data..."
                             size="small"
                             sx={{
-                                ml: 'auto', fontSize: '0.7rem',
+                                ml: { xs: '48px', sm: 'auto' }, fontSize: '0.7rem',
                                 bgcolor: 'var(--bg-hover)',
                                 color: 'var(--text-secondary)',
                                 border: '1px solid var(--border-primary)',
@@ -214,7 +216,7 @@ function SystemResourceMonitor({ current, history }) {
                             label={`${models.length} model${models.length === 1 ? '' : 's'} loaded`}
                             size="small"
                             sx={{
-                                ml: 'auto', fontSize: '0.7rem',
+                                ml: { xs: '48px', sm: 'auto' }, fontSize: '0.7rem',
                                 bgcolor: 'transparent',
                                 color: 'var(--accent-primary)',
                                 border: '1px solid var(--accent-muted)',

@@ -284,9 +284,11 @@ export default function MemoryPanel() {
         <div className="flex flex-col" style={{ color: 'var(--text-primary)', height: 'calc(100vh - 140px)', minHeight: '460px' }}>
             {/* Header */}
             <div className="flex flex-col items-stretch gap-3 px-1 pb-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-2.5">
-                    <MemoryIcon size={20} strokeWidth={1.75} style={{ color: 'var(--accent-primary)' }} />
-                    <div>
+                <div className="flex items-start gap-3">
+                    <span className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg" style={{ backgroundColor: 'var(--accent-muted)', color: 'var(--accent-primary)' }}>
+                        <MemoryIcon size={18} strokeWidth={1.75} />
+                    </span>
+                    <div className="min-w-0">
                         <div className="text-base font-semibold tracking-tight">Core memory</div>
                         <div className="text-xs leading-relaxed" style={{ color: 'var(--text-tertiary)', maxWidth: '68ch' }}>
                             One living memory per kind of work. Every task the model finishes flows into its theme

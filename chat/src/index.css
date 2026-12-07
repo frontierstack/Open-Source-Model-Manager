@@ -5962,3 +5962,47 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
         grid-template-columns: repeat(3, 1fr);
     }
 }
+
+/* ============================================================================
+   Mobile polish (2026-12-06)
+   - Empty chat: the composer docks to the bottom on phones (thumb reach, and
+     its popovers get the full height above it instead of being clipped under
+     the header), with a short greeting filling the empty space.
+   - Composer chips drop their carets on phones so the model name has room.
+   - Settings opens as a full-height sheet with labelled tabs.
+   Desktop is unchanged: the greeting is hidden above 640px.
+   ============================================================================ */
+.chat-empty-greeting { display: none; }
+@media (max-width: 640px) {
+    .chat-empty-stage {
+        justify-content: flex-end !important;
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        padding-bottom: 0 !important;
+    }
+    .chat-empty-greeting {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        flex: 1 1 auto; width: 100%; padding: 24px 28px; text-align: center; gap: 8px;
+    }
+    .chat-empty-greeting-title {
+        font-size: 24px; --fs: 24px; font-weight: 600; letter-spacing: -.02em; color: var(--ink); line-height: 1.2;
+    }
+    .chat-empty-greeting-sub { font-size: 14px; --fs: 14px; color: var(--ink-3); line-height: 1.5; max-width: 280px; }
+    .chat-empty-composer { padding-bottom: env(safe-area-inset-bottom); }
+
+    /* Carets on the persona / model / effort chips cost ~20px each. */
+    .composer-chip-caret { display: none !important; }
+    .composer-chip-model { max-width: none !important; }
+    .composer-bottom-row .composer-popover > div[style*="overflow"] {
+        max-height: min(58svh, 440px) !important;
+    }
+
+    /* Settings: a full-height sheet, tabs share the width and carry labels. */
+    .set-dlg {
+        inset: 0 !important; width: 100% !important; max-height: none !important; height: 100%;
+        border-radius: 0 !important; border: 0 !important;
+        padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+    }
+    .set-tabs { padding: 0 8px; }
+    .set-tab { flex: 1 1 0; justify-content: center; gap: 6px; padding: 0 6px; min-width: 0; }
+}

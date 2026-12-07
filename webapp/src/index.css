@@ -4245,6 +4245,9 @@ html:not(.theme-light):not(.theme-research) > body:not(.theme-light):not(.theme-
     .MuiTable-root .MuiTableCell-root { white-space: nowrap; }
     .MuiTable-root .MuiTableCell-root .MuiStack-root,
     .MuiTable-root .MuiTableCell-root .MuiBox-root { white-space: nowrap; flex-wrap: nowrap !important; }
+    /* Tables rendered as stacked cards (stackedTableSx) wrap instead. */
+    .MuiTable-root.ms-stacked .MuiTableCell-root { white-space: normal; }
+    .MuiTable-root.ms-stacked .MuiTableCell-root .MuiBox-root { white-space: normal; flex-wrap: wrap !important; }
     [class*="text-[0.66rem]"], [class*="text-[0.7rem]"] { font-size: 0.75rem !important; }
 }
 
