@@ -120,6 +120,12 @@ function applyPreferencesToDom(prefs) {
     } else {
         html.classList.add('theme-dark');
     }
+    // Phone browser bar follows the theme's page colour.
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+        const bg = getComputedStyle(html).getPropertyValue('--bg-primary').trim();
+        if (bg) meta.setAttribute('content', bg);
+    }
 
     if (body) {
         if (prefs.accent && VALID_ACCENTS.includes(prefs.accent)) body.dataset.accent = prefs.accent;

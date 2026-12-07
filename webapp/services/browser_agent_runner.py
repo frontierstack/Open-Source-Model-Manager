@@ -63,6 +63,8 @@ _HELPERS = [
     (r'\bforward\(\)', 'Went forward'),
     (r'\breload\(\)', 'Reloaded the page'),
     (r'\bscroll_to\(\s*[\'"]([^\'"]{0,50})', 'Scrolled to "{0}"'),
+    (r'\bscroll_to_bottom\(', 'Scrolled to the end, loading more'),
+    (r'\bscroll_to_top\(', 'Scrolled to the top'),
     (r'\bscroll_down\(', 'Scrolled down'),
     (r'\bscroll_up\(', 'Scrolled up'),
     (r'\bclick_at_xy\(', 'Clicked on the page'),
@@ -302,9 +304,14 @@ BASE_RULES = (
     'Both return {changed, url, title, new_text}: new_text is the text that APPEARED after the action (search results, an opened panel) - read it instead of re-reading the page.\n'
     '- search(query): uses the site\'s own search box. next_page(): goes to the next page of results.\n'
     '- links(query=None) -> [{text, href}] absolute URLs; open_url(href) is faster than clicking a link you can see.\n'
-    '- items(query=None, limit=60): filter the list by text.\n'
+    '- items(query=None, limit=60, pages=1): filter the list by text; pages=5 follows "next page" and collects every page in ONE call '
+    '(use it for "cheapest / all / how many" questions over a paginated list).\n'
     '- tables() -> rows of every data/spec table. read_page(max_chars=6000, start=0), find_text(term) for longer text.\n'
-    '- elements(query=None), scroll_down(), scroll_to(text), back(), reload(), dismiss_popups().\n'
+    '- SCROLLING: scroll_down(pages=1) -> {moved_px, position, at_bottom, loaded_more, new_text}: new_text is what came into the page, '
+    'so print it instead of re-reading. Long feeds / "infinite scroll": scroll_to_bottom() loads everything, then items(). '
+    'scroll_to(text) finds text further down (loading more as needed). at_bottom with loaded_more False = the end of the page; stop scrolling. '
+    'Never scroll with js() or keyboard keys; these handle inner scroll panels.\n'
+    '- elements(query=None), back(), reload(), dismiss_popups(), scroll_up(), scroll_to_top().\n'
     '- solve_captcha(): a "Just a moment" page, a Turnstile / reCAPTCHA / hCaptcha checkbox or press-and-hold is handled like a person; '
     'open_url() already tries it once. If it reports solved=False, try reload() once and look() again; if still blocked, stop and say exactly what '
     'the page shows. Never try to solve picture puzzles.\n'
@@ -331,9 +338,8 @@ if not __ms_out['blocked'] and __ms_ob.get('found') and not __ms_ob.get('solved'
     __ms_out['unsolved'] = True
 if not __ms_out['blocked'] and not __ms_out.get('unsolved'):
     try:
-        scroll_down(2)
-        wait(0.8)
-        scroll_up(3)
+        scroll_to_bottom(4)   # lazy sections and infinite lists load
+        scroll_to_top()
     except Exception:
         pass
     __ms_out['text'] = read_page(%d)

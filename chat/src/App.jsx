@@ -341,6 +341,12 @@ function AppContent() {
         const fontSize = settings?.fontSize || 'medium';
         const fontFamily = settings?.fontFamily || 'system';
         document.body.className = `theme-${theme} font-size-${fontSize} font-family-${fontFamily}`;
+        // Phone browser bar follows the theme's page colour.
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+            const bg = getComputedStyle(document.body).getPropertyValue('--bg-primary').trim();
+            if (bg) meta.setAttribute('content', bg);
+        }
 
         // Dynamically load Google Font when font family changes
         loadGoogleFont(fontFamily);

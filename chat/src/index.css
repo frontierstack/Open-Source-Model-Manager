@@ -5967,12 +5967,11 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
    Mobile polish (2026-12-06)
    - Empty chat: the composer docks to the bottom on phones (thumb reach, and
      its popovers get the full height above it instead of being clipped under
-     the header), with a short greeting filling the empty space.
+     the header).
    - Composer chips drop their carets on phones so the model name has room.
    - Settings opens as a full-height sheet with labelled tabs.
-   Desktop is unchanged: the greeting is hidden above 640px.
+   Desktop is unchanged.
    ============================================================================ */
-.chat-empty-greeting { display: none; }
 @media (max-width: 640px) {
     .chat-empty-stage {
         justify-content: flex-end !important;
@@ -5980,14 +5979,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
         padding-right: 0 !important;
         padding-bottom: 0 !important;
     }
-    .chat-empty-greeting {
-        display: flex; flex-direction: column; align-items: center; justify-content: center;
-        flex: 1 1 auto; width: 100%; padding: 24px 28px; text-align: center; gap: 8px;
-    }
-    .chat-empty-greeting-title {
-        font-size: 24px; --fs: 24px; font-weight: 600; letter-spacing: -.02em; color: var(--ink); line-height: 1.2;
-    }
-    .chat-empty-greeting-sub { font-size: 14px; --fs: 14px; color: var(--ink-3); line-height: 1.5; max-width: 280px; }
     .chat-empty-composer { padding-bottom: env(safe-area-inset-bottom); }
 
     /* Carets on the persona / model / effort chips cost ~20px each. */
@@ -6005,4 +5996,86 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
     }
     .set-tabs { padding: 0 8px; }
     .set-tab { flex: 1 1 0; justify-content: center; gap: 6px; padding: 0 6px; min-width: 0; }
+}
+
+/* ---- Phone dark mode (2026-12-06) ----
+   Android Chrome / Samsung Internet "auto dark" algorithmically darkens any page
+   that does not declare dark support, which made the dark themes muddy-black on
+   phones in system dark mode. Dark themes declare `dark`; the two light themes
+   declare `only light`, which also opts them out of auto-darkening. */
+html { color-scheme: dark; }
+html.theme-light, html.theme-research,
+html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: only light; }
+
+/* ---- browser_agent panel, refreshed (2026-12-06) ----
+   Same surface language as the tool chips in the Working notes (--rule
+   hairline, 3% ink wash, 9-12px radii) so the panel reads as part of its
+   step instead of a separate card bolted under the notes. */
+.msg-notes-browser { min-width: 0; margin-top: 2px; }
+.msg-notes-browser .bagent,
+.bagent-live-wrap .bagent {
+    margin: 0;
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+    background: color-mix(in oklab, var(--ink) 3%, transparent);
+    box-shadow: 0 1px 0 color-mix(in oklab, var(--ink) 4%, transparent) inset, 0 8px 24px -18px rgba(0,0,0,.6);
+    transition: border-color .2s ease;
+}
+.bagent.is-running { border-color: color-mix(in oklab, var(--accent) 45%, var(--rule)) !important; }
+.bagent.is-failed { border-color: color-mix(in oklab, var(--danger) 35%, var(--rule)) !important; }
+.bagent .bagent-head { padding: 10px 12px; cursor: pointer; transition: background .12s; }
+.bagent .bagent-head:hover { background: color-mix(in oklab, var(--ink) 4%, transparent); }
+.bagent .bagent-icon { width: 28px; height: 28px; border-radius: 8px; background: color-mix(in oklab, var(--accent) 14%, transparent); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 22%, transparent); }
+.bagent .bagent-title { color: var(--ink); }
+.bagent .bagent-model { border-color: var(--rule); color: var(--ink-3); }
+.bagent .bagent-task { color: var(--ink-3); -webkit-line-clamp: 1; }
+.bagent .bagent-pill { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink-2); border: 1px solid var(--rule); }
+.bagent .bagent-time { border-left-color: var(--rule); color: var(--ink-3); }
+.bagent .bagent-progress { margin: 0 12px 10px; height: 3px; background: color-mix(in oklab, var(--ink) 8%, transparent); }
+.bagent .bagent-progress i { background: linear-gradient(90deg, var(--accent), color-mix(in oklab, var(--accent) 60%, white)); border-radius: 3px; }
+
+/* The "browser window": one inset frame with a slim chrome bar. */
+.bagent .bagent-frame { margin: 0 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--bg-primary, var(--bg)); box-shadow: 0 10px 30px -20px rgba(0,0,0,.7); }
+.bagent .bagent-bar { gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--rule); background: color-mix(in oklab, var(--ink) 4%, transparent); }
+.bagent .bagent-dots i { width: 8px; height: 8px; background: color-mix(in oklab, var(--ink) 16%, transparent); }
+.bagent .bagent-url { border: 0; border-radius: 999px; padding: 2px 10px; background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink-2); }
+.bagent .bagent-view { background: var(--bg-primary, var(--bg)); }
+.bagent .bagent-live, .bagent .bagent-badge, .bagent .bagent-nav { backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border-color: var(--rule); }
+
+/* Step detail + strip + report: consistent 12px gutters, hairline separators. */
+.bagent .bagent-detail { padding: 10px 12px 2px; }
+.bagent .bagent-detail-action { color: var(--ink); }
+.bagent .bagent-n { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink-2); }
+.bagent .bagent-note, .bagent .bagent-page { color: var(--ink-3); }
+.bagent .bagent-strip-row { padding: 8px 12px 10px; }
+.bagent .bagent-chip { border-color: var(--rule); color: var(--ink-3); border-radius: 7px; }
+.bagent .bagent-chip.is-active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink, #fff); }
+.bagent .bagent-steps { border-top-color: var(--rule); }
+.bagent .bagent-report { margin: 0 12px 12px; border-color: var(--rule); border-radius: 10px; background: color-mix(in oklab, var(--ink) 3%, transparent); }
+.bagent .bagent-report-label { color: var(--ink-3); }
+
+@media (max-width: 640px) {
+    .bagent .bagent-head { padding: 9px 10px; gap: 8px; }
+    .bagent .bagent-frame, .bagent .bagent-progress, .bagent .bagent-report { margin-left: 10px; margin-right: 10px; }
+    .bagent .bagent-detail, .bagent .bagent-strip-row { padding-left: 10px; padding-right: 10px; }
+    .bagent .bagent-pill { padding: 2px 8px; }
+    .bagent .bagent-model { display: none; }
+}
+.bagent .bagent-detail-action { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bagent .bagent-badge.is-block { color: var(--danger, #e5484d); }
+
+/* ---- Phone proportions (2026-12-06) ---- */
+@media (max-width: 640px) {
+    /* iOS zooms the page when a field under 16px is focused. */
+    .chat-composer-textarea, body.font-size-small .chat-composer-textarea, body.font-size-medium .chat-composer-textarea { font-size: 16px !important; }
+    .chat-composer-textarea { padding: 10px 12px 4px !important; min-height: 40px !important; }
+    /* The toolbar already names the conversation: a compact header here. */
+    .convo-title { font-size: 16px !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .convo-meta { font-size: 12px !important; gap: 6px !important; flex-wrap: nowrap !important; overflow: hidden; white-space: nowrap; }
+    .convo-meta > * { flex-shrink: 0; }
+    .convo-meta > *:last-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    .convo-head .ctl-icon-md { width: 34px; height: 34px; }
+    /* Thought process and Working notes bars line up at the same width. */
+    .msg-thinking-toggle.srcx-bar.bar-style, .msg-notes-toggle.srcx-bar.bar-style { width: 100%; }
+    .msg-thinking-toggle.bar-style .srcx-chev { margin-left: auto !important; }
 }

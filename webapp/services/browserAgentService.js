@@ -67,6 +67,37 @@ async function getSelf() {
 // ---- model relay -----------------------------------------------------------
 // /r/<token>/v1/<path> → http://<instance>/v1/<path>. axios carries the
 // engine key (engineManager's interceptor) and Strata's four-stop cap.
+// Request policy for the agent's model turns. Each turn is a short Python cell,
+// not prose: a reasoning trace before every cell is most of the wall time on a
+// thinking model, and an uncapped turn can run away for thousands of tokens.
+// BROWSER_AGENT_THINKING=1 keeps thinking on; BROWSER_AGENT_MAX_TOKENS caps a turn.
+function applyAgentRequestPolicy(data, entry) {
+    if (process.env.BROWSER_AGENT_THINKING !== '1' && !entry.thinking) {
+        data.chat_template_kwargs = { ...(data.chat_template_kwargs || {}), enable_thinking: false };
+    }
+    const cap = Number(process.env.BROWSER_AGENT_MAX_TOKENS || 3072);
+    if (cap > 0) {
+        for (const k of ['max_tokens', 'max_completion_tokens']) {
+            if (data[k] != null && Number(data[k]) > cap) data[k] = cap;
+        }
+        if (data.max_tokens == null && data.max_completion_tokens == null) data.max_tokens = cap;
+    }
+}
+
+function relayStats(entry) {
+    const calls = (entry && entry.calls) || [];
+    if (!calls.length) return null;
+    const sum = (k) => calls.reduce((a, c) => a + (c[k] || 0), 0);
+    return {
+        modelCalls: calls.length,
+        modelMs: sum('ms'),
+        promptTokens: sum('promptTokens'),
+        completionTokens: sum('completionTokens'),
+        reasoningChars: sum('reasoningChars'),
+        maxPromptTokens: Math.max(...calls.map(c => c.promptTokens || 0)),
+    };
+}
+
 function ensureRelay() {
     if (relay) return relay;
     const server = http.createServer((req, res) => {
@@ -82,6 +113,10 @@ function ensureRelay() {
             if (raw.length) {
                 try { data = JSON.parse(raw.toString('utf8')); } catch (_) { data = raw; }
                 if (data && typeof data === 'object' && !Buffer.isBuffer(data) && entry.model) data.model = entry.model;
+            }
+            const t0 = Date.now();
+            if (data && typeof data === 'object' && !Buffer.isBuffer(data) && Array.isArray(data.messages)) {
+                applyAgentRequestPolicy(data, entry);
             }
             try {
                 const up = await axios({
@@ -109,6 +144,28 @@ function ensureRelay() {
                 const headers = {};
                 for (const h of ['content-type', 'cache-control']) if (up.headers[h]) headers[h] = up.headers[h];
                 res.writeHead(up.status, headers);
+                // Per-request accounting (prompt size, tokens, time) for the run's
+                // summary line: the model turns are where an agent run spends its time.
+                const isJson = /json/.test(up.headers['content-type'] || '') && !(data && data.stream);
+                if (isJson) {
+                    const parts = [];
+                    for await (const c of up.data) parts.push(c);
+                    const body = Buffer.concat(parts);
+                    res.end(body);
+                    try {
+                        const j = JSON.parse(body.toString('utf8'));
+                        const u = j.usage || {};
+                        const msg = (j.choices && j.choices[0] && j.choices[0].message) || {};
+                        (entry.calls = entry.calls || []).push({
+                            ms: Date.now() - t0,
+                            promptTokens: u.prompt_tokens || 0,
+                            completionTokens: u.completion_tokens || 0,
+                            reasoningChars: String(msg.reasoning_content || msg.reasoning || '').length,
+                            contentChars: String(msg.content || '').length + JSON.stringify(msg.tool_calls || '').length,
+                        });
+                    } catch (_) {}
+                    return;
+                }
                 up.data.pipe(res);
                 res.on('close', () => { try { up.data.destroy(); } catch (_) {} });
             } catch (e) {
@@ -197,7 +254,9 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
         const self = await getSelf();
         const r = ensureRelay();
         if (!r.port) await new Promise(res => r.server.once('listening', res));
-        relayTokens.set(token, { base: `http://${target.host}:${target.port}`, model: target.model, expiresAt: Date.now() + ttlMs });
+        relayTokens.set(token, { base: `http://${target.host}:${target.port}`, model: target.model, expiresAt: Date.now() + ttlMs,
+            // test switch: a file keeps the model's thinking on for A/B runs
+            thinking: fs.existsSync('/tmp/browser-agent-thinking') });
         grant = egressProxy.issueGrant({ allowlist: ['*'], toolName: 'browser_agent', userId, ttlMs });
         const proxyUrl = `http://${self.ip}:${egressProxy.PROXY_PORT || 3180}`;
         const dir = shotDir(userId, runId);
@@ -307,6 +366,8 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
         if (buf.trim()) pending.push(handle(buf.trim()));
         await Promise.all(pending);
         const aborted = !!(signal && signal.aborted);
+        const stats = relayStats(relayTokens.get(token));
+        if (stats) console.log(`[browser_agent] ${runId}: ${steps.length} steps, ${stats.modelCalls} model calls in ${(stats.modelMs / 1000).toFixed(1)}s, prompt ${stats.promptTokens} tok (max ${stats.maxPromptTokens}), out ${stats.completionTokens} tok, reasoning ${stats.reasoningChars} chars, total ${done && done.durationS}s`);
         const warnings = stderr.split('\n').filter(l => /^(WARNING|ERROR)\b/.test(l)).slice(-6);
         if (warnings.length) console.warn(`[browser_agent] ${runId}: ${warnings.join(' | ').slice(0, 900)}`);
         return {
@@ -315,6 +376,7 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
             aborted,
             error: aborted ? 'stopped by the user' : done ? null : `the browser agent exited without a result${stderr ? `: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : ''}`,
             stderrTail: stderr.slice(-4000),
+            modelStats: stats,
         };
     } catch (e) {
         return { ok: false, runId, steps, done, error: e.message, stderrTail: stderr.slice(-4000) };

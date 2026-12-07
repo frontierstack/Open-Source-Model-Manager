@@ -10,7 +10,7 @@
 #   click(target)         click by number, visible text or CSS selector, with real mouse movement
 #   fill(target, value)   fill a text field / choose a <select> option / tick a checkbox
 #   open_url(url)         navigate, wait, close cookie banners, handle a simple captcha
-#   back() forward() reload() scroll_down() scroll_up() scroll_to(text)
+#   back() forward() reload() scroll_down() scroll_up() scroll_to(text) scroll_to_bottom() scroll_to_top()
 #   read_page() find_text(term) dismiss_popups() obstacle() solve_captcha()
 #   look() links() tables() items() next_page() search(query)
 # click_at_xy() is replaced by a version that moves the mouse there first and
@@ -442,30 +442,196 @@ def find_text(term, context=1):
     return out[:30] or f'{term!r} does not appear in the page text'
 
 
-def scroll_down(pages=1):
-    info = page_info()  # noqa: F821
+# ---- scrolling -------------------------------------------------------------
+# Many pages do not scroll the window: an app shell scrolls an inner panel, a
+# feed sits in an overflow:auto column, a modal has its own scroller. A wheel at
+# the viewport centre then moves nothing (or a sticky banner eats it). These
+# helpers find the element that really scrolls, check it moved, fall back to a
+# script scroll, wait for lazily loaded content and say what appeared.
+_MS_SCROLLER_JS = r'''(() => {
+  const vh = innerHeight, vw = innerWidth;
+  const root = document.scrollingElement || document.documentElement;
+  const scrollable = (el) => {
+    if (!el || el === document.body) return false;
+    const cs = getComputedStyle(el);
+    return /(auto|scroll|overlay)/.test(cs.overflowY) && el.scrollHeight > el.clientHeight + 40 && el.clientHeight > 120;
+  };
+  let best = null, bestArea = 0;
+  if (root.scrollHeight > root.clientHeight + 40) { best = root; bestArea = vw * vh * 0.9; }
+  for (const el of document.querySelectorAll('body *')) {
+    if (!scrollable(el)) continue;
+    const r = el.getBoundingClientRect();
+    const w = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+    const h = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+    if (w * h > bestArea) { best = el; bestArea = w * h; }
+  }
+  window.__msScroller = best || root;
+  const el = window.__msScroller, isRoot = el === root;
+  const r = isRoot ? {left: 0, top: 0, width: vw, height: vh} : el.getBoundingClientRect();
+  const top = el.scrollTop, max = Math.max(0, el.scrollHeight - el.clientHeight);
+  return {inner: !isRoot, top: Math.round(top), max: Math.round(max), height: el.scrollHeight, view: el.clientHeight,
+          cx: Math.round(Math.max(0, r.left) + Math.min(r.width, vw) / 2), cy: Math.round(Math.max(0, r.top) + Math.min(r.height, vh) / 2)};
+})()'''
+
+
+def _ms_scroll_state():
+    try:
+        return js(_MS_SCROLLER_JS) or {}  # noqa: F821
+    except Exception:
+        return {}
+
+
+def _ms_settle_scroll(prev_height, timeout=2.5):
+    """Wait for the scroll to stop and for lazily loaded content to land."""
+    end = _mst.time() + timeout
+    last, stable = None, 0
+    while _mst.time() < end:
+        _mst.sleep(0.25)
+        st = _ms_scroll_state()
+        key = (st.get('top'), st.get('height'))
+        if key == last:
+            stable += 1
+            if stable >= 2 and (st.get('height') or 0) <= (prev_height or 0) + 2:
+                return st
+            if stable >= 3:
+                return st
+        else:
+            stable = 0
+        last = key
+    return _ms_scroll_state()
+
+
+def _ms_do_scroll(dy):
+    """Scroll the real scroller by dy px; returns (before, after)."""
+    before = _ms_scroll_state()
+    try:
+        scroll(before.get('cx', 640), before.get('cy', 400), dy=int(dy))  # noqa: F821
+    except Exception:
+        pass
+    after = _ms_settle_scroll(before.get('height'))
+    if abs((after.get('top') or 0) - (before.get('top') or 0)) < 5:
+        # The wheel did nothing (overlay under the cursor, scroll-jacking
+        # script, inner panel): move the scroller directly.
+        try:
+            js(f'(window.__msScroller || document.scrollingElement).scrollBy({{top: {int(dy)}, behavior: "instant"}})')  # noqa: F821
+        except Exception:
+            pass
+        after = _ms_settle_scroll(before.get('height'))
+    return before, after
+
+
+def _ms_scroll_report(before, after, lines_before):
+    top, mx = after.get('top') or 0, after.get('max') or 0
+    out = {
+        'moved_px': (after.get('top') or 0) - (before.get('top') or 0),
+        'position': f'{round(100 * top / mx) if mx else 100}%',
+        'at_top': top <= 2,
+        'at_bottom': mx - top <= 4,
+        'loaded_more': (after.get('height') or 0) > (before.get('height') or 0) + 40,
+        'inner_panel': bool(after.get('inner')),
+    }
+    if lines_before is not None:
+        out['new_text'] = _ms_new_text(lines_before, 1200)
+    return out
+
+
+def scroll_down(pages=1, read=True):
+    """Scroll down `pages` screens of the part of the page that really scrolls.
+    Returns {moved_px, position, at_bottom, loaded_more, new_text}: new_text is
+    the text that came into the page (lazy-loaded items). at_bottom with
+    loaded_more False means there is nothing further down."""
+    lines = _ms_lines() if read else None
+    first = None
     for _ in range(max(1, int(pages))):
-        scroll(info.get('w', 1280) / 2, info.get('h', 800) / 2, dy=int(info.get('h', 800) * 0.85))  # noqa: F821
-        _mst.sleep(0.5)
-    return page_info()  # noqa: F821
+        st = _ms_scroll_state()
+        b, a = _ms_do_scroll(max(200, int((st.get('view') or 800) * 0.85)))
+        first = first or b
+        last = a
+        if (a.get('max') or 0) - (a.get('top') or 0) <= 4 and (a.get('height') or 0) <= (b.get('height') or 0) + 40:
+            break
+    return _ms_scroll_report(first, last, lines)
 
 
 def scroll_up(pages=1):
-    info = page_info()  # noqa: F821
+    first = None
     for _ in range(max(1, int(pages))):
-        scroll(info.get('w', 1280) / 2, info.get('h', 800) / 2, dy=-int(info.get('h', 800) * 0.85))  # noqa: F821
-        _mst.sleep(0.4)
-    return page_info()  # noqa: F821
+        st = _ms_scroll_state()
+        b, a = _ms_do_scroll(-max(200, int((st.get('view') or 800) * 0.85)))
+        first = first or b
+        last = a
+        if (a.get('top') or 0) <= 2:
+            break
+    return _ms_scroll_report(first, last, None)
 
 
-def scroll_to(text):
-    """Scroll the first element whose text contains `text` into view."""
-    ok = js(f'''(() => {{ const w = {_msj.dumps(str(text).lower())};
+def scroll_to_top():
+    try:
+        _ms_scroll_state()
+        js('(window.__msScroller || document.scrollingElement).scrollTo({top: 0, behavior: "instant"})')  # noqa: F821
+    except Exception:
+        pass
+    _mst.sleep(0.3)
+    return _ms_scroll_report(_ms_scroll_state(), _ms_scroll_state(), None)
+
+
+def scroll_to_bottom(max_rounds=12):
+    """Keep scrolling to the end of an infinite-scroll feed / lazy list until
+    nothing more loads (or max_rounds). Returns {rounds, loaded_more, at_bottom,
+    new_text}; then items() or read_page() sees everything that loaded."""
+    lines = _ms_lines()
+    start = _ms_scroll_state()
+    rounds, grew = 0, False
+    for rounds in range(1, int(max_rounds) + 1):
+        b = _ms_scroll_state()
+        try:
+            js('(window.__msScroller || document.scrollingElement).scrollTo({top: 1e9, behavior: "instant"})')  # noqa: F821
+            st = _ms_scroll_state()
+            scroll(st.get('cx', 640), st.get('cy', 400), dy=300)  # noqa: F821  (a real wheel tick wakes scroll listeners)
+        except Exception:
+            pass
+        a = _ms_settle_scroll(b.get('height'), timeout=3.0)
+        if (a.get('height') or 0) > (b.get('height') or 0) + 40:
+            grew = True
+            continue
+        # Nothing new: one more short wait for a slow loader, then stop.
+        _mst.sleep(1.0)
+        a = _ms_scroll_state()
+        if (a.get('height') or 0) <= (b.get('height') or 0) + 40:
+            break
+        grew = True
+    rep = _ms_scroll_report(start, _ms_scroll_state(), lines)
+    rep['rounds'] = rounds
+    rep['loaded_more'] = grew
+    return rep
+
+
+def scroll_to(text, max_pages=8):
+    """Bring the first element whose text contains `text` into view, scrolling
+    further down (lazy content) when it is not on the page yet. Returns
+    {found, text} with the surrounding lines."""
+    want = _msj.dumps(str(text).lower())
+    finder = f'''(() => {{ const w = {want};
       const it = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      let n; while ((n = it.nextNode())) if (n.nodeValue.toLowerCase().includes(w)) {{ n.parentElement.scrollIntoView({{block:'center'}}); return true; }}
-      return false; }})()''')  # noqa: F821
-    _mst.sleep(0.4)
-    return bool(ok)
+      let n; while ((n = it.nextNode())) {{
+        if (!n.nodeValue.toLowerCase().includes(w)) continue;
+        const el = n.parentElement; if (!el || !el.getClientRects().length) continue;
+        el.scrollIntoView({{block: 'center', behavior: 'instant'}});
+        const box = el.closest('li,tr,article,section,p,div') || el;
+        return (box.innerText || el.innerText || '').trim().slice(0, 400) || true;
+      }}
+      return null; }})()'''
+    for _ in range(max(1, int(max_pages)) + 1):
+        try:
+            got = js(finder)  # noqa: F821
+        except Exception:
+            got = None
+        if got:
+            _mst.sleep(0.4)
+            return {'found': True, 'text': got if isinstance(got, str) else ''}
+        r = scroll_down(1, read=False)
+        if r.get('at_bottom') and not r.get('loaded_more'):
+            break
+    return {'found': False, 'text': f'{text!r} is not on this page (scrolled to the end)'}
 
 
 def _ms_history(delta):
@@ -1009,17 +1175,78 @@ _MS_ITEMS_JS = r"""(() => {
 })()"""
 
 
-def items(query=None, limit=60):
+_MS_PAGED = {}   # url -> the multi-page items() result that visited it
+
+
+def items(query=None, limit=60, pages=1):
     """The page's repeated items (search results, product cards, listings,
     feed entries) found automatically, no CSS selector needed:
     {count, kind, items: [{i, title, href, price, text}]}. query filters by
-    title/text. Use this instead of guessing selectors for a list page."""
-    got = js(_MS_ITEMS_JS) or {}  # noqa: F821
-    out = got.get('items') or []
+    title/text. Use this instead of guessing selectors for a list page.
+    pages=N also follows the next-page link (or loads more of an infinite
+    list) up to N pages and returns every item once, with `pages` read."""
+    def grab():
+        got = js(_MS_ITEMS_JS) or {}  # noqa: F821
+        return got.get('items') or [], got.get('kind'), got.get('count', 0)
+    multi = int(pages) > 1
+    start_url = (page_info() or {}).get('url') if multi else None  # noqa: F821
+    if multi and start_url in _MS_PAGED:
+        # Same list collected already (a repeat call after the first one
+        # walked the pages): answer from it instead of starting mid-list.
+        res = dict(_MS_PAGED[start_url])
+        if query:
+            q = str(query).lower()
+            res['items'] = [x for x in res['items'] if q in (x.get('title') or '').lower() or q in (x.get('text') or '').lower()]
+        return res
+    rows, kind, first_count = grab()
+    visited = [start_url] if multi else []
+    seen = set()
+    allrows = []
+
+    def add(batch):
+        for x in batch:
+            k = (x.get('href') or '') + '|' + (x.get('title') or x.get('text') or '')[:80]
+            if k in seen:
+                continue
+            seen.add(k)
+            allrows.append(x)
+    add(rows)
+    read = 1
+    for _ in range(max(1, int(pages)) - 1):
+        n = next_page()
+        if not n.get('moved'):
+            s = scroll_to_bottom(4)
+            if not s.get('loaded_more'):
+                break
+        if n.get('url'):
+            visited.append(n.get('url'))
+        before = len(allrows)
+        add(grab()[0])
+        if len(allrows) == before:
+            break
+        read += 1
+    if multi and start_url and (page_info() or {}).get('url') != start_url:  # noqa: F821
+        # Back to where the list starts, so the page on screen and any
+        # further call agree with what was collected.
+        try:
+            goto_url(start_url)  # noqa: F821
+            wait_for_load(timeout=10)  # noqa: F821
+        except Exception:
+            pass
+    out = allrows
     if query:
         q = str(query).lower()
         out = [x for x in out if q in (x.get('title') or '').lower() or q in (x.get('text') or '').lower()]
-    return {'count': got.get('count', 0), 'kind': got.get('kind'), 'items': out[: int(limit)]}
+    for i, x in enumerate(out, 1):
+        x['i'] = i
+    res = {'count': len(allrows) if int(pages) > 1 else first_count, 'kind': kind, 'items': out[: int(limit) if int(pages) <= 1 else max(int(limit), 200)]}
+    if multi:
+        res['pages'] = read
+        full = {**res, 'items': list(allrows)}
+        for u in visited:
+            if u:
+                _MS_PAGED[u] = full
+    return res
 
 
 def look(max_controls=25, text_chars=1200):

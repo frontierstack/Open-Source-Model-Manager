@@ -3637,10 +3637,6 @@ export default function ChatContainer({
                 {/* Content area - centered when empty, normal when messages */}
                 {chatIsEmpty ? (
                     <div className="chat-empty-stage flex-1 flex flex-col items-center justify-center px-4 pb-[8vh] supports-[height:100svh]:pb-[8svh]">
-                        <div className="chat-empty-greeting" aria-hidden="true">
-                            <div className="chat-empty-greeting-title">How can I help?</div>
-                            <div className="chat-empty-greeting-sub">Ask a question, attach a file, or paste a link.</div>
-                        </div>
                         <div className="chat-empty-composer w-full max-w-2xl">
                             <ChatInput
                                 onSend={handleSendMessage}

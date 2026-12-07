@@ -16527,6 +16527,16 @@ function encodeConversationData(value) {
     const json = JSON.stringify(value, null, 2);
     return Buffer.from(json, 'utf8').toString('base64');
 }
+// Host + path of a page, for "did the browser agent already read this?".
+function browserAgentPageKey(u) {
+    try {
+        const x = new URL(String(u));
+        if (!/^https?:$/.test(x.protocol)) return null;
+        const p = x.pathname.replace(/\/index\.html?$/i, '/').replace(/\/+$/, '') || '/';
+        return `${x.hostname.replace(/^www\./, '').toLowerCase()}${p}${x.search}`;
+    } catch (_) { return null; }
+}
+
 function decodeConversationData(raw, fallback = null) {
     if (!raw || !raw.trim()) return fallback;
     const trimmed = raw.trim();
@@ -33421,6 +33431,20 @@ app.use((req, res) => {
             const mode = (hasActions && a.url && a.mode !== 'crawl' && a.mode !== 'search') ? 'interact' : (a.mode || 'auto');
             const hasUrl = !!(a.url || (Array.isArray(a.urls) && a.urls.length));
             const wantSearch = mode === 'search' || (mode === 'auto' && a.query && !hasUrl);
+            // A page the browser agent already read this turn: hand back its
+            // report rather than fetching the page again.
+            if (!hasActions && hasUrl && !wantSearch && ctx._browserAgentReads && ctx._browserAgentReads.size) {
+                const want = Array.isArray(a.urls) && a.urls.length ? a.urls : [a.url];
+                const hits = want.map(u => ctx._browserAgentReads.get(browserAgentPageKey(u)));
+                if (hits.every(Boolean)) {
+                    console.log(`[web] ${want.length} page(s) already read by the browser agent this turn — returned its report instead of re-fetching`);
+                    return {
+                        success: true, mode: 'read', url: want[0], source: 'browser-agent-report', alreadyRead: true,
+                        content: hits[0].report,
+                        note: 'The browser agent already read this page in this turn; this is its report. Answer from it; do not fetch the page again.',
+                    };
+                }
+            }
 
             // ---- SEARCH ----
             if (!ctx._webSearchUrls) ctx._webSearchUrls = new Set();   // normalized urls returned by searches this turn
@@ -35260,6 +35284,21 @@ app.use((req, res) => {
                     ...base,
                 };
             }
+            // Pages the agent read, for the rest of this turn: a `web` re-read of
+            // one of them returns this report instead of fetching it again (the
+            // chat model re-fetched both category pages "to confirm" after a
+            // correct 3-step run, ~15 s of duplicate work).
+            if (done.status === 'completed' && done.success !== false && answer) {
+                let root = ctx;
+                while (root && Object.getPrototypeOf(root) && Object.getPrototypeOf(root) !== Object.prototype) root = Object.getPrototypeOf(root);
+                if (root) {
+                    if (!root._browserAgentReads) root._browserAgentReads = new Map();
+                    for (const u of [...state.steps.map(s => s.url), state.finalUrl]) {
+                        const k = browserAgentPageKey(u);
+                        if (k && !root._browserAgentReads.has(k)) root._browserAgentReads.set(k, { url: u, report: answer.slice(0, 6000) });
+                    }
+                }
+            }
             return {
                 success: done.status === 'completed' && done.success !== false,
                 status: done.status,
@@ -35267,7 +35306,7 @@ app.use((req, res) => {
                 report: answer.slice(0, 12000),
                 ...(done.partial ? { partial: String(done.partial).slice(0, 3000) } : {}),
                 ...(done.error ? { error: String(done.error).slice(0, 600) } : {}),
-                note: 'The user watched these steps and screenshots live in the chat. Answer from `report` (it is what the agent saw); do not invent details it did not report. If the agent did not finish, say what is missing.',
+                note: 'The user watched these steps and screenshots live in the chat. Answer from `report` (it is what the agent saw on the live pages, already verified); do not invent details it did not report, and do not re-open the same pages with web to confirm it. If the agent did not finish, say what is missing.',
                 ...base,
             };
         },

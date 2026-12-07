@@ -678,9 +678,16 @@ function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair }
                                     running chip carries its clock, a finished one its result. */}
                                 <div className="msg-notes-calls">
                                     <div className="msg-tools-list">
-                                        {seg.calls.map((tc, j) => <ToolCallBlock key={tc.tool_call_id || tc.toolCallId || j} tool={tc} />)}
+                                        {seg.calls.map((tc, j) => <ToolCallBlock key={tc.tool_call_id || tc.toolCallId || j} tool={tc} browserInline />)}
                                     </div>
                                 </div>
+                                {/* browser_agent: the browser view belongs to its step. */}
+                                {seg.calls.filter(tc => tc && tc.browserAgent && typeof tc.browserAgent === 'object').map((tc, j) => (
+                                    <div className="msg-notes-browser" key={`ba-${tc.tool_call_id || tc.toolCallId || j}`}>
+                                        <BrowserAgentPanel state={tc.browserAgent}
+                                            running={!!isStreaming && (tc.status === 'partial' || tc.status === 'running')} />
+                                    </div>
+                                ))}
                             </li>
                         );
                     })}
@@ -767,10 +774,20 @@ export default React.memo(function ChatMessage({
         if (isStreaming) return !!st.streamingNotesOpen;
         return !!(id && st.notesOpenMessageId === id);
     });
+    const notesToggledRef = useRef(false);
     const toggleNotes = () => setNotesOpen(v => {
+        notesToggledRef.current = true;
         if (isStreaming) useChatStore.setState({ streamingNotesOpen: !v });
         return !v;
     });
+    // The browser panel lives inside its Working-notes step, so the notes
+    // open by themselves when a browser run starts (unless folded by hand).
+    const browserRunning = !!(isStreaming && Array.isArray(toolCalls) && toolCalls.some(tc => tc && tc.browserAgent && (tc.status === 'partial' || tc.status === 'running')));
+    React.useEffect(() => {
+        if (!browserRunning || notesToggledRef.current) return;
+        setNotesOpen(true);
+        useChatStore.setState({ streamingNotesOpen: true });
+    }, [browserRunning]);
     React.useEffect(() => {
         if (!hasRunningTool) return undefined;
         const id = setInterval(() => setToolTick(t => t + 1), 1000);
@@ -1069,7 +1086,7 @@ export default React.memo(function ChatMessage({
                     {/* browser_agent: the browser view sits in the reply itself, live
                         while it runs and kept afterwards (the notes are folded), so
                         the panel never vanishes and shifts the page when the tool ends. */}
-                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
+                    {!isUser && !notesLayout && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
                         // browser_agent itself, or a web read that handed a
                         // blocked page to it — any call carrying the state.
                         const runs = toolCalls.filter(tc => tc && tc.browserAgent && typeof tc.browserAgent === 'object');
@@ -1232,7 +1249,7 @@ export default React.memo(function ChatMessage({
                         same pattern as charts. The chip dropdown still shows
                         them for transparency, but the user shouldn't have to
                         expand a tool chip to grab a file they just asked for. */}
-                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
+                    {!isUser && !notesLayout && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
                         const all = [];
                         for (const tc of toolCalls) {
                             if (Array.isArray(tc?.artifacts)) {

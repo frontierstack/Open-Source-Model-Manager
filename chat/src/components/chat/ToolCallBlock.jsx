@@ -16,7 +16,7 @@ import ArtifactList from './ArtifactList';
  * naturally inside the parent flex container. Click to expand for args,
  * preview, error details, and any structured sources.
  */
-export default function ToolCallBlock({ tool }) {
+export default function ToolCallBlock({ tool, browserInline = false }) {
     const [open, setOpen] = useState(false);
 
     // Live elapsed clock for an in-flight call. A bare spinner gives no signal
@@ -76,7 +76,9 @@ export default function ToolCallBlock({ tool }) {
         assistantJobs,
         browserAgent,
     } = tool;
-    const hasBrowser = !!(browserAgent && typeof browserAgent === 'object');
+    // browserInline: the Working notes draw the browser panel themselves, right
+    // under this chip, so the chip body must not draw a second copy.
+    const hasBrowser = !browserInline && !!(browserAgent && typeof browserAgent === 'object');
     // Per-agent view for a delegate chip: live progress frames while running,
     // else the compact results lifted off the tool result, else (a chip saved
     // server-side in the background) the raw delegate result if it is there.
@@ -518,6 +520,7 @@ const OBSTACLE_LABEL = {
     turnstile: 'Cloudflare check', interstitial: '“Just a moment” page', recaptcha: 'reCAPTCHA',
     'recaptcha-images': 'Picture CAPTCHA', hcaptcha: 'hCaptcha', 'hcaptcha-images': 'Picture CAPTCHA',
     'press-hold': 'Press-and-hold check', datadome: 'DataDome CAPTCHA', arkose: 'Puzzle CAPTCHA', geetest: 'Puzzle CAPTCHA',
+    blocked: 'Blocked by the site', pending: 'Page still checking', error: 'Page failed to load',
 };
 
 // Swap screenshots only once the next one has loaded: no blank flash between steps.
@@ -705,7 +708,7 @@ export function BrowserAgentPanel({ state, running }) {
                     onOpen={() => { const i = shotSteps.indexOf(shotStep); if (i >= 0) setLightbox(i); }}>
                     {!src && <div className="bagent-empty">{running ? <><Loader2 className="animate-spin" strokeWidth={2} /> Opening the browser…</> : 'No screenshot for this step'}</div>}
                     {obstacle && ob && (
-                        <span className={`bagent-badge${ob.solved ? ' is-ok' : ob.found === false ? '' : ' is-warn'}`} title={ob.detail || ''}>
+                        <span className={`bagent-badge${ob.kind === 'blocked' ? ' is-block' : ob.solved ? ' is-ok' : ob.found === false ? '' : ' is-warn'}`} title={ob.detail || ''}>
                             <Shield strokeWidth={2.5} />
                             {OBSTACLE_LABEL[ob.kind] || 'Human check'}{shown.captcha ? (ob.solved ? ' · passed' : ' · needs a person') : ''}
                         </span>
