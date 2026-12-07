@@ -23,6 +23,7 @@ services:
       - build-only
 
   webapp:
+    restart: unless-stopped
     build: ./webapp
     image: modelserver-webapp:latest
     ports:
@@ -90,6 +91,7 @@ services:
 
   # Chat interface - separate lightweight React app
   chat:
+    restart: unless-stopped
     build: ./chat
     image: modelserver-chat:latest
     ports:

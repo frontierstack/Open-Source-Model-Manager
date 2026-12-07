@@ -46,6 +46,11 @@ const FLASH_NEXT_SIZES = {
     iq3_s: { label: 'IQ3_S', totalGiB: 54.8, expertsGiB: 50, downloadGiB: 92 },
     // Unsloth Dynamic v3.1 (unsloth/Qwen3.8-Flash-Next-GGUF); its own Strata preset.
     ud_q2_0: { label: 'UD-Q2_0', totalGiB: 41.7, expertsGiB: 37.4, downloadGiB: 70.5, family: 'unsloth', preset: 'docker-ud-q2_0', name: 'Qwen3.8-Flash-Next-UD-Q2_0' },
+    // Refusal-removed GSQ-RCO Q2_0 (SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF):
+    // shard 2 (n-gram table) is byte-identical to the official one. Own preset
+    // and folder; `model` is the Strata custom-build id made once with
+    // `strata launch --model-path … --custom-label "Flash-Next Abliterated"` (own pack).
+    abliterated_q2_0: { label: 'Abliterated Q2_0', model: 'qwen-custom-flash-next-abliterated', totalGiB: 38, expertsGiB: 34.4, downloadGiB: 38, family: 'qwen', preset: 'docker-abliterated-q2_0', name: 'Qwen3.8-Flash-Next-Abliterated', localDir: 'Qwen3.8-Flash-Next-Abliterated-Q2_0' },
     coder: { label: 'Coder IQ1_M', totalGiB: 27, expertsGiB: 23, downloadGiB: 60, family: 'coder' },
 };
 

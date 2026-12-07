@@ -259,7 +259,7 @@ function create(deps) {
         const kv = opts.kv || STRATA_INTERNAL_DEFAULTS.kv;
         if (!STRATA_KV_MODES.includes(kv)) { const e = new Error(`kv must be one of ${STRATA_KV_MODES.join(', ')}`); e.statusCode = 400; throw e; }
         const family = size.family || 'qwen';
-        const model = size.family === 'coder' ? 'IQ1_M' : size.label;
+        const model = size.family === 'coder' ? 'IQ1_M' : (size.model || size.label);
         const port = allocatePort();
         const containerName = `strata-${name}`;
         const apiKey = crypto.randomBytes(24).toString('hex');
@@ -286,7 +286,7 @@ function create(deps) {
         }
         const env = [
             `FAMILY=${family}`, `MODEL=${model}`, `CONTEXT=${context}`, `PARALLEL=${parallel}`, `KV=${kv}`, 'VISION=off', `MODELSERVER_CTX_SHIFT=${opts.contextShift !== false}`, `MODELSERVER_COMPRESS_MEMORY=${opts.compressMemory === true}`,
-            `API_KEY=${apiKey}`, `PORT=${port}`, 'STRATA_BIND=0.0.0.0', `STRATA_PORT=${port}`, `TUNE=${tune}`,
+            `MODELSERVER_STRATA_SIZE=${size.label}`, `API_KEY=${apiKey}`, `PORT=${port}`, 'STRATA_BIND=0.0.0.0', `STRATA_PORT=${port}`, `TUNE=${tune}`,
             ...(size.preset ? [`PRESET=${size.preset}`] : []),
             ...(opts.retune === true ? ['RETUNE=1'] : []),
             ...(settings.length ? [`STRATA_SET=${settings.join(' ')}`] : []),
@@ -295,7 +295,7 @@ function create(deps) {
         if (roles) env.push(`GPU_ROLES=${roles}`);
         // Reuse GGUF files already in the models folder instead of downloading
         // them into the Strata volume.
-        const localDir = `Qwen3.8-Flash-Next-${size.label.replace(/\s+/g, '-')}`;
+        const localDir = size.localDir || `Qwen3.8-Flash-Next-${size.label.replace(/\s+/g, '-')}`;
         const localFiles = await fs.readdir(`/models/${localDir}`).catch(() => []);
         const haveLocal = localFiles.filter(f => f.endsWith('.gguf')).length >= 2;
         if (haveLocal) env.push(`MODEL_PATH=/models/${localDir}`);
@@ -404,7 +404,7 @@ function create(deps) {
             const port = parseInt(get('STRATA_PORT') || get('PORT') || '8080', 10);
             const key = get('API_KEY');
             if (key) setKey(instanceNetAlias(containerName), port, key);
-            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODEL'), strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
+            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
         }
         const port = parseInt(get('VLLM_PORT') || '8000', 10);
         const len = parseInt(get('VLLM_MAX_LEN'), 10) || 16384;
