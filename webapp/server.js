@@ -16527,6 +16527,56 @@ function encodeConversationData(value) {
     const json = JSON.stringify(value, null, 2);
     return Buffer.from(json, 'utf8').toString('base64');
 }
+// ---- Context-overflow recovery helpers (chat stream) ----
+async function readBackendErrorBody(err) {
+    try {
+        const data = err?.response?.data;
+        if (data && typeof data.on === 'function') {
+            return await new Promise((resolve) => {
+                const chunks = [];
+                const t = setTimeout(() => resolve(Buffer.concat(chunks).toString('utf8')), 1500);
+                data.on('data', (c) => chunks.push(Buffer.from(c)));
+                data.on('end', () => { clearTimeout(t); resolve(Buffer.concat(chunks).toString('utf8')); });
+                data.on('error', () => { clearTimeout(t); resolve(Buffer.concat(chunks).toString('utf8')); });
+            });
+        }
+        if (typeof data === 'string') return data;
+        if (data && typeof data === 'object') return JSON.stringify(data);
+    } catch (_) { /* best-effort */ }
+    return '';
+}
+
+// The prompt size a backend reports when it rejects a request for not fitting:
+// Strata "prompt (207546 tokens) leaves no room…", llama.cpp
+// {"n_prompt_tokens":N,"n_ctx":…} / "request (N tokens) exceeds the available
+// context size", sglang/vLLM "…your request has N input tokens…". null when the
+// error is something else.
+function parseOverflowPromptTokens(text) {
+    const t = String(text || '');
+    if (!/context|exceed|too long|maximum/i.test(t)) return null;
+    const pats = [
+        /"n_prompt_tokens"\s*:\s*(\d+)/i,
+        /prompt\s*\((\d{3,})\s*tokens\)/i,
+        /request\s*\((\d{3,})\s*tokens\)/i,
+        /(\d{3,})\s*(?:input|prompt)\s*tokens/i,
+        /has\s*(\d{3,})\s*tokens/i,
+    ];
+    for (const re of pats) { const m = re.exec(t); if (m) return Number(m[1]); }
+    return null;
+}
+
+const _overflowScales = new Map();   // conversation|model -> { scale, at }
+function rememberOverflowScale(key, scale) {
+    if (!key || !(scale > 1)) return;
+    _overflowScales.set(key, { scale, at: Date.now() });
+    if (_overflowScales.size > 500) _overflowScales.delete(_overflowScales.keys().next().value);
+}
+function learnedOverflowScale(key) {
+    const e = key && _overflowScales.get(key);
+    if (!e || Date.now() - e.at > 12 * 3600 * 1000) return 1;
+    return e.scale;
+}
+
 // Host + path of a page, for "did the browser agent already read this?".
 function browserAgentPageKey(u) {
     try {
@@ -21242,7 +21292,11 @@ const chatStreamHandlerInner = async (req, res) => {
         // pre-clamp) re-measures with the estimator, so without this scale
         // they concluded "fits" on a prompt /tokenize had just proven was
         // over the window ("removed 0 old messages") and the backend 400'd.
-        let tokenScale = 1;
+        // A backend with no /tokenize (Strata) is only measured when it rejects
+        // a request with its real prompt size; that ratio is remembered for
+        // the conversation so the next turn trims correctly from the start.
+        const overflowScaleKey = String(req.body?.conversationId || '') + '|' + String(targetModel || '');
+        let tokenScale = learnedOverflowScale(overflowScaleKey);
         const scaledEstimate = (content) => Math.ceil(estimateTokens(content) * tokenScale);
         const scaledEstimateFromLength = (len) => Math.ceil(estimateTokensFromLength(len) * tokenScale);
         // Chars to shed per token that must go, at the measured density.
@@ -24759,7 +24813,33 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     });
                     let response;
                     try {
-                        response = await postRound(requestBody);
+                        response = await postRound(requestBody).catch(async (firstErr) => {
+                            // Context overflow the estimate missed: the backend
+                            // states the real prompt size ("prompt (207546
+                            // tokens)…", llama.cpp n_prompt_tokens). Learn the
+                            // ratio, trim to fit at that density, retry once.
+                            const st = firstErr?.response?.status;
+                            if (!(st >= 400 && st < 500)) throw firstErr;
+                            const bodyText = await readBackendErrorBody(firstErr);
+                            firstErr._bodyText = bodyText;
+                            const real = parseOverflowPromptTokens(bodyText);
+                            if (!real) throw firstErr;
+                            const toolsT = toolCatalog.length ? toolCatalogTokens : 0;
+                            const estNow = scaledEstimateFromLength(JSON.stringify(requestBody.messages).length) + toolsT;
+                            const ratio = real / Math.max(1, estNow);
+                            tokenScale = Math.min(4, Math.max(tokenScale * ratio * 1.05, tokenScale * 1.05));
+                            rememberOverflowScale(overflowScaleKey, tokenScale);
+                            const reserve = Math.min(Math.max(MIN_OUTPUT_BUDGET, Math.floor(contextSize * 0.04)), 8192);
+                            const refit = fitMessagesToContext(requestBody.messages, toolsT, reserve);
+                            const est2 = scaledEstimateFromLength((refit.json || JSON.stringify(refit.messages)).length) + toolsT;
+                            const room = contextSize - est2 - 200;
+                            if (room < 256) throw firstErr;
+                            console.warn(`[Chat Stream] Backend counted ${real} prompt tokens vs our ${estNow} estimate — token scale now ${tokenScale.toFixed(2)}×, trimmed ${refit.truncated} message(s), retrying with max_tokens ${Math.min(requestBody.max_tokens, room)}`);
+                            try { logUserActivity(req.userId, `Context shift: the model counted ${real.toLocaleString()} prompt tokens (more than estimated) — trimmed the largest older tool output and retried`); } catch (_) { /* logging must never break the stream */ }
+                            requestBody.messages = refit.messages;
+                            requestBody.max_tokens = Math.max(256, Math.min(requestBody.max_tokens || room, room));
+                            return postRound(requestBody);
+                        });
                     } catch (reqErr) {
                         // A backend/template that rejects the effort fields
                         // (unknown top-level key, unsupported kwarg) 4xxs
@@ -24770,6 +24850,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // rejected for the rest of the turn; a second 4xx was
                         // something else (context overflow etc.) and rethrows.
                         const status = reqErr?.response?.status;
+                        // A context overflow is not an effort-field problem.
+                        if (reqErr && reqErr._bodyText && parseOverflowPromptTokens(reqErr._bodyText)) throw reqErr;
                         const sentEffort = effortActive && !effortFieldsRejected && (
                             Object.keys(effortDirectives.requestFields).length || Object.keys(effortDirectives.templateKwargs).length);
                         if (!(sentEffort && status >= 400 && status < 500)) throw reqErr;
@@ -28795,7 +28877,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     try {
                         const data = streamError.response.data;
                         let raw = '';
-                        if (data && typeof data.on === 'function') {
+                        if (typeof streamError._bodyText === 'string') {
+                            raw = streamError._bodyText;
+                        } else if (data && typeof data.on === 'function') {
                             raw = await new Promise((resolve) => {
                                 const chunks = [];
                                 const t = setTimeout(() => resolve(Buffer.concat(chunks).toString('utf8')), 1500);
