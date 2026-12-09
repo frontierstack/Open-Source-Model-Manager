@@ -23221,6 +23221,43 @@ const chatStreamHandlerInner = async (req, res) => {
             console.warn('[Chat Stream] image pre-flight failed:', e.message);
         }
 
+        // --- A file to download from a site: go straight to the browser agent --
+        // Download buttons on vendor pages (drivers, BIOS, firmware, installers)
+        // build their link in the browser, so reading the page finds nothing to
+        // download. Measured before this note: ~40-56 s of web reads, saving the
+        // page HTML and grepping it for links before the model handed the job to
+        // browser_agent (which then took 22 s). Skipped when the user gave a
+        // direct file URL (download_file) or asked for packages/repos/videos.
+        try {
+            const askText = String(latestUserText || '');
+            const wantsSiteFile = /\b(download|grab|fetch|save|get)\b[^.\n]{0,70}\b(bios|uefi|firmware|drivers?|installers?|setup|update|utility|utilities|software|app|application|program|release|latest version|iso|zip|exe|msi|dmg|pkg|apk|manual|datasheet|tool|file)\b/i.test(askText);
+            const directFile = /https?:\/\/\S+\.(zip|7z|rar|exe|msi|iso|dmg|pkg|deb|rpm|apk|pdf|tar\.gz|tgz|bin|cab)(\?\S*)?(\s|$)/i.test(askText);
+            const otherRoute = /\b(npm|pypi|pip install|crates?\.io|rubygems|git clone|repo(sitory)?|github\.com\/[\w.-]+\/[\w.-]+\/?(\s|$)|video|youtube|vimeo|song|music|mp3|podcast|vsix|vs ?code extension)\b/i.test(askText);
+            const makesFile = /\b(save|export|turn|convert|write|put)\b[^.\n]{0,40}\b(as|into|to) (a |an )?(pdf|docx?|word|csv|xlsx|excel|txt|text|markdown|html|json|zip|file)\b/i.test(askText);
+            if (wantsSiteFile && !directFile && !otherRoute && !makesFile && !req.delegate && latestUserMsgIdx >= 0
+                && fullToolCatalog.some(t => t?.function?.name === 'browser_agent')) {
+                preflightForcedTools.add('browser_agent');
+                if (fullToolCatalog.some(t => t?.function?.name === 'download_file')) preflightForcedTools.add('download_file');
+                const dlNote =
+                    '[SYSTEM: The user wants a file downloaded. Fastest route: (1) unless the user gave the page, find the official download/support page with ONE web search ' +
+                    '(do not read the page and never guess its URL: vendor URLs you build from memory usually redirect to the home page); ' +
+                    '(2) right away call browser_agent with that exact URL from the results and exactly which file (product, version or "latest", OS). ' +
+                    'It opens the page, clicks the download button and hands the file to the user, and reports version, date and URL. ' +
+                    'Never save or grep the page HTML, guess file URLs or use web archives: these download buttons create their link only in a browser. ' +
+                    'download_file is only for a direct file URL.]\n\n';
+                const um = chatMessages[latestUserMsgIdx];
+                if (typeof um.content === 'string') um.content = dlNote + um.content;
+                else if (Array.isArray(um.content)) {
+                    const tIdx = um.content.findIndex(p => p?.type === 'text' && typeof p.text === 'string');
+                    if (tIdx >= 0) um.content[tIdx].text = dlNote + um.content[tIdx].text;
+                    else um.content.unshift({ type: 'text', text: dlNote });
+                }
+                console.log('[Chat Stream] Download pre-flight: browser_agent offered first');
+            }
+        } catch (e) {
+            console.warn('[Chat Stream] download pre-flight failed:', e.message);
+        }
+
         // --- Tabular data: profile the file before the model touches it ------
         // Measured: CSV analysis turns ran run_python 7-10 times because the
         // model guessed the layout (title row above the header, US dates,
@@ -35390,7 +35427,10 @@ app.use((req, res) => {
                     ws = await sbRunner.ensureWorkspace(ctx?.userId ?? null, ctx?.conversationId || null, ctx?.workspaceBucket || null);
                 } catch (e) { console.warn('[browser_agent] workspace unavailable for downloads:', e.message); }
                 const convQ = ctx?.conversationId ? `?conv=${encodeURIComponent(String(ctx.conversationId))}` : '';
+                const seenSha = new Set();
                 for (const f of result.files) {
+                    if (f.sha256 && seenSha.has(f.sha256)) { await fs.unlink(f.path).catch(() => {}); continue; }   // the same file twice
+                    if (f.sha256) seenSha.add(f.sha256);
                     if (f.skipped || !f.path || !ws) { downloaded.push({ name: f.name, size: f.size, sourceUrl: f.url, saved: false, why: f.skipped || 'not saved' }); continue; }
                     try {
                         const dir = path.join(ws.localInContainer, 'artifacts');

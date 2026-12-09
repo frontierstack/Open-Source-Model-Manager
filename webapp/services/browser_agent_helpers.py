@@ -1483,13 +1483,14 @@ _MS_DL_JS = r'''((query, limit, fileExt) => {
   const out = [];
   for (const el of all) {
     if (seen.has(el)) continue;
-    // the innermost clickable wins (a <span> inside a <button> is one control)
-    let p = el.parentElement, dup = false;
-    for (let i = 0; p && i < 4; i++, p = p.parentElement) if (seen.has(p) && clean(p.innerText) === clean(el.innerText)) { dup = true; break; }
-    if (dup) continue;
     seen.add(el);
     const t = textOf(el).slice(0, 120);
-    const file = urlIn(el);
+    // a wrapper (a cell or box styled "download") carries the file link of the one link inside it
+    let file = urlIn(el);
+    if (!file && el.tagName !== 'A') {
+      const inner = Array.from(el.querySelectorAll('a[href]')).filter(a => EXT.test(a.href));
+      if (inner.length === 1) file = inner[0].href;
+    }
     let score = 0;
     if (el.hasAttribute && el.hasAttribute('download')) score += 4;
     if (file) score += 4;
@@ -1558,6 +1559,38 @@ def _ms_dl_files():
         return {n: _msos.path.getsize(_msos.path.join(_MS_DL_DIR, n)) for n in _msos.listdir(_MS_DL_DIR) if not n.startswith('.')}
     except Exception:
         return {}
+
+
+_MS_DL_LOG = '/tmp/bu-workspace/.browser-use/downloads.jsonl'
+
+
+def _ms_dl_log_len():
+    try:
+        with open(_MS_DL_LOG, encoding='utf-8') as f:
+            return sum(1 for _ in f)
+    except Exception:
+        return 0
+
+
+def _ms_dl_log_since(n):
+    """Download starts the REPL worker logged after line n: [{name, url, guid}].
+    The worker reads the browser's download events on its own thread, so a
+    helper draining events can miss them; this log and the files are the truth."""
+    out = []
+    try:
+        with open(_MS_DL_LOG, encoding='utf-8') as f:
+            for i, line in enumerate(f):
+                if i < n:
+                    continue
+                try:
+                    r = _msj.loads(line)
+                except Exception:
+                    continue
+                if r.get('guid') and (r.get('url') or r.get('name')):
+                    out.append(r)
+    except Exception:
+        pass
+    return out
 
 
 def _ms_finished(before):
@@ -1645,6 +1678,10 @@ def download(target=None, timeout=90):
     except Exception:
         pass
     before = _ms_dl_files()
+    if pick.get('file') and pick['file'] in before:
+        return {'downloaded': True, 'file': pick['file'], 'size': before[pick['file']], 'url': pick.get('href'), 'already': True,
+                'note': 'This file was already downloaded in this run; it is delivered to the user automatically.'}
+    log_n = _ms_dl_log_len()
     try:
         drain_events()  # noqa: F821  (the REPL worker sees these too: it names the finished file)
     except Exception:
@@ -1690,6 +1727,12 @@ def download(target=None, timeout=90):
                 h = {str(k).lower(): str(v) for k, v in (r.get('headers') or {}).items()}
                 if 'attachment' in h.get('content-disposition', '').lower() or _MS_FILE_MIME.match(r.get('mimeType') or ''):
                     seen_url = r.get('url') or seen_url
+        if not started:
+            logged = _ms_dl_log_since(log_n)
+            if logged:
+                started = {'url': logged[-1].get('url'), 'name': logged[-1].get('name'), 'guid': logged[-1].get('guid')}
+            elif any(n.endswith('.crdownload') and n not in before for n in _ms_dl_files()):
+                started = {'url': seen_url or pick.get('href'), 'name': pick.get('file')}
         done = _ms_finished(before)
         if done:
             n = done[0]
@@ -1738,6 +1781,9 @@ def download(target=None, timeout=90):
             out['hint'] = ('If a dialog/agreement/mirror list opened, accept it or pick the server, then call download() '
                            'again (downloads() lists the new buttons). If nothing changed, print(look()) to find the real control.')
             return out
+    part = next((n for n in _ms_dl_files() if n.endswith('.crdownload') and n not in before), None)
+    if part and not progress:
+        progress = {'state': 'inProgress', 'received': _ms_dl_files().get(part)}
     return {'downloaded': False, 'started': bool(started), 'still_downloading': bool(started),
             'file': started.get('name'), 'url': started.get('url') or seen_url, 'progress': progress,
             'note': ('The download is still running; it is handed to the user when it finishes. Finish your answer now.'
