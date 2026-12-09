@@ -381,6 +381,11 @@ async function onHttpRequest(req, res) {
         method: req.method,
         path: target.pathname + target.search,
         headers,
+        // Tor first / this host's IP as fallback (services/webRoute.js).
+        createConnection: (opts, cb) => {
+            require('./webRoute').connect(hostname, Number(target.port) || 80, { via: 'egress' })
+                .then(({ socket }) => cb(null, socket), cb);
+        },
     };
 
     stats.allowed++;
@@ -441,16 +446,21 @@ async function onConnect(req, clientSocket, head) {
         return;
     }
     stats.allowed++;
-    const upstream = net.connect(port, hostname, () => {
-        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-        upstream.write(head);
-        upstream.pipe(clientSocket);
-        clientSocket.pipe(upstream);
-    });
-    upstream.on('error', err => {
+    // Tor first / this host's IP as fallback (services/webRoute.js).
+    let upstream;
+    try {
+        ({ socket: upstream } = await require('./webRoute').connect(hostname, port, { via: 'egress' }));
+    } catch (err) {
         try { clientSocket.write(`HTTP/1.1 502 Bad Gateway\r\n\r\n${err.message}`); } catch (_) {}
         clientSocket.destroy();
-    });
+        return;
+    }
+    clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    if (head && head.length) upstream.write(head);
+    upstream.pipe(clientSocket);
+    clientSocket.pipe(upstream);
+    upstream.on('error', () => clientSocket.destroy());
+    upstream.on('close', () => clientSocket.destroy());
     clientSocket.on('error', () => upstream.destroy());
 }
 

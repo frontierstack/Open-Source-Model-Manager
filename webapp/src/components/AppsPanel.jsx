@@ -254,6 +254,158 @@ function NetworkAccessCard() {
     );
 }
 
+// Web traffic routing: Tor on/off, the fallback to this server's own IP for
+// sites that refuse Tor, live Tor state and the sites currently on fallback
+// (services/webRoute.js; GET /api/system/web-route).
+function TorRoutingCard() {
+    const [mode, setMode] = useState(null);
+    const [st, setSt] = useState(null);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState(null);
+    const [showSites, setShowSites] = useState(false);
+
+    const load = React.useCallback(async (checkExit) => {
+        try {
+            const r = await fetch(`/api/system/web-route${checkExit ? '?checkExit=1' : ''}`, { credentials: 'include' });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const d = await r.json();
+            setSt(d);
+            setMode(d.mode);
+        } catch (e) { setError(e.message); }
+    }, []);
+
+    useEffect(() => {
+        load(false);
+        const t = setInterval(() => load(false), 5000);
+        return () => clearInterval(t);
+    }, [load]);
+
+    const save = async (next) => {
+        setSaving(true);
+        setError(null);
+        try {
+            const r = await fetch('/api/system-settings', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ webRouteMode: next }),
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const d = await r.json();
+            setMode(d.webRouteMode);
+            await load(false);
+        } catch (e) {
+            setError(e.message || 'Failed to save');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const clearSites = async () => {
+        try {
+            const r = await fetch('/api/system/web-route/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: '{}' });
+            if (r.ok) setSt(await r.json());
+        } catch (_) { /* refresh picks it up */ }
+    };
+
+    const on = mode === 'hybrid' || mode === 'tor';
+    const tor = (st && st.tor) || {};
+    const refused = (st && st.refused) || [];
+    const stats = (st && st.stats) || {};
+    const statusText = !on ? 'Off — web tools connect from this server\'s own IP'
+        : !tor.installed ? 'Tor is not installed in this image — rebuild the webapp image'
+        : tor.ready ? `Connected${tor.exitIp ? ` · exit IP ${tor.exitIp}` : ''}`
+        : tor.running ? `Starting… ${tor.bootstrap || 0}%` : 'Not running';
+    const statusColor = !on ? 'var(--text-secondary)' : tor.ready ? '#22c55e' : '#f59e0b';
+
+    return (
+        <div
+            className="rounded-lg border p-4"
+            style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.1))', background: 'var(--bg-secondary, rgba(255,255,255,0.02))' }}
+        >
+            <div className="flex items-start justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                    <ShieldAlertIcon size={18} className="mt-0.5 shrink-0" style={{ color: on ? '#8b5cf6' : 'var(--text-secondary)' }} />
+                    <div className="min-w-0">
+                        <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            Route web traffic through Tor
+                        </div>
+                        <div className="mt-0.5 text-[0.78rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                            Web searches, page reads, the browser agent and sandbox downloads leave through Tor instead of
+                            this server's own IP. Model downloads, package installs and chat delivery (Telegram/Slack)
+                            always connect directly.
+                        </div>
+                        <div className="mt-1.5 text-[0.75rem] font-medium" style={{ color: statusColor }}>{statusText}</div>
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    role="switch"
+                    aria-checked={on}
+                    disabled={mode === null || saving}
+                    onClick={() => save(on ? 'direct' : 'hybrid')}
+                    title={on ? 'Turn Tor off' : 'Turn Tor on'}
+                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
+                    style={{ background: on ? '#8b5cf6' : 'var(--border-color, rgba(255,255,255,0.2))' }}
+                >
+                    <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-[22px]' : 'translate-x-[2px]'}`} />
+                </button>
+            </div>
+            {on && (
+                <div className="mt-3 ml-[30px] space-y-2">
+                    <label className="flex items-start gap-2 text-[0.78rem] cursor-pointer" style={{ color: 'var(--text-primary)' }}>
+                        <input
+                            type="checkbox"
+                            className="mt-0.5"
+                            checked={mode === 'hybrid'}
+                            disabled={saving}
+                            onChange={(e) => save(e.target.checked ? 'hybrid' : 'tor')}
+                        />
+                        <span>
+                            Fall back to this server's own IP when a site blocks Tor
+                            <span className="block text-[0.72rem]" style={{ color: 'var(--text-secondary)' }}>
+                                A site that refuses Tor is read directly for 6 hours. Off = Tor only; those sites fail.
+                            </span>
+                        </span>
+                    </label>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.72rem]" style={{ color: 'var(--text-secondary)' }}>
+                        <span>{stats.tor || 0} connections via Tor · {stats.direct || 0} direct</span>
+                        {mode === 'hybrid' && (
+                            <button type="button" className="underline" onClick={() => setShowSites(v => !v)}>
+                                {refused.length} site{refused.length === 1 ? '' : 's'} using the server IP
+                            </button>
+                        )}
+                        {tor.ready && (
+                            <button type="button" className="underline" onClick={() => load(true)}>Check exit IP</button>
+                        )}
+                    </div>
+                    {showSites && mode === 'hybrid' && (
+                        <div className="rounded border p-2 text-[0.72rem] max-h-48 overflow-auto" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.1))', color: 'var(--text-secondary)' }}>
+                            {refused.length === 0 ? 'No sites have refused Tor yet.' : (
+                                <>
+                                    {refused.map(r => (
+                                        <div key={r.site} className="flex justify-between gap-3 py-0.5">
+                                            <span style={{ color: 'var(--text-primary)' }}>{r.site}</span>
+                                            <span className="truncate">{r.reason}</span>
+                                        </div>
+                                    ))}
+                                    <button type="button" className="mt-1 underline" onClick={clearSites}>Send them all back through Tor</button>
+                                </>
+                            )}
+                        </div>
+                    )}
+                </div>
+            )}
+            {(saving || error) && (
+                <div className="mt-2 flex items-center gap-1.5 text-[0.72rem]" style={{ color: error ? '#ef4444' : 'var(--text-secondary)' }}>
+                    {saving && <SpinnerIcon size={12} className="animate-spin" />}
+                    {error ? `Couldn't load or save: ${error}` : 'Saving…'}
+                </div>
+            )}
+        </div>
+    );
+}
+
 export default function AppsPanel({
     apps = [],
     onStart,
@@ -266,6 +418,7 @@ export default function AppsPanel({
         <div className="flex flex-col gap-4">
             {/* Admin: internal/private network access toggle (SSRF safeguard) */}
             <NetworkAccessCard />
+            <TorRoutingCard />
 
             {/* External apps grid */}
             {externalApps.length > 0 && (

@@ -75,6 +75,7 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
         model,
         assistantJobs,
         browserAgent,
+        webRoute,
     } = tool;
     // browserInline: the Working notes draw the browser panel themselves, right
     // under this chip, so the chip body must not draw a second copy.
@@ -221,6 +222,7 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
                         in-process
                     </span>
                 )}
+                {webRoute && webRoute.route && <WebRouteBadge route={webRoute} />}
                 {caption && <span className="tool-chip-caption">{caption}</span>}
                 {hasDetail && (
                     <span className={`tool-chip-chevron${open ? ' is-open' : ''}`}>
@@ -267,6 +269,32 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
 }
 
 // Pill style helper. `pct` = bg opacity, `borderPct` = border opacity (in %).
+// How a web call reached the internet: through Tor, from this server's own IP,
+// or Tor first and this server's IP after the site refused Tor.
+function WebRouteBadge({ route }) {
+    const hosts = Array.isArray(route.hosts) ? route.hosts : [];
+    const torThenIp = route.fellBack || (route.route === 'mixed' && hosts.some(h => h.fellBack));
+    const label = route.route === 'tor' ? 'Tor'
+        : route.route === 'direct' ? (torThenIp ? 'Tor → server IP' : 'server IP')
+        : torThenIp ? 'Tor → server IP' : 'Tor + server IP';
+    const color = route.route === 'tor' ? 'var(--accent-primary, #8b5cf6)' : route.route === 'direct' && !torThenIp ? 'var(--warning, #f59e0b)' : 'var(--info, #0ea5e9)';
+    const lines = hosts.map(h => {
+        const how = h.routes && h.routes.length > 1 ? h.routes.map(r => (r === 'tor' ? 'Tor' : 'server IP')).join(' → ') : (h.final === 'tor' ? 'Tor' : 'server IP');
+        return `${h.host}: ${how}${h.reason ? ` (${h.reason})` : ''}`;
+    });
+    const title = [
+        route.route === 'tor' ? 'Sent through Tor' : route.route === 'direct' ? (torThenIp ? 'Tried Tor; the site refused it, so it was read from this server\'s own IP' : 'Sent from this server\'s own IP') : 'Some hosts through Tor, some from this server\'s own IP',
+        ...lines,
+        route.mode ? `Routing mode: ${route.mode}` : '',
+    ].filter(Boolean).join('\n');
+    return (
+        <span title={title} className="tool-chip-badge" style={badgeStyle(color, 12, 30)}>
+            <Globe strokeWidth={2.5} />
+            {label}
+        </span>
+    );
+}
+
 function badgeStyle(color, pct, borderPct) {
     return {
         color,

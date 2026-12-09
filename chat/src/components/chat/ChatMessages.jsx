@@ -103,6 +103,7 @@ function StreamingMessage() {
             error: tc.error,
             preview: tc.preview,
             sources: sources && sources.length ? sources : undefined,
+            webRoute: tc.webRoute || (tc.result && typeof tc.result === 'object' && tc.result.network) || undefined,
             chartSpec: tcChartSpec || undefined,
             chartSummary: tcChartSummary || undefined,
             imageSpec: tcImageSpec || undefined,

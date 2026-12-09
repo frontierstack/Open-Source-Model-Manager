@@ -738,6 +738,9 @@ async function getBrowser(lease = null, mode = 'legacy') {
         // playwright_fetch is the simple JS-render path and headless is fine.
         const browser = await launchChromium(mode, {
             headless: true,
+            // Every page load leaves through the route proxy (Tor first, this
+            // host's own IP for sites that refuse Tor — services/webRoute.js).
+            proxy: { server: require('./webRoute').PROXY_URL },
             args: [
                 '--disable-blink-features=AutomationControlled',
                 '--disable-features=IsolateOrigins,site-per-process',
@@ -1560,6 +1563,20 @@ function looksBotWalled(r) {
  * the one that got through is remembered for the host (see STEALTH_MODE).
  */
 async function fetchUrlContent(url, options = {}) {
+    const r = await fetchUrlContentPersona(url, options);
+    // A bot wall while the site was going over Tor: mark the site (it now goes
+    // out from this host's own IP) and read it once more.
+    if (!options._rerouted && looksBotWalled(r)) {
+        const why = r && r.success === false ? r.error : ((r && r.title) || 'bot check');
+        if (await require('./webRoute').noteBlockedAsync(url, `browser: ${String(why).slice(0, 60)}`)) {
+            const r2 = await fetchUrlContentPersona(url, { ...options, _rerouted: true });
+            return { ...r2, rerouted: true };
+        }
+    }
+    return r;
+}
+
+async function fetchUrlContentPersona(url, options = {}) {
     if (STEALTH_MODE !== 'auto' || options._persona) return fetchUrlContentAs(url, options);
     const first = personaFor(url);
     const r = await fetchUrlContentAs(url, { ...options, _persona: first });
@@ -4321,7 +4338,70 @@ async function renderLocalPage(opts = {}) {
  *
  * @returns {{success, title, finalUrl, buffer, width, height, text, dismissed, error?, aborted?}}
  */
+// Wait until the page shows something: readable text, a loaded image, a
+// canvas or a video. Returns true when it did within ms.
+async function waitForPaintedContent(page, ms) {
+    try {
+        await page.waitForFunction(() => {
+            const b = document.body;
+            if (!b) return false;
+            if ((b.innerText || '').replace(/\s+/g, ' ').trim().length > 150) return true;
+            const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 80 && r.height > 60; };
+            return [...document.images].some(i => i.complete && i.naturalWidth > 0 && vis(i))
+                || [...document.querySelectorAll('canvas,video,svg')].some(vis);
+        }, null, { timeout: ms, polling: 300 });
+        return true;
+    } catch (_) { return false; }
+}
+
+// True when an image is (almost) a single colour — a page that had not drawn.
+async function isBlankImage(buffer) {
+    try {
+        const { Jimp } = require('jimp');
+        const img = await Jimp.read(buffer);
+        img.resize({ w: 64, h: Math.max(1, Math.round(64 * img.bitmap.height / img.bitmap.width)) });
+        const d = img.bitmap.data;
+        const counts = new Map();
+        const n = d.length / 4;
+        for (let i = 0; i < d.length; i += 4) {
+            const k = ((d[i] >> 3) << 10) | ((d[i + 1] >> 3) << 5) | (d[i + 2] >> 3);
+            counts.set(k, (counts.get(k) || 0) + 1);
+        }
+        const top = Math.max(...counts.values());
+        return top / n > 0.985;
+    } catch (_) { return false; }
+}
+
+// A capture refused while the site went over Tor (bot check, blank page, bot
+// status) marks the site in services/webRoute.js and is taken once more from
+// this host's own IP.
 async function capturePage(url, options = {}) {
+    const r = await capturePageOnce(url, options);
+    if (r && !r.success && !options._rerouted
+        && (r.aborted === 'challenge' || r.blank || /bot-check|HTTP (?:401|403|406|429|503)\b/i.test(String(r.error || '')))) {
+        const why = r.blank ? 'blank page' : r.aborted === 'challenge' ? 'bot check' : String(r.error || '').slice(0, 60);
+        if (await require('./webRoute').noteBlockedAsync(url, `screenshot: ${why}`)) {
+            const r2 = await capturePageOnce(url, { ...options, _rerouted: true });
+            if (r2 && r2.success) return { ...r2, rerouted: true };
+            return captureOtherPersona(url, options, { ...r2, rerouted: true });
+        }
+        return captureOtherPersona(url, options, r);
+    }
+    return r;
+}
+
+// The same bot check / blank page with the other browser setup (legacy ↔
+// native), as fetchUrlContent does for page reads.
+async function captureOtherPersona(url, options, r) {
+    if (STEALTH_MODE !== 'auto' || options._persona || !(r.aborted === 'challenge' || r.blank || /bot-check|HTTP (?:401|403|406|429|503)\b/i.test(String(r.error || '')))) return r;
+    const first = personaFor(url);
+    const other = first === 'legacy' ? 'native' : 'legacy';
+    const r2 = await capturePageOnce(url, { ...options, _persona: other, _rerouted: true });
+    if (r2 && r2.success) { notePersona(url, other); return { ...r2, persona: other, rerouted: r.rerouted }; }
+    return r;
+}
+
+async function capturePageOnce(url, options = {}) {
     const {
         fullPage = false,
         selector = null,
@@ -4333,7 +4413,7 @@ async function capturePage(url, options = {}) {
     let poolEntry = null, context = null, page = null;
     const lease = armDeadline('capturePage', url, hardDeadlineFor(timeout, 20000));
     try {
-        poolEntry = await getBrowser(lease, personaFor(url));
+        poolEntry = await getBrowser(lease, options._persona || personaFor(url));
         const base = getStealthContextOptions(poolEntry.mode);
         const mobile = device === 'mobile';
         const viewport = mobile ? { width: 390, height: 844 } : { width: 1366, height: 860 };
@@ -4349,7 +4429,12 @@ async function capturePage(url, options = {}) {
         page = await context.newPage();
         if (mobile && poolEntry.mode === 'native') await applyNativeIdentity(page, { identity: false }); // a mobile shot keeps its iPhone identity
         else await applyStealthPatches(page, poolEntry.mode);
-        await page.goto(url, { timeout, waitUntil: 'domcontentloaded' });
+        const resp = await page.goto(url, { timeout, waitUntil: 'domcontentloaded' });
+        const status = resp ? resp.status() : 0;
+        if (status >= 400) {
+            const pageText = await page.evaluate(() => (document.body ? document.body.innerText || '' : '').trim().slice(0, 400)).catch(() => '');
+            return { success: false, error: `HTTP ${status}${status === 403 || status === 406 || status === 429 ? ' (the site refused this automated browser)' : ''}`, httpStatus: status, url, pageText };
+        }
         try { await page.waitForLoadState('networkidle', { timeout: 7000 }); } catch (_) {}
 
         const CHALLENGE = /just a moment|checking your browser|verify you are human|are you a robot|attention required|request blocked|press (&|and) hold/i;
@@ -4369,6 +4454,9 @@ async function capturePage(url, options = {}) {
         else if (typeof waitFor === 'string' && waitFor.trim()) {
             try { await page.getByText(waitFor.trim(), { exact: false }).first().waitFor({ timeout: 12000 }); } catch (_) {}
         } else await page.waitForTimeout(1200);
+        // Script-built pages (vendor support sites, SPAs) can still be empty at
+        // this point: wait until something is actually drawn.
+        await waitForPaintedContent(page, 12000);
 
         // Lazy images below the fold only paint once scrolled to.
         if (fullPage) {
@@ -4490,6 +4578,23 @@ async function capturePage(url, options = {}) {
             const vp = page.viewportSize();
             width = vp.width; height = vp.height;
             buffer = await page.screenshot({ timeout: 15000 });
+        }
+        // A one-colour image means the page had not drawn yet: wait and take it
+        // once more, and never hand back a blank picture as a screenshot.
+        if (buffer && await isBlankImage(buffer)) {
+            await waitForPaintedContent(page, 10000);
+            await page.waitForTimeout(3000);
+            try {
+                if (!selector) {
+                    buffer = fullPage && height
+                        ? await page.screenshot({ clip: { x: 0, y: 0, width, height }, timeout: 20000 })
+                        : await page.screenshot({ timeout: 15000 });
+                }
+            } catch (_) { /* keep the first one */ }
+            if (await isBlankImage(buffer)) {
+                const pageText = await page.evaluate(() => (document.body ? document.body.innerText || '' : '').trim().slice(0, 600)).catch(() => '');
+                return { success: false, blank: true, error: 'the page rendered blank (nothing was drawn in the browser)', url, finalUrl, title, pageText };
+            }
         }
         // What the screenshot shows, as text — the model has no vision.
         const text = await page.evaluate((sel) => {

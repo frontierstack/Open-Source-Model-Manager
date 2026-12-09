@@ -317,6 +317,7 @@ function buildNativeChipEntries(streamingToolCalls) {
             error: tc.error,
             preview: tc.preview,
             sources: sources && sources.length ? sources : undefined,
+            webRoute: tc.webRoute || (tc.result && typeof tc.result === 'object' && tc.result.network) || undefined,
             chartSpec: tcChartSpec || undefined,
             chartSummary: tcChartSummary || undefined,
             imageSpec: tcImageSpec || undefined,
@@ -2239,6 +2240,7 @@ export default function ChatContainer({
                                     purpose: parsed.purpose,
                                     result,
                                     sources: frameSources,
+                                    webRoute: parsed.webRoute || (result && typeof result === 'object' && result.network) || null,
                                     error,
                                 });
                                 // Close the active "Calling …" feed entry and

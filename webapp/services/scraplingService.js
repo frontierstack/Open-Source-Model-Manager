@@ -37,7 +37,7 @@ function spawnEngine() {
     return new Promise((resolve, reject) => {
         let settled = false;
         const proc = spawn('python3', [ENGINE_SCRIPT], {
-            env: { ...process.env, WEB_ENGINE_PORT: '0' },
+            env: { ...process.env, WEB_ENGINE_PORT: '0', WEB_ROUTE_PROXY: require('./webRoute').PROXY_URL },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         engineProc = proc;

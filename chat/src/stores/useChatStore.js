@@ -656,6 +656,7 @@ export const useChatStore = create(
                     // Pages a web call returned, sent on their own when the
                     // result itself was too big for the frame.
                     ...(tc.sources ? { sources: tc.sources } : {}),
+                    ...(tc.webRoute ? { webRoute: tc.webRoute } : {}),
                     error: tc.error,
                     durationMs: Date.now() - existing.startedAt,
                 };

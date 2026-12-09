@@ -96,6 +96,27 @@ HEADER_KEEP = ('server', 'cf-ray', 'cf-mitigated', 'cf-cache-status', 'x-datadom
                'x-kpsdk-ct', 'x-kpsdk-cd', 'x-kpsdk-h', 'x-vercel-mitigated', 'x-vercel-id', 'x-px-authorization', 'x-queueit-token')
 
 
+# Web routing (services/webRoute.js): every request leaves through the local
+# route proxy, which sends it over Tor or, for sites that refuse Tor, from this
+# host's own IP. A block seen here is reported so the proxy switches that site.
+ROUTE_PROXY = os.environ.get('WEB_ROUTE_PROXY') or ''
+
+
+def _route_note_blocked(url, reason):
+    """Tell the route proxy that `url`'s site refused us. True when that changed
+    its route (it was going over Tor and now goes direct), i.e. worth a retry."""
+    if not ROUTE_PROXY:
+        return False
+    try:
+        import urllib.request
+        q = urllib.parse.urlencode({'url': url, 'reason': reason})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(ROUTE_PROXY.rstrip('/') + '/__route/blocked?' + q, timeout=3) as r:
+            return bool(json.loads(r.read().decode() or '{}').get('changed'))
+    except Exception:
+        return False
+
+
 def log(*a):
     print('[web_engine]', *a, file=sys.stderr, flush=True)
 
@@ -212,6 +233,8 @@ def _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_b
           'retries': 1, 'follow_redirects': True}
     if SSL_BYPASS_ENABLED:
         kw['verify'] = False
+    if ROUTE_PROXY:
+        kw['proxy'] = ROUTE_PROXY
     page = Fetcher.get(url, **kw)
     status = _status_of(page)
     res['httpStatus'] = status
@@ -267,9 +290,15 @@ def fetch_impersonate(url, timeout_ms=12000, extract_links=False, profile=None, 
     start = profile or DEFAULT_PROFILE
     order = [start] + [p for p in PROFILE_ROTATION if p != start]
     last = None
+    rerouted = False
     for i, prof in enumerate(order[:3]):
         try:
             res, refused = _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body)
+            if refused and not rerouted and _route_note_blocked(url, res.get('error') or 'blocked'):
+                # The site refused Tor: same fingerprint again from this host's IP.
+                rerouted = True
+                res, refused = _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body)
+                res['rerouted'] = True
             _impersonate_ok = True
             last = res
             if res.get('success') or not refused:
@@ -312,6 +341,8 @@ class StealthWorker(threading.Thread):
                 'block_ads': True, 'solve_cloudflare': True, 'retries': 1}
         if SSL_BYPASS_ENABLED:
             opts['additional_args'] = {'ignore_https_errors': True}
+        if ROUTE_PROXY:
+            opts['proxy'] = ROUTE_PROXY
         s = StealthySession(**opts)
         s.__enter__()
         self.session = s
@@ -392,6 +423,10 @@ class StealthWorker(threading.Thread):
         res.update(_html_stats(raw))
         res['anchorsHtml'] = _anchors_html(raw)
         res['title'] = _title_of(page)
+        blocked = (status in (401, 403, 406, 429, 503)) or bool(BLOCK_RE.search(res['title'] + '\n' + raw[:8000]))
+        if blocked and not job.get('_rerouted') and _route_note_blocked(url, f'HTTP {status}' if status and status >= 400 else 'challenge page'):
+            # The site refused Tor: read it again from this host's own IP.
+            return self._fetch({**job, '_rerouted': True})
         if status is not None and status >= 400:
             res['error'] = f'HTTP {status}'
             try:
@@ -635,12 +670,19 @@ _engine_profile = {}
 _BLOCK_STATUSES = (202, 401, 403, 406, 429, 503)
 
 
+_ENGINE_HOSTS = {'ddg': 'https://html.duckduckgo.com/', 'bing': 'https://www.bing.com/', 'bing-news': 'https://www.bing.com/',
+                 'yahoo': 'https://search.yahoo.com/', 'brave': 'https://search.brave.com/'}
+
+
 def _search_one(engine, query, limit, timeout_s, freshness=None):
     start = _engine_profile.get(engine, SEARCH_PROFILES[0])
     order = [start] + [p for p in SEARCH_PROFILES if p != start]
     last = None
     for i, prof in enumerate(order):
         results, tried = _search_one_profile(engine, query, limit, timeout_s, freshness, prof)
+        if not results and tried.get('blocked') and _route_note_blocked(_ENGINE_HOSTS.get(engine, ''), f'search blocked ({tried.get("status")})'):
+            results, tried = _search_one_profile(engine, query, limit, timeout_s, freshness, prof)
+            tried['rerouted'] = True
         tried['profile'] = prof
         if results or not tried.get('blocked'):
             if results:
@@ -663,6 +705,8 @@ def _search_one_profile(engine, query, limit, timeout_s, freshness, profile):
     kw = {'impersonate': profile, 'timeout': timeout_s, 'stealthy_headers': True, 'retries': 1}
     if SSL_BYPASS_ENABLED:
         kw['verify'] = False
+    if ROUTE_PROXY:
+        kw['proxy'] = ROUTE_PROXY
     try:
         if engine == 'ddg':
             page = Fetcher.get('https://html.duckduckgo.com/html/?q=' + eq + ('&df=y' if freshness else ''), **kw)

@@ -9,6 +9,10 @@ const path = require('path');
 const fs = require('fs').promises;
 const fsSync = require('fs');
 const axios = require('axios');
+// Web traffic routing (Tor first, this host's IP as the fallback): every axios
+// request to a public host goes through it. See services/webRoute.js.
+const webRoute = require('./services/webRoute');
+webRoute.installAxios(axios);
 const Docker = require('dockerode');
 const crypto = require('crypto');
 const { StringDecoder } = require('string_decoder');
@@ -2863,14 +2867,17 @@ async function loadSystemSettings() {
     }
     allowInternalNetworkFlag = settings.allowInternalNetwork === true;
     try { require('./services/egressProxy').setAllowInternal(allowInternalNetworkFlag); } catch (_) {}
+    webRouteModeSetting = ['hybrid', 'tor', 'direct'].includes(settings.webRouteMode) ? settings.webRouteMode : (process.env.WEB_ROUTE_MODE || 'hybrid');
+    try { webRoute.init({ dataDir: DATA_DIR, mode: webRouteModeSetting }); } catch (e) { console.warn('[webRoute] init failed:', e.message); }
     systemModelRoles = modelRolesSvc.sanitizeSystemRoles(settings.modelRoles);
     const savedUploadMax = clampUploadMaxMb(settings.uploadMaxMb);
     if (savedUploadMax !== null && savedUploadMax !== uploadMaxMbSetting) {
         uploadMaxMbSetting = savedUploadMax;
         rebuildJsonBodyParser();
     }
-    return { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles };
+    return { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting };
 }
+let webRouteModeSetting = process.env.WEB_ROUTE_MODE || 'hybrid';
 
 // Server-wide model roles (set on the Models page): the PRIMARY does the work,
 // the CHECKER reviews/edits it and answers the primary's consult_expert calls.
@@ -2912,7 +2919,7 @@ async function pruneMissingRoleModels(reason) {
 }
 
 async function saveSystemSettings() {
-    const settings = { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles };
+    const settings = { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting };
     await fs.writeFile(SYSTEM_SETTINGS_FILE, JSON.stringify(settings, null, 2));
     return settings;
 }
@@ -27678,6 +27685,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 preview: String(resultMsg.content || '').slice(0, 240),
                                 // Pages a web call returned — the site icons under the answer.
                                 sources: (!failedChip && webSourcesFromResult(call.function.name, parsedFullSpec || parsedForChip)) || undefined,
+                                // Tor / this host's IP for a web call (services/webRoute.js).
+                                webRoute: ((parsedFullSpec && parsedFullSpec.network) || (parsedForChip && parsedForChip.network)) || undefined,
                                 chartSpec: (parsedForChip && parsedForChip.chartSpec) || undefined,
                                 chartSummary: (parsedForChip && typeof parsedForChip.summary === 'string') ? parsedForChip.summary : undefined,
                                 // full spec (real data URLs), not the model-facing lean copy
@@ -27723,6 +27732,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                     ...(policy.source === 'skill' ? { network: policy.network } : {}),
                                     ...(resultPayload !== undefined ? { result: resultPayload } : {}),
                                     ...(frameSources ? { sources: frameSources } : {}),
+                                    ...(parsedResult && parsedResult.network ? { webRoute: parsedResult.network } : {}),
                                 })}\n\n`);
                             } catch (_) { clientConnected = false; }
                         }
@@ -30838,7 +30848,18 @@ function getHostIp() {
 // security posture); the /public variant below exposes only the harmless
 // values every authenticated client needs (upload pre-checks in the UIs).
 app.get('/api/system-settings', requireAdmin, async (req, res) => {
-    res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles });
+    res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting });
+});
+
+// Web traffic routing status (Tor state, exit IP, sites served from this host's
+// own IP because they refuse Tor, recent connections).
+app.get('/api/system/web-route', requireAdmin, async (req, res) => {
+    if (req.query.checkExit === '1') { try { await webRoute.checkExitIp(); } catch (_) {} }
+    res.json(webRoute.status());
+});
+app.post('/api/system/web-route/clear', requireAdmin, async (req, res) => {
+    webRoute.clearRefused(req.body && req.body.site);
+    res.json(webRoute.status());
 });
 
 // Model roles: readable by any signed-in user (the chat shows the server
@@ -30905,7 +30926,16 @@ app.put('/api/system-settings', requireAdmin, async (req, res) => {
             systemModelRoles = modelRolesSvc.sanitizeSystemRoles({ ...systemModelRoles, ...req.body.modelRoles });
             await saveSystemSettings();
         }
-        res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles });
+        if (req.body?.webRouteMode !== undefined) {
+            if (!['hybrid', 'tor', 'direct'].includes(req.body.webRouteMode)) {
+                return res.status(400).json({ error: 'webRouteMode must be hybrid, tor or direct' });
+            }
+            webRouteModeSetting = req.body.webRouteMode;
+            webRoute.setMode(webRouteModeSetting);
+            await saveSystemSettings();
+            console.log(`[system-settings] webRouteMode set to ${webRouteModeSetting} by ${req.user?.username || req.userId || 'admin'}`);
+        }
+        res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting });
     } catch (err) {
         console.error('[system-settings] update failed:', err);
         res.status(500).json({ error: 'Failed to update system settings' });
@@ -34399,6 +34429,21 @@ app.use((req, res) => {
     // to the built-in image search (loop-safe). Bounded/cleared in execute.
     const findImageWebFirstSeen = new Map();
 
+    // Hosts a web call talked to: the pages it was given or read, and the search
+    // engines when it searched.
+    function webCallHosts(args, r) {
+        const urls = [];
+        const a = args || {};
+        if (a.url) urls.push(a.url);
+        if (Array.isArray(a.urls)) urls.push(...a.urls);
+        const add = (x) => { if (x && typeof x === 'object') { if (x.url) urls.push(x.url); if (x.finalUrl) urls.push(x.finalUrl); if (x.archiveUrl) urls.push(x.archiveUrl); } };
+        add(r);
+        for (const k of ['results', 'pages', 'alternatives']) if (Array.isArray(r[k])) r[k].slice(0, 20).forEach(add);
+        const hosts = urls.map(u => webRoute.hostOfUrl(String(u))).filter(Boolean);
+        if (a.query || r.mode === 'search') hosts.push('html.duckduckgo.com', 'duckduckgo.com', 'search.brave.com', 'www.bing.com', 'bing.com', 'search.yahoo.com', 'web.archive.org', 'archive.org');
+        return hosts;
+    }
+
     // Page previews for the chat's source cards: queue the pages a web call
     // read (and its top search hits) the moment it returns, so the previews
     // are rendered while the model is still working (services/linkPreview.js).
@@ -34407,7 +34452,16 @@ app.use((req, res) => {
         if (webTool && !webTool._previewWrapped) {
             const orig = webTool.execute.bind(webTool);
             webTool.execute = async (args, ctx, call) => {
+                const startedAt = Date.now();
                 const r = await orig(args, ctx, call);
+                // How this call reached the web (Tor / this host's IP / Tor then
+                // this host's IP) — shown on the chip (services/webRoute.js).
+                try {
+                    if (r && typeof r === 'object' && !Array.isArray(r)) {
+                        const net = webRoute.summarize(webCallHosts(args, r), startedAt);
+                        if (net.route) r.network = net;
+                    }
+                } catch (_) { /* best-effort */ }
                 try { linkPreview.warm(linkPreview.urlsFromWebResult(r)); } catch (_) { /* previews are best-effort */ }
                 return r;
             };
@@ -34504,7 +34558,26 @@ app.use((req, res) => {
             const query = String(args?.query || '').trim();
             const count = Math.min(8, Math.max(1, parseInt(args?.count || 4, 10)));
             const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
-            const { execFile } = require('child_process');
+            const { execFile: rawExecFile } = require('child_process');
+            // Every curl here leaves through the route proxy (Tor first). A
+            // refusal while the site went over Tor (bot status in a -w probe,
+            // a challenge body, or a failed transfer) marks the site and runs
+            // the same curl once more from this host's own IP.
+            const execFile = (bin, args, opts, cb) => {
+                const url = args[args.length - 1];
+                const run = (done) => rawExecFile(bin, ['-x', webRoute.PROXY_URL, ...args], opts, done);
+                run((err, stdout, stderr) => {
+                    const host = webRoute.hostOfUrl(url);
+                    const head = Buffer.isBuffer(stdout) ? stdout.slice(0, 4000).toString('latin1') : String(stdout || '').slice(0, 4000);
+                    const refused = err || /^(401|403|406|429|503)\b/.test(head.trim())
+                        || (head.length < 4000 && /Just a moment|captcha|Access Denied|Attention Required/i.test(head));
+                    if (refused && webRoute.lastRouteFor(host, Date.now() - 60000) === 'tor'
+                        && webRoute.noteBlocked(url, err ? `curl: ${String(err.code || err.message).slice(0, 40)}` : `curl: ${head.trim().slice(0, 3)}`)) {
+                        return run(cb);
+                    }
+                    cb(err, stdout, stderr);
+                });
+            };
             // curl, not axios — see the DDG note below; also used to validate
             // candidate image URLs (axios is fingerprint-blocked by some hosts).
             const curlGet = (url, extra = []) => new Promise((resolve, reject) => {
@@ -34520,9 +34593,9 @@ app.use((req, res) => {
             // the only place we can guarantee the browser gets a live image.
             const probe = (url) => new Promise((resolve) => {
                 if (!url || !/^https?:\/\//i.test(url)) return resolve(false);
-                execFile('curl', ['-s', '-L', '-o', '/dev/null', '--max-time', '6', '-A', UA,
+                execFile('curl', ['-s', '-L', '-o', '/dev/null', '--max-time', '10', '-A', UA,
                     '-w', '%{http_code} %{content_type}', '-r', '0-0', url],
-                    { timeout: 8000 },
+                    { timeout: 12000 },
                     (err, stdout) => {
                         if (err) return resolve(false);
                         const parts = String(stdout || '').trim().split(/\s+/);
@@ -34535,9 +34608,9 @@ app.use((req, res) => {
             // the rendered images from).
             const probeContentType = (url) => new Promise((resolve) => {
                 if (!url || !/^https?:\/\//i.test(url)) return resolve('');
-                execFile('curl', ['-s', '-L', '-o', '/dev/null', '--max-time', '6', '-A', UA,
+                execFile('curl', ['-s', '-L', '-o', '/dev/null', '--max-time', '10', '-A', UA,
                     '-w', '%{content_type}', '-r', '0-0', url],
-                    { timeout: 8000 },
+                    { timeout: 12000 },
                     (err, stdout) => resolve(err ? '' : String(stdout || '').trim().toLowerCase()));
             });
             // Status probe: http code + content-type. Distinguishes an image
@@ -34547,9 +34620,9 @@ app.use((req, res) => {
             // tell it to stop enumerating).
             const probeStatus = (url) => new Promise((resolve) => {
                 if (!url || !/^https?:\/\//i.test(url)) return resolve({ code: '', ct: '' });
-                execFile('curl', ['-s', '-L', '-o', '/dev/null', '--max-time', '6', '-A', UA,
+                execFile('curl', ['-s', '-L', '-o', '/dev/null', '--max-time', '10', '-A', UA,
                     '-w', '%{http_code} %{content_type}', '-r', '0-0', url],
-                    { timeout: 8000 },
+                    { timeout: 12000 },
                     (err, stdout) => {
                         if (err) return resolve({ code: '', ct: '' });
                         const parts = String(stdout || '').trim().split(/\s+/);
@@ -35266,6 +35339,8 @@ app.use((req, res) => {
                     success: false, url, error: why,
                     ...(shot && Array.isArray(shot.headings) && shot.headings.length ? { headings: shot.headings, hint: 'Retry with selector set to one of these headings (exact text), or take the whole page with fullPage:true.' } : {}),
                     ...(shot && shot.aborted === 'challenge' ? { hint: 'The site shows a bot check to automated browsers. Tell the user; do not retry the same URL.' } : {}),
+                    ...(shot && shot.httpStatus && [403, 406, 429].includes(shot.httpStatus) ? { hint: 'The site refuses automated screenshot browsers. browser_agent (a full browser) can often open it; otherwise tell the user.' } : {}),
+                    ...(shot && shot.blank ? { pageText: shot.pageText || '', hint: 'The page drew nothing in the browser, so no screenshot was saved. Tell the user; read the page with web instead if its content is what matters.' } : {}),
                 };
             }
             // Save the PNG into the conversation's workspace so it is shown,
@@ -35350,6 +35425,7 @@ app.use((req, res) => {
             };
         },
         async execute(args, ctx) {
+            const routeStartedAt = Date.now();
             let task = String(args?.task || args?.goal || args?.instructions || '').trim();
             const startUrl = String(args?.url || '').trim();
             if (!task && startUrl) task = `Open ${startUrl} and report what the page shows.`;
@@ -35522,6 +35598,13 @@ app.use((req, res) => {
                 browserAgent: { ...state, steps: leanSteps(state.steps.slice(-60)) },
                 steps,
                 finalUrl: state.finalUrl,
+                // Tor / this host's IP for the pages the agent visited (chip badge).
+                network: (() => {
+                    try {
+                        const n = webRoute.summarize([...state.steps.map(s => s.url), state.finalUrl].filter(Boolean).map(u => webRoute.hostOfUrl(String(u))), routeStartedAt);
+                        return n.route ? n : undefined;
+                    } catch (_) { return undefined; }
+                })(),
                 seconds: state.seconds,
                 ...(artifacts ? { _artifacts: artifacts } : {}),
             };
@@ -35622,9 +35705,9 @@ app.use((req, res) => {
             // provider serves its own poster), so they're not probed.
             const probeType = (url, typeRe) => new Promise((resolve) => {
                 if (!url || !/^https?:\/\//i.test(url)) return resolve(false);
-                execFile('curl', ['-s', '-L', '-o', '/dev/null', '--max-time', '6', '-A', UA,
+                execFile('curl', ['-x', webRoute.PROXY_URL, '-s', '-L', '-o', '/dev/null', '--max-time', '10', '-A', UA,
                     '-w', '%{http_code} %{content_type}', '-r', '0-0', url],
-                    { timeout: 8000 },
+                    { timeout: 12000 },
                     (err, stdout) => {
                         if (err) return resolve(false);
                         const parts = String(stdout || '').trim().split(/\s+/);
@@ -35658,7 +35741,7 @@ app.use((req, res) => {
             // octet-stream — NOT video/* — so probeVideo would wrongly reject it.
             const probeReachable = (url) => new Promise((resolve) => {
                 if (!url || !/^https?:\/\//i.test(url)) return resolve(false);
-                execFile('curl', ['-s', '-L', '-o', '/dev/null', '--max-time', '6', '-A', UA,
+                execFile('curl', ['-x', webRoute.PROXY_URL, '-s', '-L', '-o', '/dev/null', '--max-time', '10', '-A', UA,
                     '-w', '%{http_code}', '-r', '0-0', url], { timeout: 8000 },
                     (err, stdout) => { if (err) return resolve(false); resolve(/^[23]\d\d$/.test(String(stdout || '').trim())); });
             });

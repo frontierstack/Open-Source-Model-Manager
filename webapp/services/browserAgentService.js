@@ -248,7 +248,21 @@ function helperConfig() {
  * file name (the base64 image is written to disk, not passed on).
  * Resolves { ok, runId, done, steps, error, stderrTail }.
  */
-async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowInternal = false, signal, onEvent, extraSystem, stopOnBlock = false, readUrl = null, preferPlatform = null }) {
+// A run that ended blocked while a site was going over Tor is run once more:
+// the block marked the site (services/webRoute.js), so the second run reaches
+// it from this host's own IP.
+async function run(opts) {
+    const r = await runOnce(opts);
+    if (r && r.routeChanged && r.done && r.done.status === 'blocked' && !r.aborted && !(opts.signal && opts.signal.aborted)) {
+        console.log(`[browser_agent] ${r.runId}: blocked over Tor — running again from this host's own IP`);
+        try { opts.onEvent && opts.onEvent({ type: 'note', text: 'The site refused Tor; retrying from this server\'s own IP' }, { runId: r.runId }); } catch (_) {}
+        const r2 = await runOnce(opts);
+        return { ...r2, rerouted: true };
+    }
+    return r;
+}
+
+async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, allowInternal = false, signal, onEvent, extraSystem, stopOnBlock = false, readUrl = null, preferPlatform = null }) {
     if (!available()) return { ok: false, error: 'browser-use is not installed in this image (rebuild the webapp image)' };
     if (running >= MAX_CONCURRENT) return { ok: false, error: `${running} browser agents are already running; wait for one to finish` };
     running++;
@@ -259,6 +273,8 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
     const steps = [];
     const files = [];
     let done = null, stderr = '', buf = '';
+    let routeChanged = false;
+    const webRoute = require('./webRoute');
     try {
         const self = await getSelf();
         const r = ensureRelay();
@@ -344,6 +360,10 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
                 }
                 ev = { ...ev, shot };
                 steps.push(ev);
+                if (ev.blocked && (ev.blocked.host || ev.url)) {
+                    const h = ev.blocked.host || webRoute.hostOfUrl(ev.url);
+                    if (webRoute.lastRouteFor(h) === 'tor' && webRoute.noteBlocked(h, 'browser agent: blocked')) routeChanged = true;
+                }
             } else if (ev.type === 'file') {
                 // Chunks of one file arrive in order (seq 0..n, last:true).
                 const fdir = path.join(dir, 'files');
@@ -366,6 +386,11 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
                 ev = { type: 'file', name: fname, size: Number(ev.size) || 0, url: ev.url || undefined, sha256: ev.sha256 || undefined, skipped: ev.skipped || undefined };
             } else if (ev.type === 'done') {
                 done = ev;
+                if (ev.status === 'blocked') {
+                    const u = (String(ev.result || '').match(/https?:\/\/\S+/) || [readUrl || ''])[0];
+                    const h = webRoute.hostOfUrl(u);
+                    if (h && webRoute.lastRouteFor(h) === 'tor' && webRoute.noteBlocked(h, 'browser agent: blocked')) routeChanged = true;
+                }
             }
             try { onEvent && onEvent(ev, { runId }); } catch (_) {}
         };
@@ -413,6 +438,7 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
             error: aborted ? 'stopped by the user' : done ? null : `the browser agent exited without a result${stderr ? `: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : ''}`,
             stderrTail: stderr.slice(-4000),
             modelStats: stats,
+            routeChanged,
         };
     } catch (e) {
         return { ok: false, runId, steps, files, done, error: e.message, stderrTail: stderr.slice(-4000) };

@@ -168,6 +168,13 @@ RUN python3 -m venv --without-pip /opt/browser-use \
     && pip3 --python /opt/browser-use/bin/python install --no-cache-dir browser-use==1.0.1 \
     && /opt/browser-use/bin/python -c "import browser_use, importlib.metadata as m; print('[browser-use]', m.version('browser-use'))"
 
+# Tor client: web tool traffic leaves through Tor (services/webRoute.js runs it
+# as a child process; sites that refuse Tor fall back to this host's own IP).
+# tor-geoipdb lets ExitNodes pick exits by country.
+RUN apt-get update && apt-get install -y --no-install-recommends tor tor-geoipdb \
+    && rm -rf /var/lib/apt/lists/* \
+    && tor --version | head -1
+
 # Docker CLI + buildx: the console's engine upgrade runs
 # scripts/engine-upgrade.sh in a helper container started from this image
 # (the project directory and the Docker socket are mounted into it).
