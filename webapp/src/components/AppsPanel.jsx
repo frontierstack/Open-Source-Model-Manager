@@ -263,6 +263,50 @@ function TorRoutingCard() {
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
     const [showSites, setShowSites] = useState(false);
+    // Blocklist: sites that go through Tor only and never fall back to this
+    // server's own IP (domains, IPs, IPv4 CIDR ranges; one per line).
+    const [listText, setListText] = useState('');
+    const [listSaved, setListSaved] = useState('');
+    const [listMsg, setListMsg] = useState(null);
+    const [listSaving, setListSaving] = useState(false);
+
+    useEffect(() => {
+        let cancelled = false;
+        fetch('/api/system-settings', { credentials: 'include' })
+            .then(r => (r.ok ? r.json() : null))
+            .then(d => {
+                if (cancelled || !d) return;
+                const t = (d.webRouteNoFallback || []).join('\n');
+                setListText(t); setListSaved(t);
+            })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, []);
+
+    const saveList = async () => {
+        setListSaving(true);
+        setListMsg(null);
+        try {
+            const r = await fetch('/api/system-settings', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify({ webRouteNoFallback: listText }),
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+            const t = (d.webRouteNoFallback || []).join('\n');
+            setListText(t); setListSaved(t);
+            const bad = d.webRouteNoFallbackInvalid || [];
+            setListMsg(bad.length
+                ? { error: true, text: `Saved ${d.webRouteNoFallback.length}. Not a domain or IP, ignored: ${bad.slice(0, 6).join(', ')}${bad.length > 6 ? '…' : ''}` }
+                : { error: false, text: `Saved ${d.webRouteNoFallback.length} entr${d.webRouteNoFallback.length === 1 ? 'y' : 'ies'}.` });
+        } catch (e) {
+            setListMsg({ error: true, text: `Couldn't save: ${e.message}` });
+        } finally {
+            setListSaving(false);
+        }
+    };
 
     const load = React.useCallback(async (checkExit) => {
         try {
@@ -396,6 +440,42 @@ function TorRoutingCard() {
                     )}
                 </div>
             )}
+            <div className="mt-3 ml-[30px]">
+                <div className="text-[0.78rem] font-medium" style={{ color: 'var(--text-primary)' }}>
+                    Blocklist — never use this server's IP for these sites
+                </div>
+                <div className="mt-0.5 text-[0.72rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                    One domain, IP address or IPv4 range (e.g. <code>example.com</code>, <code>203.0.113.7</code>, <code>198.51.100.0/24</code>) per line.
+                    These go through Tor only: if Tor is refused or fails there is no fallback, and while Tor is off they are not contacted at all.
+                    A domain covers its subdomains.
+                </div>
+                <textarea
+                    value={listText}
+                    onChange={(e) => setListText(e.target.value)}
+                    rows={Math.min(10, Math.max(3, listText.split('\n').length + 1))}
+                    spellCheck={false}
+                    placeholder={'example.com\n203.0.113.7\n198.51.100.0/24'}
+                    className="mt-2 w-full rounded border p-2 font-mono text-[0.75rem]"
+                    style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))', background: 'var(--bg-primary, transparent)', color: 'var(--text-primary)' }}
+                />
+                <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                    <button
+                        type="button"
+                        onClick={saveList}
+                        disabled={listSaving || listText === listSaved}
+                        className="rounded px-3 py-1 text-[0.75rem] font-medium disabled:opacity-50"
+                        style={{ background: '#8b5cf6', color: '#fff' }}
+                    >
+                        {listSaving ? 'Saving…' : 'Save blocklist'}
+                    </button>
+                    {listMsg && (
+                        <span className="text-[0.72rem]" style={{ color: listMsg.error ? '#ef4444' : 'var(--text-secondary)' }}>{listMsg.text}</span>
+                    )}
+                    {!!stats.noFallbackRefused && (
+                        <span className="text-[0.72rem]" style={{ color: 'var(--text-secondary)' }}>{stats.noFallbackRefused} connection{stats.noFallbackRefused === 1 ? '' : 's'} refused so far</span>
+                    )}
+                </div>
+            </div>
             {(saving || error) && (
                 <div className="mt-2 flex items-center gap-1.5 text-[0.72rem]" style={{ color: error ? '#ef4444' : 'var(--text-secondary)' }}>
                     {saving && <SpinnerIcon size={12} className="animate-spin" />}

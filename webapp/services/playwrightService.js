@@ -742,6 +742,10 @@ async function getBrowser(lease = null, mode = 'legacy') {
             // host's own IP for sites that refuse Tor — services/webRoute.js).
             proxy: { server: require('./webRoute').PROXY_URL },
             args: [
+                // WebRTC may only use the proxy (direct STUN/UDP would leak this
+                // server's real IP to the page even when it came through Tor).
+                '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+                '--webrtc-ip-handling-policy=disable_non_proxied_udp',
                 '--disable-blink-features=AutomationControlled',
                 '--disable-features=IsolateOrigins,site-per-process',
                 '--disable-site-isolation-trials',

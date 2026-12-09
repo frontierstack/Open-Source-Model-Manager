@@ -2868,6 +2868,8 @@ async function loadSystemSettings() {
     allowInternalNetworkFlag = settings.allowInternalNetwork === true;
     try { require('./services/egressProxy').setAllowInternal(allowInternalNetworkFlag); } catch (_) {}
     webRouteModeSetting = ['hybrid', 'tor', 'direct'].includes(settings.webRouteMode) ? settings.webRouteMode : (process.env.WEB_ROUTE_MODE || 'hybrid');
+    webRouteNoFallbackSetting = Array.isArray(settings.webRouteNoFallback) ? settings.webRouteNoFallback.map(String) : [];
+    try { webRouteNoFallbackSetting = webRoute.setNoFallback(webRouteNoFallbackSetting).entries; } catch (e) { console.warn('[webRoute] no-fallback list:', e.message); }
     try { webRoute.init({ dataDir: DATA_DIR, mode: webRouteModeSetting }); } catch (e) { console.warn('[webRoute] init failed:', e.message); }
     systemModelRoles = modelRolesSvc.sanitizeSystemRoles(settings.modelRoles);
     const savedUploadMax = clampUploadMaxMb(settings.uploadMaxMb);
@@ -2878,6 +2880,7 @@ async function loadSystemSettings() {
     return { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting };
 }
 let webRouteModeSetting = process.env.WEB_ROUTE_MODE || 'hybrid';
+let webRouteNoFallbackSetting = [];   // sites that go through Tor only, never this host's IP
 
 // Server-wide model roles (set on the Models page): the PRIMARY does the work,
 // the CHECKER reviews/edits it and answers the primary's consult_expert calls.
@@ -2919,7 +2922,7 @@ async function pruneMissingRoleModels(reason) {
 }
 
 async function saveSystemSettings() {
-    const settings = { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting };
+    const settings = { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting, webRouteNoFallback: webRouteNoFallbackSetting };
     await fs.writeFile(SYSTEM_SETTINGS_FILE, JSON.stringify(settings, null, 2));
     return settings;
 }
@@ -30848,7 +30851,7 @@ function getHostIp() {
 // security posture); the /public variant below exposes only the harmless
 // values every authenticated client needs (upload pre-checks in the UIs).
 app.get('/api/system-settings', requireAdmin, async (req, res) => {
-    res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting });
+    res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting, webRouteNoFallback: webRouteNoFallbackSetting });
 });
 
 // Web traffic routing status (Tor state, exit IP, sites served from this host's
@@ -30935,7 +30938,18 @@ app.put('/api/system-settings', requireAdmin, async (req, res) => {
             await saveSystemSettings();
             console.log(`[system-settings] webRouteMode set to ${webRouteModeSetting} by ${req.user?.username || req.userId || 'admin'}`);
         }
-        res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting });
+        let noFallbackInvalid;
+        if (req.body?.webRouteNoFallback !== undefined) {
+            const raw = req.body.webRouteNoFallback;
+            const list = Array.isArray(raw) ? raw.map(String) : String(raw || '').split(/[\n,]+/);
+            if (list.length > 2000) return res.status(400).json({ error: 'webRouteNoFallback holds at most 2000 entries' });
+            const r = webRoute.setNoFallback(list);
+            webRouteNoFallbackSetting = r.entries;
+            noFallbackInvalid = r.invalid;
+            await saveSystemSettings();
+            console.log(`[system-settings] web no-fallback list: ${r.entries.length} entries${r.invalid.length ? `, ${r.invalid.length} invalid ignored` : ''} by ${req.user?.username || req.userId || 'admin'}`);
+        }
+        res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting, webRouteNoFallback: webRouteNoFallbackSetting, ...(noFallbackInvalid ? { webRouteNoFallbackInvalid: noFallbackInvalid } : {}) });
     } catch (err) {
         console.error('[system-settings] update failed:', err);
         res.status(500).json({ error: 'Failed to update system settings' });

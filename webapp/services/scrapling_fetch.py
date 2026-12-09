@@ -223,6 +223,8 @@ def fetch_url(url: str, headless: bool = True, solve_cloudflare: bool = True,
             # Add SSL bypass if enabled (ignore certificate errors)
             if SSL_BYPASS_ENABLED:
                 fetcher_opts['ignore_https_errors'] = True
+            if os.environ.get('WEB_ROUTE_PROXY'):
+                fetcher_opts['proxy'] = os.environ['WEB_ROUTE_PROXY']
 
             # Try StealthyFetcher first for captcha evasion
             page = StealthyFetcher.fetch(url, **fetcher_opts)
@@ -275,6 +277,8 @@ def fetch_url(url: str, headless: bool = True, solve_cloudflare: bool = True,
                 fallback_opts = {'timeout': timeout // 1000}
                 if SSL_BYPASS_ENABLED:
                     fallback_opts['verify'] = False
+                if os.environ.get('WEB_ROUTE_PROXY'):
+                    fallback_opts['proxy'] = os.environ['WEB_ROUTE_PROXY']
 
                 fetcher = Fetcher()
                 page = fetcher.get(url, **fallback_opts)
@@ -339,6 +343,8 @@ def search_and_fetch(query: str, max_results: int = 5) -> dict:
         fetcher_opts = {'timeout': 15}
         if SSL_BYPASS_ENABLED:
             fetcher_opts['verify'] = False
+        if os.environ.get('WEB_ROUTE_PROXY'):
+            fetcher_opts['proxy'] = os.environ['WEB_ROUTE_PROXY']
 
         fetcher = Fetcher()
         page = fetcher.get(search_url, **fetcher_opts)

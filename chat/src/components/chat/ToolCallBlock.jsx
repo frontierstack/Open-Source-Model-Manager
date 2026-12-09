@@ -273,17 +273,31 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
 // or Tor first and this server's IP after the site refused Tor.
 function WebRouteBadge({ route }) {
     const hosts = Array.isArray(route.hosts) ? route.hosts : [];
-    const torThenIp = route.fellBack || (route.route === 'mixed' && hosts.some(h => h.fellBack));
-    const label = route.route === 'tor' ? 'Tor'
-        : route.route === 'direct' ? (torThenIp ? 'Tor → server IP' : 'server IP')
-        : torThenIp ? 'Tor → server IP' : 'Tor + server IP';
-    const color = route.route === 'tor' ? 'var(--accent-primary, #8b5cf6)' : route.route === 'direct' && !torThenIp ? 'var(--warning, #f59e0b)' : 'var(--info, #0ea5e9)';
+    const finals = new Set(hosts.map(h => h.final).filter(Boolean));
+    if (!finals.size && route.route) finals.add(route.route);
+    const torThenIp = route.fellBack || hosts.some(h => h.fellBack);
+    const refused = finals.has('refused');
+    const viaIp = finals.has('direct');
+    const viaTor = finals.has('tor');
+    const label = refused && !viaIp && !viaTor ? 'Tor only · refused'
+        : refused ? 'Tor only · partly refused'
+        : viaTor && !viaIp ? 'Tor'
+        : viaIp && !viaTor ? (torThenIp ? 'Tor → server IP' : 'server IP')
+        : 'Tor + server IP';
+    const color = refused ? 'var(--danger, #ef4444)'
+        : viaTor && !viaIp ? 'var(--accent-primary, #8b5cf6)'
+        : viaIp && !viaTor && !torThenIp ? 'var(--warning, #f59e0b)'
+        : 'var(--info, #0ea5e9)';
+    const name = (r) => (r === 'tor' ? 'Tor' : r === 'refused' ? 'refused (no-fallback list)' : 'server IP');
     const lines = hosts.map(h => {
-        const how = h.routes && h.routes.length > 1 ? h.routes.map(r => (r === 'tor' ? 'Tor' : 'server IP')).join(' → ') : (h.final === 'tor' ? 'Tor' : 'server IP');
+        const how = h.routes && h.routes.length > 1 ? h.routes.map(name).join(' → ') : name(h.final);
         return `${h.host}: ${how}${h.reason ? ` (${h.reason})` : ''}`;
     });
     const title = [
-        route.route === 'tor' ? 'Sent through Tor' : route.route === 'direct' ? (torThenIp ? 'Tried Tor; the site refused it, so it was read from this server\'s own IP' : 'Sent from this server\'s own IP') : 'Some hosts through Tor, some from this server\'s own IP',
+        refused ? 'A site on the no-fallback list could not be reached through Tor, so it was not contacted from this server\'s own IP'
+            : viaTor && !viaIp ? 'Sent through Tor'
+            : viaIp && !viaTor ? (torThenIp ? 'Tried Tor; the site refused it, so it was read from this server\'s own IP' : 'Sent from this server\'s own IP')
+            : 'Some hosts through Tor, some from this server\'s own IP',
         ...lines,
         route.mode ? `Routing mode: ${route.mode}` : '',
     ].filter(Boolean).join('\n');

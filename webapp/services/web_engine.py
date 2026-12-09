@@ -343,6 +343,9 @@ class StealthWorker(threading.Thread):
             opts['additional_args'] = {'ignore_https_errors': True}
         if ROUTE_PROXY:
             opts['proxy'] = ROUTE_PROXY
+            # WebRTC may only use the proxy (direct UDP would show the real IP).
+            opts['extra_flags'] = ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+                                   '--webrtc-ip-handling-policy=disable_non_proxied_udp']
         s = StealthySession(**opts)
         s.__enter__()
         self.session = s

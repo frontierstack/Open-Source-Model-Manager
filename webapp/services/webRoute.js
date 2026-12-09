@@ -62,7 +62,7 @@ const failCounts = new Map();     // site -> consecutive Tor connect failures
 const liveTor = new Map();        // site -> Set<socket> (Tor tunnels, closed when the site is marked)
 const recent = [];                // ring of { at, host, route, via, note }
 const RECENT_MAX = 600;
-const stats = { tor: 0, direct: 0, fallback: 0, torFailed: 0, blockedMarked: 0 };
+const stats = { tor: 0, direct: 0, fallback: 0, torFailed: 0, blockedMarked: 0, noFallbackRefused: 0 };
 
 function normalizeMode(m) {
     m = String(m || '').toLowerCase();
@@ -121,8 +121,81 @@ function refusedEntry(host) {
     return e;
 }
 
-/** How a connection to `host` leaves right now: 'tor' or 'direct'. */
+// ---------------------------------------------------------------------------
+// No-fallback list: sites (domains, IPs, IPv4 CIDRs) that must never be reached
+// from this host's own IP. They go through Tor only; when Tor refuses or fails,
+// or Tor is off, the connection fails instead of falling back.
+// ---------------------------------------------------------------------------
+let noFallback = { entries: [], domains: [], ips: new Set(), cidrs: [] };
+
+function ipv4ToInt(ip) { return ip.split('.').reduce((a, b) => (a * 256) + Number(b), 0) >>> 0; }
+
+/** One list entry → { kind, value } or null when it is not a domain/IP/CIDR. */
+function parseNoFallbackEntry(raw) {
+    let v = String(raw || '').trim().toLowerCase();
+    if (!v || v.startsWith('#')) return null;
+    v = v.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, (m) => (/^\/\d{1,2}$/.test(m) ? m : ''));
+    v = v.replace(/^\*\./, '').replace(/^\./, '').replace(/\.$/, '');
+    const cidr = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(v);
+    if (cidr && net.isIPv4(cidr[1]) && Number(cidr[2]) <= 32) return { kind: 'cidr', value: `${cidr[1]}/${cidr[2]}` };
+    const bare = v.replace(/^\[|\]$/g, '').replace(/:\d+$/, (m) => (net.isIPv6(v.replace(/^\[|\]$/g, '')) ? m : ''));
+    if (net.isIP(v.replace(/^\[|\]$/g, ''))) return { kind: 'ip', value: v.replace(/^\[|\]$/g, '') };
+    if (net.isIP(bare)) return { kind: 'ip', value: bare };
+    const host = v.replace(/:\d+$/, '');
+    if (/^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(host)) return { kind: 'domain', value: host.replace(/^www\./, '') };
+    return null;
+}
+
+/** Replace the list. Returns { entries, invalid }. */
+function setNoFallback(list) {
+    const entries = [], invalid = [];
+    const domains = [], ips = new Set(), cidrs = [];
+    for (const raw of (Array.isArray(list) ? list : String(list || '').split(/[\n,]+/))) {
+        const t = String(raw || '').trim();
+        if (!t || t.startsWith('#')) continue;
+        const e = parseNoFallbackEntry(raw);
+        if (!e) { invalid.push(String(raw).trim()); continue; }
+        if (entries.includes(e.value)) continue;
+        entries.push(e.value);
+        if (e.kind === 'domain') domains.push(e.value);
+        else if (e.kind === 'ip') ips.add(e.value);
+        else { const [b, m] = e.value.split('/'); const bits = Number(m); const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0; cidrs.push({ base: (ipv4ToInt(b) & mask) >>> 0, mask }); }
+    }
+    noFallback = { entries, domains, ips, cidrs };
+    // Sites on the list leave the fallback memo: they are Tor-only from now on.
+    for (const site of [...torRefused.keys()]) if (isNoFallbackHost(site)) torRefused.delete(site);
+    if (entries.length) log(`no-fallback list: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} (Tor only, never this host's own IP)`);
+    return { entries, invalid };
+}
+
+function ipOnNoFallback(ip) {
+    if (!ip) return false;
+    const v = String(ip).toLowerCase().replace(/^::ffff:/, '');
+    if (noFallback.ips.has(v)) return true;
+    if (net.isIPv4(v) && noFallback.cidrs.length) {
+        const n = ipv4ToInt(v);
+        return noFallback.cidrs.some(c => ((n & c.mask) >>> 0) === c.base);
+    }
+    return false;
+}
+
+/** Is this host (domain or IP) on the no-fallback list? Subdomains match. */
+function isNoFallbackHost(host) {
+    const h = siteOf(host).replace(/^\[|\]$/g, '');
+    if (!h) return false;
+    if (net.isIP(h)) return ipOnNoFallback(h);
+    return noFallback.domains.some(d => h === d || h.endsWith('.' + d));
+}
+
+function noFallbackError(host, why) {
+    const e = new Error(`${siteOf(host)} is on the no-fallback list: ${why}; it is never reached from this server's own IP`);
+    e.code = 'ENOFALLBACK';
+    return e;
+}
+
+/** How a connection to `host` leaves right now: 'tor', 'direct' or 'refused'. */
 function routeFor(host) {
+    if (isNoFallbackHost(host) && isPublicHost(host)) return mode === 'direct' ? 'refused' : 'tor';
     if (mode === 'direct') return 'direct';
     if (!isPublicHost(host) || isDirectHost(host)) return 'direct';
     if (mode === 'tor') return 'tor';
@@ -133,7 +206,7 @@ function routeFor(host) {
 
 /** Is this host part of the Tor routing at all (public, not infrastructure)? */
 function routable(host) {
-    return isPublicHost(host) && !isDirectHost(host);
+    return isPublicHost(host) && (!isDirectHost(host) || isNoFallbackHost(host));
 }
 
 function hostOfUrl(u) {
@@ -144,7 +217,7 @@ function record(host, route, via, note) {
     const e = { at: Date.now(), host: siteOf(host), route, via: via || '', note: note || '' };
     recent.push(e);
     if (recent.length > RECENT_MAX) recent.splice(0, recent.length - RECENT_MAX);
-    if (route === 'tor') stats.tor++; else stats.direct++;
+    if (route === 'tor') stats.tor++; else if (route === 'direct') stats.direct++;
 }
 
 /**
@@ -156,6 +229,10 @@ function noteBlocked(urlOrHost, reason) {
     if (mode !== 'hybrid') return false;
     const host = /^[a-z]+:\/\//i.test(String(urlOrHost)) ? hostOfUrl(urlOrHost) : String(urlOrHost || '');
     if (!routable(host)) return false;
+    if (isNoFallbackHost(host)) {
+        log(`${siteOf(host)} refused Tor (${String(reason || 'blocked').slice(0, 80)}) — on the no-fallback list, not retrying from this host's own IP`);
+        return false;
+    }
     const s = siteOf(host);
     const had = refusedEntry(s);
     torRefused.set(s, { until: Date.now() + BLOCK_TTL_MS, reason: String(reason || 'blocked').slice(0, 120), at: Date.now(), kind: 'blocked' });
@@ -292,6 +369,9 @@ async function directConnect(host, port) {
     if (net.isIP(host)) addrs = [{ address: host, family: net.isIP(host) }];
     else addrs = await dns.promises.lookup(host, { all: true });
     addrs.sort((a, b) => a.family - b.family);
+    // A name that resolves to a listed IP is that site: never reach it directly.
+    const listed = addrs.find(a => ipOnNoFallback(a.address));
+    if (listed) throw noFallbackError(host, `it resolves to ${listed.address}`);
     let last;
     for (const a of addrs.slice(0, 6)) {
         try { return await connectOne(a.address, port, a.family === 4 ? 6000 : 3000); }
@@ -315,7 +395,11 @@ function trackTor(host, sock) {
  */
 async function connect(host, port, { via = '' } = {}) {
     let route = routeFor(host);
-    if (route === 'tor' && mode === 'tor' && !torReady) await waitForTor(30000);
+    if (route === 'refused') { stats.noFallbackRefused++; record(host, 'refused', via, 'Tor is off'); throw noFallbackError(host, 'Tor is turned off'); }
+    const torOnly = route === 'tor' && isNoFallbackHost(host);
+    if (route === 'tor' && (mode === 'tor' || torOnly) && !torReady) {
+        if (!(await waitForTor(30000)) && torOnly) { stats.noFallbackRefused++; record(host, 'refused', via, 'Tor not ready'); throw noFallbackError(host, 'Tor is not connected'); }
+    }
     if (route === 'tor') {
         try {
             const sock = await socksConnect(host, port);
@@ -325,6 +409,7 @@ async function connect(host, port, { via = '' } = {}) {
             return { socket: sock, route: 'tor' };
         } catch (e) {
             stats.torFailed++;
+            if (torOnly) { stats.noFallbackRefused++; record(host, 'refused', via, 'Tor failed'); throw noFallbackError(host, `Tor could not reach it (${e.message.slice(0, 80)})`); }
             if (mode !== 'hybrid') throw e;
             const s = siteOf(host);
             const n = (failCounts.get(s) || 0) + 1;
@@ -413,14 +498,14 @@ function installAxios(axios) {
     };
     axios.interceptors.response.use(resp => {
         const c = resp && resp.config;
-        if (c && c._msRoute === 'tor' && !c._msRetried && mode === 'hybrid'
+        if (c && c._msRoute === 'tor' && !c._msRetried && mode === 'hybrid' && !isNoFallbackHost(c._msHost)
             && (BLOCK_STATUSES.has(resp.status) || looksBlockedBody(resp.data))) {
             return retryDirect(c, BLOCK_STATUSES.has(resp.status) ? `HTTP ${resp.status}` : 'challenge page');
         }
         return resp;
     }, err => {
         const c = err && err.config;
-        if (c && c._msRoute === 'tor' && !c._msRetried && mode === 'hybrid') {
+        if (c && c._msRoute === 'tor' && !c._msRetried && mode === 'hybrid' && !isNoFallbackHost(c._msHost)) {
             const st = err.response && err.response.status;
             if (st ? BLOCK_STATUSES.has(st) : /Tor |ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|timeout|ECONNABORTED/i.test(`${err.code} ${err.message}`)) {
                 return retryDirect(c, st ? `HTTP ${st}` : (err.code || err.message || 'error'));
@@ -637,6 +722,7 @@ function status() {
             exitIp: exitIp && exitIp.ip, exitIsTor: exitIp ? exitIp.isTor : null, exitCheckedAt: exitCheckedAt || null,
         },
         proxy: PROXY_URL,
+        noFallback: noFallback.entries.slice(),
         stats: { ...stats },
         refused: refused.slice(0, 100),
         recent: recent.slice(-60).reverse(),
@@ -650,6 +736,6 @@ function clearRefused(site) {
 
 module.exports = {
     init, setMode, getMode, status, clearRefused, checkExitIp,
-    routeFor, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, summarize, connect,
+    routeFor, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
 };

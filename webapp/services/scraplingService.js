@@ -228,7 +228,8 @@ async function fetchUrl(url, options = {}) {
             'python3', args,
             {
                 timeout: timeout + 10000, // Add buffer for process startup
-                maxBuffer: 10 * 1024 * 1024 // 10MB buffer
+                maxBuffer: 10 * 1024 * 1024, // 10MB buffer
+                env: { ...process.env, WEB_ROUTE_PROXY: require('./webRoute').PROXY_URL },
             }
         );
 
@@ -294,7 +295,8 @@ async function search(query, maxResults = 5, options = {}) {
             'python3', args,
             {
                 timeout: 30000,
-                maxBuffer: 10 * 1024 * 1024
+                maxBuffer: 10 * 1024 * 1024,
+                env: { ...process.env, WEB_ROUTE_PROXY: require('./webRoute').PROXY_URL },
             }
         );
 

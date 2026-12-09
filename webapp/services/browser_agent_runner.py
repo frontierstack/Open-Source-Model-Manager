@@ -273,7 +273,11 @@ def stealth_args(chrome, headed=False):
         major = m.group(1) if m else None
     except Exception:
         major = None
-    out = ['--disable-blink-features=AutomationControlled', '--lang=en-US,en']
+    # WebRTC may only use the proxy: direct UDP (STUN) would show a site this
+    # server's real IP although the page itself came through Tor.
+    out = ['--disable-blink-features=AutomationControlled', '--lang=en-US,en',
+           '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+           '--webrtc-ip-handling-policy=disable_non_proxied_udp']
     if headed:
         # A headed Chrome already reports its real user agent; overriding it
         # would only add a mismatch (client hints, platform) a site can see.
