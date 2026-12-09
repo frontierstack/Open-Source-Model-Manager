@@ -23264,6 +23264,8 @@ const chatStreamHandlerInner = async (req, res) => {
                     '(2) read that page with web: when it links the files directly the result lists them in fileLinks (the user\'s build first) - call download_file with the right url (seconds, no browser); ' +
                     '(3) only when the page has no file link for it (download buttons that create the link in the browser, mirror pickers, forms) call browser_agent with that page URL and exactly which file; it clicks the button and hands the file to the user. ' +
                     'Never grep saved page HTML, guess file URLs or use web archives. ' +
+                    'Do not search separately for the latest version number or release date: the official download page lists the current release, and that is the "latest" the user means; read the version from the page or the file name. ' +
+                    'A file download_file saves under /workspace/artifacts/ (or browser_agent hands over) is already a download for the user: do not hash, verify, re-copy or make_downloadable it unless asked; quote a checksum only if the page shows one. ' +
                     'download_file is only for a direct file URL. ' + clientPlatform.buildLine(dlPlatform) + ']\n\n';
                 const um = chatMessages[latestUserMsgIdx];
                 if (typeof um.content === 'string') um.content = dlNote + um.content;
