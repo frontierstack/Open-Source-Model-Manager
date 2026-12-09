@@ -33,6 +33,14 @@ const NETWORK = process.env.COMPOSE_PROJECT_NAME ? `${process.env.COMPOSE_PROJEC
 const MAX_CONCURRENT = Math.max(1, parseInt(process.env.BROWSER_AGENT_MAX_CONCURRENT || '2', 10));
 const MEMORY_BYTES = Math.max(1, parseFloat(process.env.BROWSER_AGENT_MEMORY_GB || '3')) * 1024 ** 3;
 const SHOT_RETENTION_MS = 14 * 24 * 3600 * 1000;
+// Files the agent downloads stream out of its container (base64 chunks on
+// stdout) into <run dir>/files; the tool copies them into the workspace.
+const MAX_DOWNLOAD_BYTES = Math.max(1, parseFloat(process.env.BROWSER_AGENT_MAX_DOWNLOAD_MB || '1024')) * 1024 * 1024;
+
+function safeFileName(name) {
+    const base = String(name || '').split(/[\\/]/).pop().replace(/[\x00-\x1f<>:"|?*]/g, '_').replace(/^\.+/, '').trim().slice(0, 180);
+    return base || 'download';
+}
 
 let shotRoot = null;     // /models/.modelserver/browser-agent
 let selfInfo = null;     // { image, ip }
@@ -249,6 +257,7 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
     const ttlMs = (timeoutS + 180) * 1000;
     let container = null, grant = null, killTimer = null, onAbort = null;
     const steps = [];
+    const files = [];
     let done = null, stderr = '', buf = '';
     try {
         const self = await getSelf();
@@ -269,6 +278,7 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
             apiKey: 'relay',
             extraSystem,
             shotMaxDim: 1024,
+            maxDownloadBytes: MAX_DOWNLOAD_BYTES,
             autoCaptcha: process.env.BROWSER_AGENT_AUTO_CAPTCHA !== '0',
             helperConfig: helperConfig(),
             stopOnBlock: !!stopOnBlock,
@@ -316,7 +326,9 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
         const out = new PassThrough(), err = new PassThrough();
         container.modem.demuxStream(stream, out, err);
         err.on('data', c => { stderr = (stderr + c.toString('utf8')).slice(-20000); });
-        const pending = [];
+        // One at a time, in order: a file's chunks are appended as they come.
+        let chain = Promise.resolve();
+        const enqueue = (line) => { chain = chain.then(() => handle(line)).catch(() => {}); };
         const handle = async (line) => {
             let ev;
             try { ev = JSON.parse(line); } catch (_) { return; }
@@ -328,6 +340,26 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
                 }
                 ev = { ...ev, shot };
                 steps.push(ev);
+            } else if (ev.type === 'file') {
+                // Chunks of one file arrive in order (seq 0..n, last:true).
+                const fdir = path.join(dir, 'files');
+                const fname = safeFileName(ev.name);
+                const fpath = path.join(fdir, fname);
+                if (ev.skipped) {
+                    files.push({ name: fname, size: Number(ev.size) || 0, skipped: String(ev.skipped), url: ev.url || undefined });
+                } else {
+                    try {
+                        await fsp.mkdir(fdir, { recursive: true });
+                        const buf = Buffer.from(String(ev.data || ''), 'base64');
+                        if (ev.seq === 0) await fsp.writeFile(fpath, buf); else await fsp.appendFile(fpath, buf);
+                    } catch (e) { console.warn(`[browser_agent] ${runId}: saving ${fname} failed: ${e.message}`); }
+                }
+                if (!ev.last) return;   // only a finished file is reported
+                if (!ev.skipped) {
+                    const st = await fsp.stat(fpath).catch(() => null);
+                    files.push({ name: fname, size: st ? st.size : 0, path: fpath, sha256: ev.sha256 || undefined, url: ev.url || undefined });
+                }
+                ev = { type: 'file', name: fname, size: Number(ev.size) || 0, url: ev.url || undefined, sha256: ev.sha256 || undefined, skipped: ev.skipped || undefined };
             } else if (ev.type === 'done') {
                 done = ev;
             }
@@ -339,7 +371,7 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
             while ((i = buf.indexOf('\n')) >= 0) {
                 const line = buf.slice(0, i).trim();
                 buf = buf.slice(i + 1);
-                if (line) pending.push(handle(line));
+                if (line) enqueue(line);
             }
         });
         const ended = new Promise(res => { stream.once('end', res); stream.once('close', res); stream.once('error', res); });
@@ -363,8 +395,8 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
         }
         await container.wait().catch(() => {});
         await Promise.race([ended, new Promise(res => setTimeout(res, 2000))]);
-        if (buf.trim()) pending.push(handle(buf.trim()));
-        await Promise.all(pending);
+        if (buf.trim()) enqueue(buf.trim());
+        await chain;
         const aborted = !!(signal && signal.aborted);
         const stats = relayStats(relayTokens.get(token));
         if (stats) console.log(`[browser_agent] ${runId}: ${steps.length} steps, ${stats.modelCalls} model calls in ${(stats.modelMs / 1000).toFixed(1)}s, prompt ${stats.promptTokens} tok (max ${stats.maxPromptTokens}), out ${stats.completionTokens} tok, reasoning ${stats.reasoningChars} chars, total ${done && done.durationS}s`);
@@ -372,14 +404,14 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
         if (warnings.length) console.warn(`[browser_agent] ${runId}: ${warnings.join(' | ').slice(0, 900)}`);
         return {
             ok: !!done && !aborted,
-            runId, done, steps,
+            runId, done, steps, files,
             aborted,
             error: aborted ? 'stopped by the user' : done ? null : `the browser agent exited without a result${stderr ? `: ${stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 400)}` : ''}`,
             stderrTail: stderr.slice(-4000),
             modelStats: stats,
         };
     } catch (e) {
-        return { ok: false, runId, steps, done, error: e.message, stderrTail: stderr.slice(-4000) };
+        return { ok: false, runId, steps, files, done, error: e.message, stderrTail: stderr.slice(-4000) };
     } finally {
         running--;
         if (killTimer) clearTimeout(killTimer);

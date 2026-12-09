@@ -170,6 +170,12 @@ const INTENT_RULES = [
         ['run_python', 'run_node']],
     [/\b(stock|ticker|share price|time ?series|ohlc|market data)\b|\$[A-Z]{1,5}\b/i, ['fetch_timeseries']],
     [/\b(remember|note that|keep in mind|i prefer|from now on)\b/i, ['record_learning']],
+    // A download that lives behind a site's download button (drivers, BIOS,
+    // firmware, installers, release files): download_file needs a direct URL,
+    // and on support/vendor pages the link is built by JavaScript, so the
+    // browser agent (which clicks the button and hands over the file) must be
+    // offered too — without it the model went hunting archived snapshots.
+    [/\b(download|get|grab|fetch|save)\b[^.\n]{0,60}\b(bios|uefi|firmware|drivers?|installer|setup( file)?|update (file|package|utility)|utility|software|release (file|asset)|iso|\.zip|\.exe|\.msi|\.dmg|\.iso|from (the )?(support|download|vendor|manufacturer) (page|site))\b/i, ['browser_agent', 'download_file']],
     [/\b(download|save (this|it) as|export (to|as)) (a )?(pdf|csv|file|xlsx)\b/i, ['make_downloadable', 'create_file', 'download_file']],
     // Download of a remote FILE / package / tarball / archive / repo (not just
     // doc formats) — download_file preserves original bytes; extract_archive

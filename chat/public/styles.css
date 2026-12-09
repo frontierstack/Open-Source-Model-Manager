@@ -6593,8 +6593,7 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 /* The shot box keeps the screenshot's own ratio inside a height-capped view,
    so click markers (percent of the viewport) land on the image, not the letterbox. */
 .bagent-shot { position: relative; display: block; height: 100%; width: auto; max-width: 100%; aspect-ratio: inherit; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
-.bagent-shot img { display: block; width: 100%; height: 100%; -o-object-fit: fill; object-fit: fill; animation: bagent-fade .25s ease; }
-@keyframes bagent-fade { from { opacity: .35; } to { opacity: 1; } }
+.bagent-shot img { display: block; width: 100%; height: 100%; -o-object-fit: fill; object-fit: fill; }
 .bagent-click { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid var(--accent-primary); background: color-mix(in oklab, var(--accent-primary) 22%, transparent); pointer-events: none; opacity: .55; }
 .bagent-click.is-last { opacity: 1; box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent-primary) 25%, transparent); }
 .bagent-click.is-last::after { content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--accent-primary); animation: bagent-ping 1.4s ease-out infinite; }
@@ -6625,8 +6624,9 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .bagent-errline { --fs: 12px; color: var(--danger, #e5484d); margin: 3px 0 0 28px; overflow-wrap: anywhere; }
 .bagent-code { margin: 4px 0 0 28px; }
 .bagent-code summary { --fs: 11.5px; color: var(--text-tertiary, var(--text-secondary)); cursor: pointer; list-style: revert; }
-.bagent-code pre { --fs: 11px; margin: 5px 0 0; padding: 7px 9px; border-radius: 7px; background: var(--bg-primary); border: 1px solid var(--border-primary); color: var(--text-secondary); font-family: var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
-.bagent-code pre.is-out { color: var(--text-tertiary, var(--text-secondary)); }
+.bagent-code pre { --fs: 11px; margin: 5px 0 0; padding: 7px 9px; border-radius: 7px; background: var(--bg-primary); border: 1px solid var(--border-primary); color: var(--text-secondary); font-family: var(--font-mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; height: 180px; overflow: auto; }
+/* Fixed heights: a live step changing its code/output never resizes the panel (the page below would jump). */
+.bagent-code pre.is-out { color: var(--text-tertiary, var(--text-secondary)); height: 96px; }
 .bagent-strip-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px 10px; min-width: 0; }
 .bagent-strip { flex: 1 1 auto; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
 .bagent-chip { --fs: 11px; flex: none; min-width: 24px; height: 22px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--border-primary); background: transparent; color: var(--text-secondary); cursor: pointer; font-variant-numeric: tabular-nums; }
@@ -6843,6 +6843,14 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
     .msg-thinking-toggle.srcx-bar.bar-style, .msg-notes-toggle.srcx-bar.bar-style { width: 100%; }
     .msg-thinking-toggle.bar-style .srcx-chev { margin-left: auto !important; }
 }
+
+/* Browser agent: files it downloaded */
+.bagent-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 12px 3px; min-width: 0; }
+.bagent-files > svg { width: 14px; height: 14px; color: var(--accent-primary); flex: none; }
+.bagent-files-label { --fs: 11.5px; color: var(--text-tertiary, var(--text-secondary)); }
+.bagent-file { --fs: 12px; display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border-primary); background: var(--bg-primary); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: anywhere; }
+.bagent-file-size { --fs: 11px; color: var(--text-tertiary, var(--text-secondary)); }
+.bagent-file.is-skipped { opacity: .6; text-decoration: line-through; }
 .hover\:underline:hover{
   text-decoration-line: underline;
 }

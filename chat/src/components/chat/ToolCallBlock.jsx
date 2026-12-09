@@ -549,7 +549,7 @@ function BrowserShot({ step, prevUrl, src, onOpen, children }) {
         <div className="bagent-view" style={{ aspectRatio: ratio }}>
             {src ? (
                 <button type="button" className="bagent-shot" onClick={onOpen} title="Open full size">
-                    <img key={src} src={src} alt={(step && (step.title || step.action)) || 'Browser screenshot'} />
+                    <img src={src} draggable={false} alt={(step && (step.title || step.action)) || 'Browser screenshot'} />
                     {clicks.map((c, i) => (
                         <span key={`${src}-${i}`} className={`bagent-click${i === clicks.length - 1 ? ' is-last' : ''}`}
                             style={{ left: `${Math.min(100, Math.max(0, (c[0] / vp[0]) * 100))}%`, top: `${Math.min(100, Math.max(0, (c[1] / vp[1]) * 100))}%` }} />
@@ -595,6 +595,14 @@ function BrowserLightbox({ steps, allSteps, index, onIndex, onClose }) {
         </div>,
         document.body
     );
+}
+
+function fmtBaBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+    if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} B`;
 }
 
 // Collapse choice per run, so it survives the remount at commit and reconnects.
@@ -733,8 +741,9 @@ export function BrowserAgentPanel({ state, running }) {
                         <span className="bagent-detail-action">{shown.action}</span>
                         {Number.isFinite(shown.at) && <span className="bagent-at">{fmtBaSecs(shown.at / 1000)}</span>}
                     </div>
-                    {shown.note && <div className="bagent-note">{shown.note}</div>}
-                    {shown.title && <div className="bagent-page">{shown.title}</div>}
+                    {/* Both lines always render (empty or not) so the panel keeps its height from step to step. */}
+                    <div className="bagent-note">{shown.note || '\u00a0'}</div>
+                    <div className="bagent-page">{shown.title || '\u00a0'}</div>
                     {shown.captcha && shown.captcha.detail && <div className="bagent-note">Human check: {shown.captcha.detail}</div>}
                     {shown.error && <div className="bagent-errline">{shown.error}</div>}
                     {(shown.code || shown.output) && (
@@ -744,6 +753,18 @@ export function BrowserAgentPanel({ state, running }) {
                             {shown.output && <pre className="is-out">{shown.output}</pre>}
                         </details>
                     )}
+                </div>
+            )}
+
+            {Array.isArray(state.downloads) && state.downloads.length > 0 && (
+                <div className="bagent-files">
+                    <Download strokeWidth={2} aria-hidden="true" />
+                    <span className="bagent-files-label">Downloaded</span>
+                    {state.downloads.map((f, i) => (
+                        <span key={`${f.name}-${i}`} className={`bagent-file${f.skipped || f.saved === false ? ' is-skipped' : ''}`} title={f.skipped || f.name}>
+                            {f.name}{f.size ? <span className="bagent-file-size">{fmtBaBytes(f.size)}</span> : null}
+                        </span>
+                    ))}
                 </div>
             )}
 

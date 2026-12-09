@@ -47,6 +47,9 @@ def clip(s, n):
 # A short, readable label for a cell, from the helper it calls first (earliest
 # in the code wins; the generic page-reading patterns only when nothing else).
 _HELPERS = [
+    (r'\bdownload\(\s*[\'"]([^\'"]{0,60})', 'Downloaded "{0}"'),
+    (r'\bdownload\(', 'Downloaded a file'),
+    (r'\bdownloads\(', 'Looked for download buttons'),
     (r'\bopen_url\(\s*[\'"]([^\'"]+)', 'Opened {0}'),
     (r'\bnew_tab\(\s*[\'"]([^\'"]+)', 'Opened {0}'),
     (r'\bgoto_url\(\s*[\'"]([^\'"]+)', 'Went to {0}'),
@@ -322,6 +325,12 @@ BASE_RULES = (
     'As soon as you have what the task asks for, finish with the answer - do not re-verify what you already printed. '
     'The final answer is short and plain: exactly what the task asked for plus the URL, no JSON dumps or restated steps. '
     'Login walls you have no credentials for: stop and say so.\n'
+    'DOWNLOADS (files, drivers, BIOS, installers, firmware, documents): downloads(query) lists the download buttons/links with '
+    'the text around each (version, date, size), e.g. print(downloads("BIOS 2203")); then download(i) or download("BIOS 2203") clicks it '
+    'like a person and waits for the file. It works for buttons whose link is built by JavaScript: never hunt for the URL in network '
+    'events, page source or web archives. The finished file is handed to the user automatically; once download() says downloaded=True '
+    '(or still_downloading=True), finish with the file name, version and page URL. If it says a dialog/agreement opened, accept it and call download() again. '
+    'A task asking for a file\'s download link or direct URL is answered the same way: download() the file; its result carries the real URL.\n'
     'BLOCKED PAGES: if open_url() returns blocked=True (or obstacle kind "blocked"), the site refused this browser; '
     'no reload, wait or click changes that. Do not retry that site: open another site that has the same information, '
     'or finish at once and say the site blocked access.'
@@ -368,6 +377,80 @@ def to_jpeg(path, max_dim):
         return None
 
 
+DL_DIR = '/tmp/bu-workspace/downloads'
+DL_LOG = '/tmp/bu-workspace/.browser-use/downloads.jsonl'
+_GUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+def _download_urls():
+    """name -> source URL, from the REPL worker's downloads.jsonl."""
+    out, by_guid = {}, {}
+    try:
+        for line in open(DL_LOG, encoding='utf-8'):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get('guid'):
+                by_guid[r['guid']] = r
+                if r.get('name'):
+                    out[r['name']] = r.get('url')
+    except OSError:
+        pass
+    return out, by_guid
+
+
+def export_downloads(state, max_bytes, final=False):
+    """Stream every finished download to the parent as file events (base64
+    chunks): the container is thrown away when the run ends. A file is sent
+    once its size held still between two checks (or at the end)."""
+    import hashlib
+    sent = state.setdefault('exported', {})
+    sizes = state.setdefault('dl_sizes', {})
+    try:
+        names = sorted(n for n in os.listdir(DL_DIR) if not n.startswith('.') and not n.endswith('.crdownload'))
+    except OSError:
+        return
+    urls, by_guid = _download_urls()
+    for n in names:
+        path = os.path.join(DL_DIR, n)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            continue
+        if n in sent or not os.path.isfile(path):
+            continue
+        if _GUID.fullmatch(n) and not final:
+            continue   # finished but not yet given its name by the worker
+        if not final and sizes.get(n) != size:
+            sizes[n] = size
+            continue
+        name = n
+        if _GUID.fullmatch(n) and by_guid.get(n, {}).get('name'):
+            name = by_guid[n]['name']
+        sent[n] = size
+        if size > max_bytes:
+            emit({'type': 'file', 'name': name, 'size': size, 'skipped': f'larger than the {max_bytes // (1024 * 1024)} MB limit',
+                  'url': urls.get(n), 'last': True, 'seq': 0, 'data': ''})
+            continue
+        h = hashlib.sha256()
+        seq = 0
+        with open(path, 'rb') as f:
+            while True:
+                chunk = f.read(768 * 1024)
+                last = f.tell() >= size or not chunk
+                h.update(chunk)
+                ev = {'type': 'file', 'name': name, 'size': size, 'seq': seq, 'last': last,
+                      'data': base64.b64encode(chunk).decode('ascii')}
+                if last:
+                    ev['sha256'] = h.hexdigest()
+                    ev['url'] = urls.get(n) or (by_guid.get(n) or {}).get('url')
+                emit(ev)
+                seq += 1
+                if last:
+                    break
+
+
 async def main():
     job = json.loads(base64.b64decode(os.environ['BU_JOB']).decode('utf-8'))
     from browser_use import Agent, Browser, ChatOpenAI
@@ -377,6 +460,7 @@ async def main():
     max_dim = int(job.get('shotMaxDim') or 960)
     auto_captcha = job.get('autoCaptcha', True) is not False
     state = {'n': 0, 'blocks': {}}
+    max_dl = int(job.get('maxDownloadBytes') or 1024 * 1024 * 1024)
 
     # Helpers into the REPL before the model's first cell (and after a restart).
     from browser_use.repl.session import Repl
@@ -448,6 +532,10 @@ async def main():
             'reportMs': int((time.time() - t_rep) * 1000),
             't': round(time.time(), 2),
         })
+        try:
+            await asyncio.to_thread(export_downloads, state, max_dl)
+        except Exception as e:
+            print(f'[browser-agent] download export failed: {e}', file=sys.stderr)
 
 
     class ReportingSession(bu_loop.Session):
@@ -595,9 +683,13 @@ async def main():
               'cells': state['n'], 'durationS': round(time.time() - t0, 1), 'error': clip(f'{type(e).__name__}: {e}', 1000)})
     finally:
         try:
-            await agent.close()
+            await agent.close()   # waits for downloads still running, then names them
         except Exception:
             pass
+        try:
+            export_downloads(state, max_dl, final=True)
+        except Exception as e:
+            print(f'[browser-agent] download export failed: {e}', file=sys.stderr)
         if display is not None:
             try:
                 display.kill()

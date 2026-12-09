@@ -353,6 +353,17 @@ def click(target, nth=0, wait=True):
         el = _ms_locate(target, nth) or el
     if el.get('disabled'):
         print(f'note: {el.get("text")!r} looks disabled')
+    # Lazy images/sections loading after the scroll move the target: click only
+    # once its position held still (a click on stale coordinates hits nothing).
+    for _ in range(5):
+        _mst.sleep(0.15)
+        again = _ms_locate(target, nth)
+        if not again or again.get('error'):
+            break
+        moved = abs((again.get('x') or 0) - (el.get('x') or 0)) + abs((again.get('y') or 0) - (el.get('y') or 0))
+        el = again
+        if moved < 3:
+            break
     before = _ms_sig()
     lines = _ms_lines()
     _mst.sleep(0.12)
@@ -1398,3 +1409,336 @@ def js(expression, target_id=None):
         if hint:
             print(f"[your selector matched nothing]\n{hint}")
     return r
+
+
+# ---- downloads ----------------------------------------------------------------
+# browser-use sends every download of the Chrome it launched to
+# workspace/downloads (saved as <guid>.crdownload, renamed to its real name when
+# done by the REPL worker, which reads the download events from drain_events()).
+# The runner hands each finished file to the chat. These helpers find the right
+# download control (with the text around it, so "BIOS 2203" picks the right
+# row) and click it like a person, so a JS-generated button works exactly as it
+# does for a user: no need to dig a URL out of the page or network events.
+import os as _msos
+
+_MS_DL_DIR = '/tmp/bu-workspace/downloads'
+_MS_FILE_EXT = r'zip|7z|rar|gz|tgz|bz2|xz|zst|tar|exe|msi|msix|msixbundle|appx|appxbundle|dmg|pkg|deb|rpm|apk|aab|ipa|iso|img|bin|cab|cap|rom|fw|efi|hex|pdf|docx?|xlsx?|pptx?|csv|epub|mp3|wav|flac|mp4|mkv|mov|avi|jar|war|whl|nupkg|vsix|crx|xpi|appimage|run|sh|ps1|bat|torrent|ova|vmdk|qcow2|vhdx?|tar\.gz|tar\.xz|tar\.bz2'
+_MS_DL_JS = r'''((query, limit, fileExt) => {
+  const EXT = new RegExp('\\.(' + fileExt + ')(?:$|[?#&;])', 'i');
+  const URL_IN = new RegExp('(?:https?:\\/\\/|\\/)[^\\s\'"<>()]+?\\.(?:' + fileExt + ')(?:\\?[^\\s\'"<>()]*)?', 'i');
+  const WORD = /(^|[^a-z])(download(s|en|ing)?|dl|herunterladen|t[ée]l[ée]charger|descargar|scarica|baixar|pobierz|скачать|下载|下載|ダウンロード|다운로드|get (the )?(file|installer|app|update)|save file)([^a-z]|$)/i;
+  const NOT = /(download (center|centre|page|history|manager|our app|the app|area)|downloads? (page|center|centre|section|library|history|area)|how to download|terms|privacy|policy)/i;
+  const clean = s => String(s || '').replace(/\s+/g, ' ').trim();
+  const abs = h => { try { return new URL(h, location.href).href; } catch (_) { return ''; } };
+  const textOf = el => clean(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || (el.querySelector && el.querySelector('img[alt]') ? el.querySelector('img[alt]').alt : ''));
+  const box = el => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 3 || r.height < 3) return null;
+    const cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity === 0) return null;
+    return r;
+  };
+  const urlIn = el => {
+    if (el.tagName === 'A' && el.href && EXT.test(el.href)) return el.href;
+    for (const a of Array.from(el.attributes || [])) {
+      if (!/^(href|src|value|onclick|ng-click|v-on:click|@click|formaction|data-[\w-]+)$/i.test(a.name)) continue;
+      const m = String(a.value).match(URL_IN);
+      if (m) return abs(m[0]);
+    }
+    return '';
+  };
+  const roots = [document];
+  const all = [];
+  const SEL = 'a[href],a[download],button,[role=button],[role=link],[role=menuitem],input[type=button],input[type=submit],[onclick],[data-href],[data-url],[data-link],[data-download],[data-file],[class*=download i],[id*=download i]';
+  while (roots.length) {
+    const r = roots.shift();
+    r.querySelectorAll(SEL).forEach(el => all.push(el));
+    r.querySelectorAll('*').forEach(el => { if (el.shadowRoot) roots.push(el.shadowRoot); });
+  }
+  // The control's own row/card: the largest ancestor that holds no other
+  // download control (so "BIOS / Version 2203 / 8.5 MB" stays with its button).
+  let others = null;
+  const contextOf = (el, t) => {
+    let n = el, best = '';
+    for (let i = 0; i < 12 && n.parentElement; i++) {
+      const p = n.parentElement;
+      if (p === document.body || p === document.documentElement) break;
+      if (others.some(o => o !== el && p.contains(o))) break;
+      const s = clean(p.innerText);
+      if (s.length > 900) break;
+      n = p;
+      if (s.length > t.length + 2) best = s;
+    }
+    if (!best) {   // every ancestor is shared: the nearest one with some text
+      n = el;
+      for (let i = 0; i < 8 && n.parentElement; i++) {
+        n = n.parentElement;
+        const s = clean(n.innerText);
+        if (s.length > t.length + 20) { best = s; break; }
+      }
+    }
+    return best.length > 420 ? best.slice(0, 420) + '…' : best;
+  };
+  const seen = new Set();
+  const out = [];
+  for (const el of all) {
+    if (seen.has(el)) continue;
+    // the innermost clickable wins (a <span> inside a <button> is one control)
+    let p = el.parentElement, dup = false;
+    for (let i = 0; p && i < 4; i++, p = p.parentElement) if (seen.has(p) && clean(p.innerText) === clean(el.innerText)) { dup = true; break; }
+    if (dup) continue;
+    seen.add(el);
+    const t = textOf(el).slice(0, 120);
+    const file = urlIn(el);
+    let score = 0;
+    if (el.hasAttribute && el.hasAttribute('download')) score += 4;
+    if (file) score += 4;
+    if (t && t.length <= 70 && WORD.test(t)) score += 3;
+    if (/download/i.test((el.className && el.className.baseVal != null ? el.className.baseVal : el.className) + ' ' + el.id)) score += 2;
+    if (t && NOT.test(t)) score -= 4;
+    if (score < 3) continue;
+    const r = box(el);
+    if (!r && !file) continue;   // a hidden control with no file behind it cannot be used
+    out.push({ el, t, file, score, r });
+  }
+  // A wrapper and the control inside it both scored: keep the inner one.
+  const kept = out.filter(o => !out.some(x => x !== o && o.el.contains(x.el) && x.r));
+  others = kept.map(o => o.el);
+  const words = clean(query).toLowerCase().split(' ').filter(Boolean);
+  const res = kept.map((o, k) => {
+    o.el.setAttribute('data-ms-dl', String(k));
+    const ctx = contextOf(o.el, o.t);
+    const hay = (o.t + ' ' + ctx + ' ' + o.file).toLowerCase();
+    const hits = words.filter(w => hay.includes(w)).length;
+    const vw = innerWidth, vh = innerHeight;
+    const name = o.el.getAttribute('download') || (o.file ? decodeURIComponent((o.file.split(/[?#]/)[0].split('/').pop()) || '') : '');
+    return {
+      i: k, text: o.t || '(no label)', context: ctx, href: o.file || undefined, file: name || undefined,
+      hidden: !o.r || undefined, x: o.r ? Math.round(o.r.left + o.r.width / 2) : undefined, y: o.r ? Math.round(o.r.top + o.r.height / 2) : undefined,
+      offscreen: o.r && (o.r.bottom < 0 || o.r.top > vh || o.r.right < 0 || o.r.left > vw) || undefined,
+      score: o.score, hits,
+    };
+  });
+  let list = res;
+  if (words.length) {
+    const best = Math.max(0, ...res.map(r => r.hits));
+    list = best ? res.filter(r => r.hits === best) : [];
+  }
+  return { count: list.length, total: res.length, matched: words.length ? list.length : undefined, items: list.slice(0, limit) };
+})'''
+
+_ms_dls = []
+_MS_DL_EVENTS = ('Browser.downloadWillBegin', 'Page.downloadWillBegin')
+_MS_DL_PROGRESS = ('Browser.downloadProgress', 'Page.downloadProgress')
+_MS_FILE_MIME = _msre.compile(r'^application/(zip|x-zip|octet-stream|x-7z|x-rar|vnd\.rar|x-msdownload|x-msi|x-ms-installer|x-apple-diskimage|x-iso9660|gzip|x-gzip|x-tar|x-xz|x-bzip2|pdf|vnd\.(ms|openxmlformats|android)|java-archive|x-debian|x-rpm|x-executable|x-sh)', _msre.I)
+
+
+def downloads(query=None, limit=30):
+    """Download buttons and file links on this page, numbered, each with the
+    text around it (its row/card), so you can tell which version/file it is:
+    {count, items:[{i, text, context, href?, file?, hidden?, offscreen?}]}.
+    query keeps the ones whose text/context mention every word, e.g.
+    downloads("BIOS 2203"). Then download(i) or download("BIOS 2203")."""
+    global _ms_dls
+    got = _ms_raw_js(f'({_MS_DL_JS})({_msj.dumps(query or "")}, {int(limit)}, {_msj.dumps(_MS_FILE_EXT)})') or {}
+    _ms_dls = got.get('items') or []
+    for x in _ms_dls:
+        for k in ('score', 'hits'):
+            x.pop(k, None)
+    if not got.get('total'):
+        got['hint'] = ('No download controls are visible. The files may sit behind a tab, a version/OS selector or a '
+                       '"Show all"/"See more" button: print(look()), click it, then call downloads() again.')
+    elif query and not _ms_dls:
+        got['hint'] = f'None of the {got["total"]} download controls mention all of {query!r}; call downloads() to see them all.'
+    return got
+
+
+def _ms_dl_files():
+    try:
+        return {n: _msos.path.getsize(_msos.path.join(_MS_DL_DIR, n)) for n in _msos.listdir(_MS_DL_DIR) if not n.startswith('.')}
+    except Exception:
+        return {}
+
+
+def _ms_finished(before):
+    now = _ms_dl_files()
+    return [n for n in now if n not in before and not n.endswith('.crdownload')
+            and not _msre.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', n)]
+
+
+_MS_SAVE_JS = r"""(async (maxBytes) => {
+  const ct = (document.contentType || '').toLowerCase();
+  if (!ct || /html/.test(ct)) return null;
+  let r;
+  try { r = await fetch(location.href, { credentials: 'include' }); } catch (e) { r = null; }
+  if (!r || !r.ok) {
+    // a sandboxing CSP (raw file hosts) blocks fetch: a text file is on screen as text
+    if (/^text\/|json|csv|xml/.test(ct) && document.body) return { text: document.body.innerText, type: ct, name: '' };
+    return null;
+  }
+  const b = new Uint8Array(await r.arrayBuffer());
+  if (b.length > maxBytes) return { tooBig: b.length };
+  let s = '';
+  for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768));
+  const cd = r.headers.get('content-disposition') || '';
+  const m = cd.match(/filename\*?=(?:UTF-8'')?"?([^";]+)/i);
+  return { b64: btoa(s), type: ct, name: m ? decodeURIComponent(m[1]) : '' };
+})"""
+
+
+def _ms_save_displayed(before):
+    """The click opened a file the browser SHOWS instead of saving (a PDF in
+    its viewer, a text/JSON/CSV file): save that file itself."""
+    import base64 as _b64
+    try:
+        url = page_info().get('url') or ''  # noqa: F821
+        got = _ms_raw_js(f'({_MS_SAVE_JS})({40 * 1024 * 1024})')
+    except Exception:
+        return None
+    if not isinstance(got, dict) or not (got.get('b64') or got.get('text')):
+        return None
+    name = got.get('name') or url.split('?')[0].split('#')[0].rstrip('/').split('/')[-1] or 'download'
+    if '.' not in name:
+        name += {'application/pdf': '.pdf', 'text/plain': '.txt', 'application/json': '.json', 'text/csv': '.csv'}.get(got.get('type', '').split(';')[0].strip(), '')
+    name = _msre.sub(r'[\\/:*?"<>|\x00-\x1f]', '_', name)[:180]
+    base, n = name, 1
+    while _msos.path.exists(_msos.path.join(_MS_DL_DIR, name)):
+        stem, dot, ext = base.rpartition('.')
+        name = f'{stem} ({n}).{ext}' if dot else f'{base} ({n})'
+        n += 1
+    data = _b64.b64decode(got['b64']) if got.get('b64') else str(got.get('text') or '').encode('utf-8')
+    tmp = _msos.path.join(_MS_DL_DIR, name + '.crdownload')
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    _msos.replace(tmp, _msos.path.join(_MS_DL_DIR, name))
+    return {'downloaded': True, 'file': name, 'size': len(data), 'url': url, 'shown_in_browser': True,
+            'note': 'The browser displayed the file instead of saving it; it was saved from the page. It is delivered to the user automatically.'}
+
+
+def download(target=None, timeout=90):
+    """Download a file the way a person does: clicks the download button (or
+    opens the file link) in this browser and waits for the file to arrive.
+    target = a number from downloads(), words that pick one control
+    (download("BIOS 2203")), a direct file URL, or None for the first one.
+    Works with buttons that build their link in JavaScript: just click them.
+    The finished file is handed to the user automatically.
+    Returns {downloaded, file, size, url} or {downloaded: False, why, ...}."""
+    global _ms_dls
+    pick = None
+    if isinstance(target, str) and _msre.match(r'^https?://', target.strip()):
+        pick = {'href': target.strip(), 'text': target.strip(), 'hidden': True}
+    else:
+        if isinstance(target, int) and _ms_dls:
+            pick = next((x for x in _ms_dls if x.get('i') == target), None)
+        if pick is None:
+            got = downloads(target if isinstance(target, str) else None)
+            items = got.get('items') or []
+            if isinstance(target, int):
+                pick = next((x for x in items if x.get('i') == target), None)
+            else:
+                pick = next((x for x in items if not x.get('hidden')), None) or (items[0] if items else None)
+            if pick is None:
+                return {'downloaded': False, 'why': 'no matching download control on this page', 'hint': got.get('hint'),
+                        'controls': [{'i': x['i'], 'text': x['text'], 'context': x.get('context', '')[:120]} for x in items[:10]]}
+    try:
+        _msos.makedirs(_MS_DL_DIR, exist_ok=True)
+    except Exception:
+        pass
+    before = _ms_dl_files()
+    try:
+        drain_events()  # noqa: F821  (the REPL worker sees these too: it names the finished file)
+    except Exception:
+        pass
+    sig = _ms_sig()
+    lines = _ms_lines()
+    how = 'click'
+    if not pick.get('hidden') and pick.get('i') is not None:
+        try:
+            click(f'css:[data-ms-dl="{pick["i"]}"]', wait=False)
+        except Exception as e:
+            if not pick.get('href'):
+                return {'downloaded': False, 'why': f'could not click {pick.get("text")!r}: {e}'}
+            how = 'link'
+    else:
+        how = 'link'
+    if how == 'link':
+        cdp('Page.navigate', url=pick['href'])  # noqa: F821  (a file response downloads; the page stays)
+
+    started = {}
+    progress = {}
+    seen_url = None
+    t0 = _mst.time()
+    tried_link = how == 'link'
+    js_clicked = False
+    deadline = t0 + max(5, min(float(timeout), 240))
+    while _mst.time() < deadline:
+        _mst.sleep(0.5)
+        try:
+            evs = drain_events()  # noqa: F821
+        except Exception:
+            evs = []
+        for e in evs:
+            m, p = e.get('method', ''), e.get('params') or {}
+            if m in _MS_DL_EVENTS:
+                started = {'url': p.get('url'), 'name': p.get('suggestedFilename'), 'guid': p.get('guid')}
+            elif m in _MS_DL_PROGRESS:
+                progress = {'state': p.get('state'), 'received': p.get('receivedBytes'), 'total': p.get('totalBytes')}
+                if p.get('state') == 'canceled':
+                    return {'downloaded': False, 'why': 'the browser canceled the download', 'url': started.get('url')}
+            elif m == 'Network.responseReceived':
+                r = p.get('response') or {}
+                h = {str(k).lower(): str(v) for k, v in (r.get('headers') or {}).items()}
+                if 'attachment' in h.get('content-disposition', '').lower() or _MS_FILE_MIME.match(r.get('mimeType') or ''):
+                    seen_url = r.get('url') or seen_url
+        done = _ms_finished(before)
+        if done:
+            n = done[0]
+            if len(done) == 1 and started.get('name') and started['name'] != n:
+                n2 = next((x for x in done if x == started['name']), None)
+                n = n2 or n
+            return {'downloaded': True, 'file': n, 'size': _ms_dl_files().get(n),
+                    'url': started.get('url') or seen_url or pick.get('href'),
+                    'note': 'Saved; it is delivered to the user automatically. Do not download it again.'}
+        if not started and _mst.time() - t0 > 3:
+            shown = _ms_save_displayed(before)
+            if shown:
+                return shown
+        if not started and not js_clicked and how == 'click' and _mst.time() - t0 > 5 and _ms_sig() == sig:
+            # Nothing happened (the click hit an overlay or the button moved):
+            # let the page's own click handler run once.
+            js_clicked = True
+            try:
+                _ms_raw_js(f'(()=>{{const e=document.querySelector(\'[data-ms-dl="{pick["i"]}"]\'); if(!e) return false; e.scrollIntoView({{block:"center",behavior:"instant"}}); e.click(); return true}})()')
+            except Exception:
+                pass
+            t0 = _mst.time() - 4   # a few more seconds for it to start
+        if not started and _mst.time() - t0 > 10:
+            # The click opened something instead of a file (a mirror list, a
+            # licence prompt, a new page): try the file link it carried once.
+            if seen_url and not tried_link:
+                tried_link = True
+                cdp('Page.navigate', url=seen_url)  # noqa: F821
+                t0 = _mst.time()
+                continue
+            if pick.get('href') and not tried_link:
+                tried_link = True
+                cdp('Page.navigate', url=pick['href'])  # noqa: F821
+                t0 = _mst.time()
+                continue
+            changed = _ms_sig() != sig
+            out = {'downloaded': False, 'started': False, 'clicked': pick.get('text'),
+                   'why': 'no download started' + (' - the click changed the page' if changed else '')}
+            try:
+                out['url'] = page_info().get('url')  # noqa: F821
+            except Exception:
+                pass
+            nt = _ms_new_text(lines, 800)
+            if nt:
+                out['new_text'] = nt
+            out['hint'] = ('If a dialog/agreement/mirror list opened, accept it or pick the server, then call download() '
+                           'again (downloads() lists the new buttons). If nothing changed, print(look()) to find the real control.')
+            return out
+    return {'downloaded': False, 'started': bool(started), 'still_downloading': bool(started),
+            'file': started.get('name'), 'url': started.get('url') or seen_url, 'progress': progress,
+            'note': ('The download is still running; it is handed to the user when it finishes. Finish your answer now.'
+                     if started else 'No download started within the time limit.')}

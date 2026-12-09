@@ -33467,7 +33467,24 @@ app.use((req, res) => {
             // A VS Code extension page is the listing, not the package: when the
             // user wants the extension itself the model read the page with web
             // and then had nothing to analyse. Point it at download_vsix.
+            // A download page whose buttons carry no file link (the link is built
+            // by script when clicked: vendor driver/BIOS pages): the file can only
+            // be had by clicking in a real browser. Said up front, the model hands
+            // it to browser_agent instead of grepping saved HTML for a URL and
+            // trying archived snapshots (measured: ~10 calls / 56 s first).
+            const withDownloadHint = (res) => {
+                if (!res || typeof res !== 'object' || res.success === false || typeof res.content !== 'string') return res;
+                if ((ctx.delegateDepth || 0) > 0 || !browserAgentSvc || !browserAgentSvc.available()) return res;
+                if (!/\b(download|grab|get (me )?the (file|installer|zip|driver|bios|firmware|update))\b/i.test(String(ctx.latestUserText || ''))) return res;
+                const buttons = (res.content.match(/^[ \t>*-]*(download(\s+(now|file|zip|exe|installer|driver))?|get (it|the file)|t[ée]l[ée]charger|herunterladen|descargar)[ \t]*$/gim) || []).length;
+                const fileLinks = /https?:\/\/[^\s)"'<>]+\.(zip|7z|rar|exe|msi|iso|dmg|pkg|deb|rpm|cab|bin|cap|rom|img|tar\.gz|tgz)\b/i.test(res.content);
+                if (!buttons || fileLinks) return res;
+                if (!ctx._forcedToolNames) ctx._forcedToolNames = new Set();
+                ctx._forcedToolNames.add('browser_agent');
+                return { ...res, downloadHint: `This page has ${buttons} download button${buttons === 1 ? '' : 's'} but no direct file link: the link is created when the button is clicked. To get the file, call browser_agent with this page URL and exactly which file to download (name/version); it clicks the button in a real browser and saves the file for the user. Do not grep the HTML, guess file URLs or use web archives.` };
+            };
             const withVsixHint = (res, u) => {
+                res = withDownloadHint(res);
                 const m = /^https?:\/\/(?:marketplace\.visualstudio\.com\/items\?(?:[^#]*&)?itemName=([\w.-]+)|open-vsx\.org\/extension\/([\w-]+)\/([\w.-]+))/i.exec(String(u || ''));
                 if (!m || !res || typeof res !== 'object') return res;
                 const id = m[1] || `${m[2]}.${m[3]}`;
@@ -35230,8 +35247,9 @@ app.use((req, res) => {
                 type: 'function',
                 function: {
                     name: 'browser_agent',
-                    description: 'Hand a multi-step browser task to an AI browser agent that clicks, types, fills forms and navigates a real browser; the user watches it live. ' +
+                    description: 'Hand a browser task to an AI agent that clicks, types, fills forms and downloads files (even JavaScript download buttons) in a real browser. ' +
                         'Use it when a goal needs several interactions on a site (search forms, filters, multi-page flows, carts, settings, "go to X, then do Y and Z") or when web reads failed because the page only works when used. ' +
+                        'Downloads: when a file sits behind a download button with no direct link (driver/BIOS/firmware/installer pages, links built by scripts), ask the agent to download it; the file is handed to the user automatically. Never use archived snapshots to dig out such a link. ' +
                         'For reading one page or a web search, use web instead (much faster). Describe the whole goal in `task`, including the start URL and exactly what to report back; it returns the agent\'s report and the steps it took.',
                     parameters: {
                         type: 'object',
@@ -35254,6 +35272,13 @@ app.use((req, res) => {
             for (const u of (task.match(/https?:\/\/[^\s"'<>)]+/g) || []).slice(0, 5)) {
                 const blocked = urlBlockReason(u);
                 if (blocked) return { success: false, error: blocked };
+            }
+            // The user asked for a file: say so in the agent's task, whatever the
+            // chat model wrote (it often asks for "the exact download URL", and the
+            // agent then hunts the page for a link instead of clicking the button).
+            const userWantsFile = /\b(download|grab|save)\b|\bget (me )?(the|this|that) (file|installer|zip|driver|bios|firmware|update|iso|pdf)\b/i.test(String(ctx?.latestUserText || ''));
+            if (userWantsFile && !(ctx && ctx._browserAgentReadUrl) && !/\bdownload\(\)/.test(task)) {
+                task += ' The user wants the FILE itself: on the page, find it with downloads() and get it with download() (it clicks the button and the file is handed to the user automatically; its result also carries the real URL). Do not hunt for links in the page source or network events.';
             }
             const maxSteps = Math.max(3, Math.min(40, parseInt(args?.maxSteps, 10) || 20));
             const timeoutS = Math.max(60, Math.min(1200, parseInt(process.env.BROWSER_AGENT_TIMEOUT_S || '', 10) || maxSteps * 25));
@@ -35315,6 +35340,9 @@ app.use((req, res) => {
                         state.steps.push(step);
                         state.current = step;
                         publish(true);
+                    } else if (ev.type === 'file') {
+                        (state.downloads = state.downloads || []).push({ name: String(ev.name || '').slice(0, 180), size: Number(ev.size) || 0, skipped: ev.skipped || undefined });
+                        publish(true);
                     } else if (ev.type === 'done') {
                         state.status = ev.status === 'completed' ? 'done' : (ev.status || 'done');
                     }
@@ -35352,8 +35380,50 @@ app.use((req, res) => {
                     artifacts = [{ name, size: st.size, url: `/api/tool-artifacts/${crypto.randomBytes(8).toString('hex')}/${encodeURIComponent(name)}${convQ}` }];
                 } catch (e) { console.warn('[browser_agent] final screenshot save failed:', e.message); }
             }
+            // Files the agent downloaded: into the workspace's artifacts/, so the
+            // user gets them as downloads and later tools can open them.
+            const downloaded = [];
+            if (Array.isArray(result.files) && result.files.length) {
+                let ws = null;
+                try {
+                    const sbRunner = require('./services/sandboxRunner');
+                    ws = await sbRunner.ensureWorkspace(ctx?.userId ?? null, ctx?.conversationId || null, ctx?.workspaceBucket || null);
+                } catch (e) { console.warn('[browser_agent] workspace unavailable for downloads:', e.message); }
+                const convQ = ctx?.conversationId ? `?conv=${encodeURIComponent(String(ctx.conversationId))}` : '';
+                for (const f of result.files) {
+                    if (f.skipped || !f.path || !ws) { downloaded.push({ name: f.name, size: f.size, sourceUrl: f.url, saved: false, why: f.skipped || 'not saved' }); continue; }
+                    try {
+                        const dir = path.join(ws.localInContainer, 'artifacts');
+                        await fs.mkdir(dir, { recursive: true });
+                        const ext = path.extname(f.name), stem = f.name.slice(0, f.name.length - ext.length);
+                        let name = f.name;
+                        for (let k = 1; k < 100; k++) {
+                            const exists = await fs.stat(path.join(dir, name)).then(() => true).catch(() => false);
+                            if (!exists) break;
+                            name = `${stem} (${k})${ext}`;
+                        }
+                        await fs.copyFile(f.path, path.join(dir, name));
+                        await fs.chmod(path.join(dir, name), 0o666).catch(() => {});
+                        const url = `/api/tool-artifacts/${crypto.randomBytes(8).toString('hex')}/${encodeURIComponent(name)}${convQ}`;
+                        (artifacts = artifacts || []).unshift({ name, size: f.size, url });
+                        downloaded.push({ name, size: f.size, sha256: f.sha256, sourceUrl: f.url ? String(f.url).split('?')[0] : undefined, savedTo: `/workspace/artifacts/${name}`, saved: true });
+                        await fs.unlink(f.path).catch(() => {});
+                    } catch (e) {
+                        console.warn('[browser_agent] saving download failed:', e.message);
+                        downloaded.push({ name: f.name, size: f.size, saved: false, why: e.message });
+                    }
+                }
+                state.downloads = downloaded.map(d => ({ name: d.name, size: d.size, saved: d.saved }));
+                console.log(`[browser_agent] downloaded ${downloaded.filter(d => d.saved).map(d => `${d.name} (${d.size} B)`).join(', ') || 'nothing usable'}`);
+                publish(true);
+            }
+            const savedFiles = downloaded.filter(d => d.saved);
+            const dlNote = savedFiles.length
+                ? ` The agent downloaded ${savedFiles.map(d => d.name).join(', ')}: ${savedFiles.length === 1 ? 'it is' : 'they are'} already in the user's chat as ${savedFiles.length === 1 ? 'a download' : 'downloads'} and in /workspace/artifacts/. Tell the user the file is ready; do not download it again or link any other copy.`
+                : '';
             const steps = state.steps.map(s => ({ n: s.n, action: s.action, url: s.url || undefined, error: s.error }));
             const base = {
+                ...(downloaded.length ? { downloads: downloaded } : {}),
                 browserAgent: { ...state, steps: leanSteps(state.steps.slice(-60)) },
                 steps,
                 finalUrl: state.finalUrl,
@@ -35362,7 +35432,8 @@ app.use((req, res) => {
             };
             if (!result.ok) {
                 return {
-                    success: false,
+                    success: savedFiles.length > 0,
+                    ...(dlNote ? { note: dlNote.trim() } : {}),
                     error: result.error || done.error || 'the browser agent failed',
                     ...(done.partial ? { partial: String(done.partial).slice(0, 3000) } : {}),
                     ...base,
@@ -35384,13 +35455,13 @@ app.use((req, res) => {
                 }
             }
             return {
-                success: done.status === 'completed' && done.success !== false,
+                success: (done.status === 'completed' && done.success !== false) || savedFiles.length > 0,
                 status: done.status,
                 agentVerdict: done.success === false ? 'the agent reported the task as NOT completed' : undefined,
                 report: answer.slice(0, 12000),
                 ...(done.partial ? { partial: String(done.partial).slice(0, 3000) } : {}),
                 ...(done.error ? { error: String(done.error).slice(0, 600) } : {}),
-                note: 'The user watched these steps and screenshots live in the chat. Answer from `report` (it is what the agent saw on the live pages, already verified); do not invent details it did not report, and do not re-open the same pages with web to confirm it. If the agent did not finish, say what is missing.',
+                note: 'The user watched these steps and screenshots live in the chat. Answer from `report` (it is what the agent saw on the live pages, already verified); do not invent details it did not report, and do not re-open the same pages with web to confirm it. If the agent did not finish, say what is missing.' + dlNote,
                 ...base,
             };
         },
