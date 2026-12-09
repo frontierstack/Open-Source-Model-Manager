@@ -296,6 +296,7 @@ const blockedFallback = require('./services/blockedFallback');
 const paginationSvc = require('./services/pagination');
 const tally = require('./services/tally');
 const urlRecovery = require('./services/urlRecovery');
+const clientPlatform = require('./services/clientPlatform');
 const logHistory = require('./services/logHistory');
 
 // Automation engine (in-process DAG executor) + per-user run-history store.
@@ -23230,7 +23231,10 @@ const chatStreamHandlerInner = async (req, res) => {
         // direct file URL (download_file) or asked for packages/repos/videos.
         try {
             const askText = String(latestUserText || '');
-            const wantsSiteFile = /\b(download|grab|fetch|save|get)\b[^.\n]{0,70}\b(bios|uefi|firmware|drivers?|installers?|setup|update|utility|utilities|software|app|application|program|release|latest version|iso|zip|exe|msi|dmg|pkg|apk|manual|datasheet|tool|file)\b/i.test(askText);
+            // Which OS build: the system the user named, else their browser's.
+            const dlPlatform = req.delegate ? null : clientPlatform.downloadPlatform({ text: askText, headers: req.headers });
+            toolCtx._downloadPlatform = dlPlatform;
+            const wantsSiteFile = /^\W*((please|can you|could you|would you)\s+)?(download|grab)\b|\bdownload (me |for me )?(the |a |an )?(latest|newest|current|new)\b|\b(download|grab|fetch|save|get)\b[^.\n]{0,70}\b(bios|uefi|firmware|drivers?|installers?|setup|update|utility|utilities|software|app|application|program|release|latest version|iso|zip|exe|msi|dmg|pkg|apk|manual|datasheet|tool|file)\b/i.test(askText);
             const directFile = /https?:\/\/\S+\.(zip|7z|rar|exe|msi|iso|dmg|pkg|deb|rpm|apk|pdf|tar\.gz|tgz|bin|cab)(\?\S*)?(\s|$)/i.test(askText);
             const otherRoute = /\b(npm|pypi|pip install|crates?\.io|rubygems|git clone|repo(sitory)?|github\.com\/[\w.-]+\/[\w.-]+\/?(\s|$)|video|youtube|vimeo|song|music|mp3|podcast|vsix|vs ?code extension)\b/i.test(askText);
             const makesFile = /\b(save|export|turn|convert|write|put)\b[^.\n]{0,40}\b(as|into|to) (a |an )?(pdf|docx?|word|csv|xlsx|excel|txt|text|markdown|html|json|zip|file)\b/i.test(askText);
@@ -23244,7 +23248,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     '(2) right away call browser_agent with that exact URL from the results and exactly which file (product, version or "latest", OS). ' +
                     'It opens the page, clicks the download button and hands the file to the user, and reports version, date and URL. ' +
                     'Never save or grep the page HTML, guess file URLs or use web archives: these download buttons create their link only in a browser. ' +
-                    'download_file is only for a direct file URL.]\n\n';
+                    'download_file is only for a direct file URL. ' + clientPlatform.buildLine(dlPlatform) + ']\n\n';
                 const um = chatMessages[latestUserMsgIdx];
                 if (typeof um.content === 'string') um.content = dlNote + um.content;
                 else if (Array.isArray(um.content)) {
@@ -23252,7 +23256,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     if (tIdx >= 0) um.content[tIdx].text = dlNote + um.content[tIdx].text;
                     else um.content.unshift({ type: 'text', text: dlNote });
                 }
-                console.log('[Chat Stream] Download pre-flight: browser_agent offered first');
+                console.log(`[Chat Stream] Download pre-flight: browser_agent offered first; build ${clientPlatform.describePlatform(dlPlatform) || (dlPlatform && dlPlatform.mobile ? 'unknown (phone browser)' : 'unknown')}${dlPlatform && dlPlatform.source ? ` from the ${dlPlatform.source}` : ''}`);
             }
         } catch (e) {
             console.warn('[Chat Stream] download pre-flight failed:', e.message);
@@ -35314,8 +35318,13 @@ app.use((req, res) => {
             // chat model wrote (it often asks for "the exact download URL", and the
             // agent then hunts the page for a link instead of clicking the button).
             const userWantsFile = /\b(download|grab|save)\b|\bget (me )?(the|this|that) (file|installer|zip|driver|bios|firmware|update|iso|pdf)\b/i.test(String(ctx?.latestUserText || ''));
+            const dlPlatform = ctx && ctx._downloadPlatform;
             if (userWantsFile && !(ctx && ctx._browserAgentReadUrl) && !/\bdownload\(\)/.test(task)) {
-                task += ' The user wants the FILE itself: on the page, find it with downloads() and get it with download() (it clicks the button and the file is handed to the user automatically; its result also carries the real URL). Do not hunt for links in the page source or network events.';
+                task += ' The user wants the FILE itself: on the page, find it with downloads() and get it with download() (it clicks the button and the file is handed to the user automatically; its result also carries the real URL). Do not hunt for links in the page source or network events. Once download() reports the file, finish: report version/date/checksum only as the page shows them, never verify, hash or re-download the file.';
+                const os = clientPlatform.describePlatform(dlPlatform);
+                if (os && !new RegExp(`\\b${os.split(' ')[0]}\\b`, 'i').test(task)) {
+                    task += ` Get the ${os} build (the user's system${dlPlatform.source === 'request' ? ', as they said' : ', from their browser'}). This browser runs Linux, so pages that detect the system show Linux builds first: switch to the ${os.split(' ')[0]} tab/option/link when the page offers one; downloads() lists matching builds first. A file that is not tied to a system (BIOS, firmware, manuals) is fine as is.`;
+                }
             }
             const maxSteps = Math.max(3, Math.min(40, parseInt(args?.maxSteps, 10) || 20));
             const timeoutS = Math.max(60, Math.min(1200, parseInt(process.env.BROWSER_AGENT_TIMEOUT_S || '', 10) || maxSteps * 25));
@@ -35353,6 +35362,7 @@ app.use((req, res) => {
             const result = await browserAgentSvc.run({
                 task, maxSteps, timeoutS,
                 stopOnBlock: !!(ctx && ctx._browserAgentStopOnBlock),
+                preferPlatform: userWantsFile && dlPlatform && dlPlatform.os ? { os: dlPlatform.os, arch: dlPlatform.arch || null } : null,
                 readUrl: (ctx && ctx._browserAgentReadUrl) || null,
                 target: { host, port, model: modelId },
                 userId: ctx?.userId ?? null,

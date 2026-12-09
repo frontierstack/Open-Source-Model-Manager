@@ -1423,7 +1423,7 @@ import os as _msos
 
 _MS_DL_DIR = '/tmp/bu-workspace/downloads'
 _MS_FILE_EXT = r'zip|7z|rar|gz|tgz|bz2|xz|zst|tar|exe|msi|msix|msixbundle|appx|appxbundle|dmg|pkg|deb|rpm|apk|aab|ipa|iso|img|bin|cab|cap|rom|fw|efi|hex|pdf|docx?|xlsx?|pptx?|csv|epub|mp3|wav|flac|mp4|mkv|mov|avi|jar|war|whl|nupkg|vsix|crx|xpi|appimage|run|sh|ps1|bat|torrent|ova|vmdk|qcow2|vhdx?|tar\.gz|tar\.xz|tar\.bz2'
-_MS_DL_JS = r'''((query, limit, fileExt) => {
+_MS_DL_JS = r'''((query, limit, fileExt, prefer) => {
   const EXT = new RegExp('\\.(' + fileExt + ')(?:$|[?#&;])', 'i');
   const URL_IN = new RegExp('(?:https?:\\/\\/|\\/)[^\\s\'"<>()]+?\\.(?:' + fileExt + ')(?:\\?[^\\s\'"<>()]*)?', 'i');
   const WORD = /(^|[^a-z])(download(s|en|ing)?|dl|herunterladen|t[ée]l[ée]charger|descargar|scarica|baixar|pobierz|скачать|下载|下載|ダウンロード|다운로드|get (the )?(file|installer|app|update)|save file)([^a-z]|$)/i;
@@ -1479,6 +1479,34 @@ _MS_DL_JS = r'''((query, limit, fileExt) => {
     }
     return best.length > 420 ? best.slice(0, 420) + '…' : best;
   };
+  // The system a build is for: from its file name/URL, else its own label,
+  // else its row text when that names exactly one system.
+  const OSRE = [
+    ['windows', /(\bwin(dows)?\b|win(32|64)|\.exe\b|\.msix?\b|\.appx\b|\bwindows\s?(10|11))/i],
+    ['macos', /(\bmac\s?os\b|\bmacos\b|\bos\s?x\b|\bosx\b|\bdarwin\b|apple silicon|\.dmg\b|\.pkg\b|\bmac\b)/i],
+    ['linux', /(\blinux\b|\bubuntu\b|\bdebian\b|\bfedora\b|\.deb\b|\.rpm\b|\.appimage\b|\bflatpak\b|\bsnap\b)/i],
+    ['android', /(\bandroid\b|\.apk\b|google play)/i],
+    ['ios', /(\bios\b|\biphone\b|\bipad\b|app store)/i],
+  ];
+  const ARCHRE = [['arm64', /\b(arm64|aarch64|apple silicon|arm)\b/i], ['x64', /\b(x64|x86[-_]64|amd64|win64|64[- ]?bit|intel(64)?)\b/i], ['x86', /\b(x86|i[36]86|32[- ]?bit|win32)\b/i], ['universal', /\buniversal\b/i]];
+  const systemsIn = s => OSRE.filter(([, re]) => re.test(s)).map(([k]) => k);
+  const systemOf = (fileStr, label, ctx) => {
+    let os = null;
+    for (const src of [fileStr, label, ctx]) {
+      const found = systemsIn(src || '');
+      if (found.length === 1) { os = found[0]; break; }
+      if (found.length > 1 && src !== ctx) { os = found[0]; break; }
+    }
+    let arch = null;
+    for (const src of [fileStr, label]) {
+      const found = ARCHRE.filter(([, re]) => re.test(src || '')).map(([k]) => k);
+      if (!found.length) continue;
+      // "for x86_64 and ARM64", "universal": one file for several CPUs
+      arch = found.includes('universal') || (found.includes('arm64') && found.includes('x64')) ? 'universal' : found[0];
+      break;
+    }
+    return { os, arch };
+  };
   const seen = new Set();
   const out = [];
   for (const el of all) {
@@ -1510,25 +1538,51 @@ _MS_DL_JS = r'''((query, limit, fileExt) => {
     o.el.setAttribute('data-ms-dl', String(k));
     const ctx = contextOf(o.el, o.t);
     const hay = (o.t + ' ' + ctx + ' ' + o.file).toLowerCase();
+    const own = (o.t + ' ' + o.file).toLowerCase();
     const hits = words.filter(w => hay.includes(w)).length;
+    const ownHits = words.filter(w => own.includes(w)).length;
+    const exact = !!words.length && clean(o.t).toLowerCase() === words.join(' ');
     const vw = innerWidth, vh = innerHeight;
     const name = o.el.getAttribute('download') || (o.file ? decodeURIComponent((o.file.split(/[?#]/)[0].split('/').pop()) || '') : '');
+    const sys = systemOf(name + ' ' + o.file, o.t, ctx);
     return {
       i: k, text: o.t || '(no label)', context: ctx, href: o.file || undefined, file: name || undefined,
       hidden: !o.r || undefined, x: o.r ? Math.round(o.r.left + o.r.width / 2) : undefined, y: o.r ? Math.round(o.r.top + o.r.height / 2) : undefined,
       offscreen: o.r && (o.r.bottom < 0 || o.r.top > vh || o.r.right < 0 || o.r.left > vw) || undefined,
-      score: o.score, hits,
+      os: sys.os || undefined, arch: sys.arch || undefined,
+      score: o.score, hits, ownHits, exact,
     };
   });
   let list = res;
-  if (words.length) {
-    const best = Math.max(0, ...res.map(r => r.hits));
-    list = best ? res.filter(r => r.hits === best) : [];
+  const pref = prefer || {};
+  if (pref.os) {
+    // the user's system and CPU first; a build that does not say its CPU is a
+    // gamble (often the 32-bit default) and ranks below a confirmed match.
+    const rank = r => {
+      if (r.os && r.os !== pref.os) return 6;
+      if (!r.os) return 4;
+      if (pref.arch) return r.arch === pref.arch ? 0 : r.arch === 'universal' ? 1 : !r.arch ? 2 : 5;
+      return r.arch === 'universal' ? 0 : !r.arch ? 1 : r.arch === 'arm64' || r.arch === 'x64' ? 2 : 3;   // CPU unknown (a Mac): Universal first
+    };
+    list = list.map((r, k) => [r, k]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
+    list.forEach(r => { if (r.os) r.match = r.os === pref.os && (r.arch === pref.arch || r.arch === 'universal' || (!pref.arch && !r.arch)) ? true : (r.os === pref.os && !r.arch ? undefined : false); });
   }
-  return { count: list.length, total: res.length, matched: words.length ? list.length : undefined, items: list.slice(0, limit) };
+  if (words.length) {
+    const best = Math.max(0, ...list.map(r => r.hits));
+    // the control's own label beats the row text around it (every option in
+    // one menu shares the menu's text)
+    list = best ? list.filter(r => r.hits === best).map((r, k) => [r, k])
+      .sort((a, b) => (b[0].exact - a[0].exact) || (b[0].ownHits - a[0].ownHits) || a[1] - b[1]).map(x => x[0]) : [];
+  }
+  // every control in preference order, for download()'s wrong-build correction
+  const pool = (pref.os ? res.slice().sort((a, b) => (b.match === true) - (a.match === true)) : res)
+    .filter(r => r.href).slice(0, 60).map(r => ({ i: r.i, text: r.text, href: r.href, file: r.file, os: r.os, arch: r.arch, match: r.match }));
+  return { count: list.length, total: res.length, matched: words.length ? list.length : undefined, items: list.slice(0, limit), pool };
 })'''
 
 _ms_dls = []
+_ms_dl_pool = []
+_MS_CORRECTING = False
 _MS_DL_EVENTS = ('Browser.downloadWillBegin', 'Page.downloadWillBegin')
 _MS_DL_PROGRESS = ('Browser.downloadProgress', 'Page.downloadProgress')
 _MS_FILE_MIME = _msre.compile(r'^application/(zip|x-zip|octet-stream|x-7z|x-rar|vnd\.rar|x-msdownload|x-msi|x-ms-installer|x-apple-diskimage|x-iso9660|gzip|x-gzip|x-tar|x-xz|x-bzip2|pdf|vnd\.(ms|openxmlformats|android)|java-archive|x-debian|x-rpm|x-executable|x-sh)', _msre.I)
@@ -1537,14 +1591,23 @@ _MS_FILE_MIME = _msre.compile(r'^application/(zip|x-zip|octet-stream|x-7z|x-rar|
 def downloads(query=None, limit=30):
     """Download buttons and file links on this page, numbered, each with the
     text around it (its row/card), so you can tell which version/file it is:
-    {count, items:[{i, text, context, href?, file?, hidden?, offscreen?}]}.
+    {count, items:[{i, text, context, href?, file?, os?, arch?, match?, hidden?, offscreen?}]}.
+    os/arch = the system a build is for; when the user's system is known,
+    builds for it come first (match=True) and `preferred` names it.
     query keeps the ones whose text/context mention every word, e.g.
     downloads("BIOS 2203"). Then download(i) or download("BIOS 2203")."""
     global _ms_dls
-    got = _ms_raw_js(f'({_MS_DL_JS})({_msj.dumps(query or "")}, {int(limit)}, {_msj.dumps(_MS_FILE_EXT)})') or {}
+    pref = _ms_cfg.get('preferPlatform') or {}
+    got = _ms_raw_js(f'({_MS_DL_JS})({_msj.dumps(query or "")}, {int(limit)}, {_msj.dumps(_MS_FILE_EXT)}, {_msj.dumps(pref)})') or {}
+    if pref.get('os'):
+        got['preferred'] = (pref['os'] + (' ' + pref['arch'] if pref.get('arch') else '')) + ' (the user\'s system; matching builds are listed first)'
+        if got.get('items') and not any(x.get('match') for x in got['items']) and any(x.get('os') for x in got['items']):
+            got['hint'] = (f"No {pref['os']} build is listed on this view; the page probably shows the builds for this browser's system (Linux). "
+                           f"Look for a {pref['os']} tab/option/\"other systems\" link, click it, then call downloads() again.")
     _ms_dls = got.get('items') or []
+    globals()['_ms_dl_pool'] = got.pop('pool', None) or []
     for x in _ms_dls:
-        for k in ('score', 'hits'):
+        for k in ('score', 'hits', 'ownHits', 'exact'):
             x.pop(k, None)
     if not got.get('total'):
         got['hint'] = ('No download controls are visible. The files may sit behind a tab, a version/OS selector or a '
@@ -1645,7 +1708,38 @@ def _ms_save_displayed(before):
         f.write(data)
     _msos.replace(tmp, _msos.path.join(_MS_DL_DIR, name))
     return {'downloaded': True, 'file': name, 'size': len(data), 'url': url, 'shown_in_browser': True,
-            'note': 'The browser displayed the file instead of saving it; it was saved from the page. It is delivered to the user automatically.'}
+            'note': 'The browser displayed the file instead of saving it; it was saved from the page and is delivered to the user automatically. FINISH NOW with the file name and page URL.'}
+
+
+_MS_OS_RE = [('windows', _msre.compile(r'(\bwin(dows)?\b|win(32|64)|\.exe$|\.msix?$|\.appx$)', _msre.I)),
+              ('macos', _msre.compile(r'(\bmac\s?os\b|\bmacos(x)?\b|\bosx\b|\bdarwin\b|\.dmg$|\.pkg$)', _msre.I)),
+              ('linux', _msre.compile(r'(\blinux\b|\.deb$|\.rpm$|\.appimage$|\.flatpak(ref)?$|\.snap$)', _msre.I)),
+              ('android', _msre.compile(r'\.apk$|\bandroid\b', _msre.I))]
+_MS_ARCH_RE = [('universal', _msre.compile(r'universal', _msre.I)),
+               ('arm64', _msre.compile(r'(arm64|aarch64|\barm\b)', _msre.I)),
+               ('x64', _msre.compile(r'(x64|x86[-_ ]?64|amd64|win64|64[-_ ]?bit|intel64)', _msre.I)),
+               ('x86', _msre.compile(r'(\bx86\b|i[36]86|32[-_ ]?bit|win32)', _msre.I))]
+
+
+def _ms_sys_of(name):
+    """(os, arch) a downloaded file's name says it is for; None where it says nothing."""
+    n = str(name or '').replace('_', ' ')
+    oses = [k for k, r in _MS_OS_RE if r.search(n)]
+    arch = next((k for k, r in _MS_ARCH_RE if r.search(n)), None)
+    if 'x64' in [k for k, r in _MS_ARCH_RE if r.search(n)] and arch == 'arm64' and 'universal' not in n.lower():
+        arch = 'universal'
+    return (oses[0] if len(oses) == 1 else None), arch
+
+
+def _ms_wrong_build(name, pref):
+    fos, farch = _ms_sys_of(name)
+    if not pref or not pref.get('os'):
+        return None
+    if fos and fos != pref['os']:
+        return f'a {fos} build'
+    if pref.get('arch') and farch and farch not in (pref['arch'], 'universal'):
+        return f'the {farch} build'
+    return None
 
 
 def download(target=None, timeout=90):
@@ -1668,11 +1762,16 @@ def download(target=None, timeout=90):
             items = got.get('items') or []
             if isinstance(target, int):
                 pick = next((x for x in items if x.get('i') == target), None)
+            elif isinstance(target, str) and items:
+                # the best-ranked match; a hidden one is fine when it carries its file link
+                pick = next((x for x in items if not x.get('hidden') or x.get('href')), None)
             else:
                 pick = next((x for x in items if not x.get('hidden')), None) or (items[0] if items else None)
             if pick is None:
                 return {'downloaded': False, 'why': 'no matching download control on this page', 'hint': got.get('hint'),
                         'controls': [{'i': x['i'], 'text': x['text'], 'context': x.get('context', '')[:120]} for x in items[:10]]}
+    candidates = list(_ms_dls or [])
+    pool = list(globals().get('_ms_dl_pool') or [])
     try:
         _msos.makedirs(_MS_DL_DIR, exist_ok=True)
     except Exception:
@@ -1739,9 +1838,42 @@ def download(target=None, timeout=90):
             if len(done) == 1 and started.get('name') and started['name'] != n:
                 n2 = next((x for x in done if x == started['name']), None)
                 n = n2 or n
+            # A build for another system/CPU than the user's (a site's default
+            # button is often the 32-bit or the detected-OS build): get the
+            # matching one from the same list and drop this file before it is
+            # handed to the user.
+            pref = _ms_cfg.get('preferPlatform') or {}
+            wrong = _ms_wrong_build(n, pref) if not _MS_CORRECTING else None
+            if wrong:
+                ext = n.rsplit('.', 1)[-1].lower() if '.' in n else ''
+                fits = [x for x in (candidates + pool) if x.get('match') and x.get('href') and x.get('href') != pick.get('href')
+                        and not _ms_wrong_build(x.get('file') or x.get('href'), pref)]
+                # the same kind of file as the one replaced (an installer for an installer)
+                better = next((x for x in fits if ext and str(x.get('file') or x.get('href') or '').lower().split('?')[0].endswith('.' + ext)), None) \
+                    or (fits[0] if fits else None)
+                if better:
+                    try:
+                        _msos.remove(_msos.path.join(_MS_DL_DIR, n))
+                    except Exception:
+                        pass
+                    globals()['_MS_CORRECTING'] = True
+                    try:
+                        r2 = download(better['href'], timeout=timeout)
+                    finally:
+                        globals()['_MS_CORRECTING'] = False
+                    if r2.get('downloaded'):
+                        r2['replaced'] = n
+                        r2['note'] = (f'The clicked control gave {wrong} ({n}), not the user\'s system; downloaded "{better.get("text")}" '
+                                      f'({r2.get("file")}) instead and discarded the other file. ' + r2.get('note', ''))
+                        return r2
+                return {'downloaded': True, 'file': n, 'size': _ms_dl_files().get(n), 'wrong_build': wrong,
+                        'url': started.get('url') or seen_url or pick.get('href'),
+                        'note': (f'This is {wrong}, not the user\'s system ({pref.get("os")} {pref.get("arch") or ""}). '
+                                 'Find the matching build (downloads() lists it first, maybe behind an OS tab or a menu) and download it; '
+                                 'if the site has none, finish and say so.')}
             return {'downloaded': True, 'file': n, 'size': _ms_dl_files().get(n),
                     'url': started.get('url') or seen_url or pick.get('href'),
-                    'note': 'Saved; it is delivered to the user automatically. Do not download it again.'}
+                    'note': 'Saved; it is delivered to the user automatically. FINISH NOW with the file name, version and page URL: do not verify, hash, unpack or download it again (the user gets the original file).'}
         if not started and _mst.time() - t0 > 3:
             shown = _ms_save_displayed(before)
             if shown:
