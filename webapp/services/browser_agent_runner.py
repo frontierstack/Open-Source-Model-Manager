@@ -572,7 +572,12 @@ async def main():
     browser = Browser(
         'chromium', headless=not headed,
         executable_path=chrome,
-        block_ip_addresses=not job.get('allowInternal'),
+        # Never block IP literals wholesale (public IPs are fine; the egress proxy
+        # refuses private/metadata ones). Only the proxy-bypassing hosts are off limits.
+        block_ip_addresses=False,
+        prohibited_domains=(job['blockHosts'] if 'blockHosts' in job else (
+            [] if job.get('allowInternal') else
+            [h.strip() for h in os.environ.get('NO_PROXY', '').split(',') if h.strip()])) or None,
     )
     if job.get('readUrl'):
         # READ MODE: the job is only "open this page and report it", so no model

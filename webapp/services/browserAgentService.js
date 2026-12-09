@@ -273,6 +273,10 @@ async function run({ task, target, userId, maxSteps = 20, timeoutS = 300, allowI
 
         const job = {
             task, maxSteps, timeoutS, allowInternal,
+            // IP-address URLs are allowed: the egress proxy already blocks private
+            // and metadata addresses. Only the hosts in NO_PROXY skip the proxy,
+            // so those are the ones the browser must not open on its own.
+            blockHosts: allowInternal ? [] : [self.ip, 'localhost', '127.0.0.1'],
             model: target.model,
             baseUrl: `http://${self.ip}:${r.port}/r/${token}/v1`,
             apiKey: 'relay',
