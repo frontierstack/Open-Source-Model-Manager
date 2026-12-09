@@ -1860,6 +1860,8 @@ async function fetchUrlContentAs(url, options = {}) {
             if (published) { const d = new Date(published); published = /^\d{4}-\d{2}-\d{2}/.test(published) ? published.slice(0, 10) : (isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10)); }
         } catch (_) { published = null; }
         const pagination = await domPagination(page);
+        let fileLinks = null;
+        try { const fl = require('./fileLinks').fileLinksFromAnchors(await domAnchors(page)); fileLinks = fl.length ? fl : null; } catch (_) { fileLinks = null; }
         let structuredOut = null;
         if (structured) {
             let html = '';
@@ -1878,6 +1880,7 @@ async function fetchUrlContentAs(url, options = {}) {
             finalUrl: page.url(),
             httpStatus: navStatusOut,
             ...(pagination ? { pagination } : {}),
+            ...(fileLinks ? { fileLinks } : {}),
             ...(published ? { published } : {}),
             ...(dismissed.length ? { dismissed } : {}),
             ...(reqStats.adsBlocked ? { adsBlocked: reqStats.adsBlocked } : {}),

@@ -294,6 +294,16 @@ const { unusableContentReason: contentUnusableReason, errorPageReason: contentEr
 const pageObstacles = require('./services/pageObstacles');
 const blockedFallback = require('./services/blockedFallback');
 const paginationSvc = require('./services/pagination');
+const fileLinksSvc = require('./services/fileLinks');
+// Direct file links on a fetched page (for download requests: download_file
+// instead of the browser agent when the page links the file itself).
+function fileLinksOfHtml(html, base) {
+    try {
+        if (!html) return null;
+        const l = fileLinksSvc.fileLinksFromAnchors(paginationSvc.anchorsFromHtml(html, base));
+        return l.length ? l : null;
+    } catch (_) { return null; }
+}
 const tally = require('./services/tally');
 const urlRecovery = require('./services/urlRecovery');
 const clientPlatform = require('./services/clientPlatform');
@@ -15920,6 +15930,7 @@ async function fetchUrlContent(url, options = {}) {
                     mark('axios-fast', obs ? obs.kind : 'ok');
                     const published = extractPublishedDate(ax.rawHtml);
                     const pagination = paginationSvc.paginationFromHtml(ax.rawHtml, ax.finalUrl || url);
+                    const fileLinks = fileLinksOfHtml(ax.rawHtml, ax.finalUrl || url);
                     return finish({
                         success: true,
                         url,
@@ -15929,6 +15940,7 @@ async function fetchUrlContent(url, options = {}) {
                         source: 'axios-fast',
                         ...(published ? { published } : {}),
                         ...(pagination ? { pagination } : {}),
+                        ...(fileLinks ? { fileLinks } : {}),
                         ...(obs ? { obstacle: obs } : {}),
                     });
                 }
@@ -16005,6 +16017,7 @@ async function fetchUrlContent(url, options = {}) {
                 mark('impersonate', `${obs ? obs.kind : 'ok'}${imp.rotated ? '/rotated:' + imp.profile : ''}`);
                 const published = extractPublishedDate(imp.bodyHead);
                 const pagination = paginationSvc.paginationFromHtml(imp.anchorsHtml || imp.bodyHead, imp.finalUrl || url);
+                const fileLinks = fileLinksOfHtml(imp.anchorsHtml || imp.bodyHead, imp.finalUrl || url);
                 return finish({
                     success: true, url,
                     content: smartTruncate(impText, maxLength),
@@ -16013,6 +16026,7 @@ async function fetchUrlContent(url, options = {}) {
                     source: 'impersonate',
                     ...(published ? { published } : {}),
                     ...(pagination ? { pagination } : {}),
+                    ...(fileLinks ? { fileLinks } : {}),
                     ...(obs ? { obstacle: obs } : {}),
                 });
             }
@@ -16059,6 +16073,7 @@ async function fetchUrlContent(url, options = {}) {
                 clearHostBotWall(url);
                 mark('scrapling', obs ? obs.kind : 'ok');
                 const pagination = scraplingResult.anchorsHtml ? paginationSvc.paginationFromHtml(scraplingResult.anchorsHtml, scraplingResult.finalUrl || url) : null;
+                const fileLinks = fileLinksOfHtml(scraplingResult.anchorsHtml, scraplingResult.finalUrl || url);
                 return finish({
                     success: true,
                     url,
@@ -16067,6 +16082,7 @@ async function fetchUrlContent(url, options = {}) {
                     links: scraplingResult.links || [],
                     source: 'scrapling',
                     ...(pagination ? { pagination } : {}),
+                    ...(fileLinks ? { fileLinks } : {}),
                     ...(obs ? { obstacle: obs } : {}),
                 });
             }
@@ -23243,11 +23259,11 @@ const chatStreamHandlerInner = async (req, res) => {
                 preflightForcedTools.add('browser_agent');
                 if (fullToolCatalog.some(t => t?.function?.name === 'download_file')) preflightForcedTools.add('download_file');
                 const dlNote =
-                    '[SYSTEM: The user wants a file downloaded. Fastest route: (1) unless the user gave the page, find the official download/support page with ONE web search ' +
-                    '(do not read the page and never guess its URL: vendor URLs you build from memory usually redirect to the home page); ' +
-                    '(2) right away call browser_agent with that exact URL from the results and exactly which file (product, version or "latest", OS). ' +
-                    'It opens the page, clicks the download button and hands the file to the user, and reports version, date and URL. ' +
-                    'Never save or grep the page HTML, guess file URLs or use web archives: these download buttons create their link only in a browser. ' +
+                    '[SYSTEM: The user wants a file downloaded. Fastest route: (1) unless the user gave the page, find the official download page with ONE web search ' +
+                    '(never guess its URL: vendor URLs built from memory usually redirect to the home page); ' +
+                    '(2) read that page with web: when it links the files directly the result lists them in fileLinks (the user\'s build first) - call download_file with the right url (seconds, no browser); ' +
+                    '(3) only when the page has no file link for it (download buttons that create the link in the browser, mirror pickers, forms) call browser_agent with that page URL and exactly which file; it clicks the button and hands the file to the user. ' +
+                    'Never grep saved page HTML, guess file URLs or use web archives. ' +
                     'download_file is only for a direct file URL. ' + clientPlatform.buildLine(dlPlatform) + ']\n\n';
                 const um = chatMessages[latestUserMsgIdx];
                 if (typeof um.content === 'string') um.content = dlNote + um.content;
@@ -23256,7 +23272,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     if (tIdx >= 0) um.content[tIdx].text = dlNote + um.content[tIdx].text;
                     else um.content.unshift({ type: 'text', text: dlNote });
                 }
-                console.log(`[Chat Stream] Download pre-flight: browser_agent offered first; build ${clientPlatform.describePlatform(dlPlatform) || (dlPlatform && dlPlatform.mobile ? 'unknown (phone browser)' : 'unknown')}${dlPlatform && dlPlatform.source ? ` from the ${dlPlatform.source}` : ''}`);
+                console.log(`[Chat Stream] Download pre-flight: download_file/browser_agent offered; build ${clientPlatform.describePlatform(dlPlatform) || (dlPlatform && dlPlatform.mobile ? 'unknown (phone browser)' : 'unknown')}${dlPlatform && dlPlatform.source ? ` from the ${dlPlatform.source}` : ''}`);
             }
         } catch (e) {
             console.warn('[Chat Stream] download pre-flight failed:', e.message);
@@ -33426,6 +33442,7 @@ app.use((req, res) => {
                     content,
                     ...(cut ? { truncated: cut } : {}),
                     ...(result.pagination ? { pagination: result.pagination } : {}),
+                    ...(Array.isArray(result.fileLinks) && result.fileLinks.length ? { fileLinks: result.fileLinks } : {}),
                     ...(obs ? { obstacle: publicObstacle(obs) } : {}),
                     ...(hint ? { hint } : {}),
                 };
@@ -33514,15 +33531,41 @@ app.use((req, res) => {
             // it to browser_agent instead of grepping saved HTML for a URL and
             // trying archived snapshots (measured: ~10 calls / 56 s first).
             const withDownloadHint = (res) => {
-                if (!res || typeof res !== 'object' || res.success === false || typeof res.content !== 'string') return res;
-                if ((ctx.delegateDepth || 0) > 0 || !browserAgentSvc || !browserAgentSvc.available()) return res;
-                if (!/\b(download|grab|get (me )?the (file|installer|zip|driver|bios|firmware|update))\b/i.test(String(ctx.latestUserText || ''))) return res;
-                const buttons = (res.content.match(/^[ \t>*-]*(download(\s+(now|file|zip|exe|installer|driver))?|get (it|the file)|t[ée]l[ée]charger|herunterladen|descargar)[ \t]*$/gim) || []).length;
-                const fileLinks = /https?:\/\/[^\s)"'<>]+\.(zip|7z|rar|exe|msi|iso|dmg|pkg|deb|rpm|cab|bin|cap|rom|img|tar\.gz|tgz)\b/i.test(res.content);
-                if (!buttons || fileLinks) return res;
+                if (!res || typeof res !== 'object') return res;
+                const askWantsFile = /\b(download|grab|get (me )?the (file|installer|zip|driver|bios|firmware|update))\b/i.test(String(ctx.latestUserText || ''));
+                const links = Array.isArray(res.fileLinks) ? res.fileLinks : null;
+                if (links && !askWantsFile) { const { fileLinks, ...rest } = res; return rest; }   // only a download request needs them
+                if (res.success === false || typeof res.content !== 'string' || !askWantsFile || (ctx.delegateDepth || 0) > 0) return res;
                 if (!ctx._forcedToolNames) ctx._forcedToolNames = new Set();
+                // The page links the file itself: download_file it (seconds), no browser needed.
+                if (links && links.length) {
+                    const pref = ctx._downloadPlatform && ctx._downloadPlatform.os ? ctx._downloadPlatform : null;
+                    const ranked = fileLinksSvc.rankFileLinks(links, pref).slice(0, 12);
+                    ctx._forcedToolNames.add('download_file');
+                    const build = clientPlatform.describePlatform(pref);
+                    const top = ranked.find(l => l.match === true) || (!pref ? ranked[0] : null);
+                    if (pref && !ranked.some(l => l.match === true) && ranked.some(l => l.os)) {
+                        ctx._forcedToolNames.add('browser_agent');
+                    }
+                    const noneFits = pref && !ranked.some(l => l.match === true || !l.os);
+                    return {
+                        ...res,
+                        fileLinks: ranked,
+                        downloadHint: `This page links the files directly: pick the right one from fileLinks${build ? ` (ordered for ${build}; match:true = fits)` : ''} and call download_file with its url — no browser needed. ` +
+                            (top ? `Most likely: ${top.url}. ` : '') +
+                            (noneFits ? `None of these is a ${build} build: if the page offers it behind a button or another tab, use browser_agent with this page. ` : '') +
+                            'Check the link is the version and kind the user asked for (pages usually list the newest first; a source archive is not an installer). Use browser_agent only if no listed link is the file.',
+                    };
+                }
+                // Download buttons with no file link: the link is created when
+                // the button is clicked, so only a real browser gets the file.
+                if (!browserAgentSvc || !browserAgentSvc.available()) return res;
+                const buttons = (res.content.match(/^[ \t>*-]*(download(\s+(now|file|zip|exe|installer|driver))?|get (it|the file)|t[ée]l[ée]charger|herunterladen|descargar)[ \t]*$/gim) || []).length;
+                const inText = /https?:\/\/[^\s)"'<>]+\.(zip|7z|rar|exe|msi|iso|dmg|pkg|deb|rpm|cab|bin|cap|rom|img|tar\.gz|tgz)\b/i.test(res.content);
+                if (inText) return res;
+                if (!buttons && !/download|driver|firmware|bios|support|release|get[-_ ]?it/i.test(`${res.url || ''} ${res.finalUrl || ''} ${res.title || ''}`)) return res;
                 ctx._forcedToolNames.add('browser_agent');
-                return { ...res, downloadHint: `This page has ${buttons} download button${buttons === 1 ? '' : 's'} but no direct file link: the link is created when the button is clicked. To get the file, call browser_agent with this page URL and exactly which file to download (name/version); it clicks the button in a real browser and saves the file for the user. Do not grep the HTML, guess file URLs or use web archives.` };
+                return { ...res, downloadHint: `This page has ${buttons ? `${buttons} download button${buttons === 1 ? '' : 's'} but ` : ''}no direct file link: the link is created when a button is clicked. To get the file, call browser_agent with this page URL and exactly which file to download (name/version); it clicks the button in a real browser and saves the file for the user. Do not grep the HTML, guess file URLs or use web archives.` };
             };
             const withVsixHint = (res, u) => {
                 res = withDownloadHint(res);
