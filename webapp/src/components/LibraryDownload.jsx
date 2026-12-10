@@ -41,6 +41,21 @@ export default function LibraryDownload({ download, onCancel }) {
     const [, tick] = useState(0);
     const speeds = useRef([]);
     const lastSpeedAt = useRef(0);
+    // Speed from the byte counter when the source reports none (a download the
+    // server only sees on disk): smoothed over successive readings.
+    const prevBytes = useRef(null);
+    const [derived, setDerived] = useState(null);
+    useEffect(() => {
+        if (d.speed > 0) return;
+        const now = Date.now(); const bytes = d.overallDownloaded || 0;
+        const p = prevBytes.current;
+        if (p && bytes > p.bytes && now - p.at > 1000) {
+            const v = (bytes - p.bytes) / ((now - p.at) / 1000);
+            setDerived(prev => (prev ? prev * 0.6 + v * 0.4 : v));
+            speeds.current = [...speeds.current, v].slice(-60);
+        }
+        if (!p || bytes !== p.bytes) prevBytes.current = { bytes, at: now };
+    }, [d.overallDownloaded, d.speed]);
     useEffect(() => {
         if (d.speed > 0 && Date.now() - lastSpeedAt.current > 1500) {
             lastSpeedAt.current = Date.now();
@@ -52,6 +67,8 @@ export default function LibraryDownload({ download, onCancel }) {
 
     const total = d.overallTotal || 0;
     const done = d.overallDownloaded || 0;
+    const speed = d.speed > 0 ? d.speed : derived;
+    const eta = d.eta > 0 ? d.eta : (speed > 0 && d.overallTotal ? (d.overallTotal - (d.overallDownloaded || 0)) / speed : null);
     const pct = total > 0 ? Math.min(100, (done / total) * 100) : (Number(d.overallPct ?? d.progress) || 0);
     const indeterminate = !(pct > 0);
     const split = (d.fileTotal || 0) > 1;
@@ -59,7 +76,7 @@ export default function LibraryDownload({ download, onCancel }) {
     const startedMs = d.startTime ? new Date(d.startTime).getTime() : null;
     const elapsed = startedMs ? (Date.now() - startedMs) / 1000 : null;
     const avg = elapsed && done > 0 ? done / elapsed : null;
-    const stalled = d.status === 'downloading' && d.speed === 0;
+    const stalled = d.status === 'downloading' && d.speed === 0 && !(derived > 0);
 
     return (
         <div className="mm-dl" role="group" aria-label="Download progress">
@@ -82,8 +99,8 @@ export default function LibraryDownload({ download, onCancel }) {
             </div>
             <div className="mm-dl__stats">
                 <div><span>Downloaded</span><b>{total ? `${fmtBytes(done)} / ${fmtBytes(total)}` : fmtBytes(done)}</b></div>
-                <div><span>Speed</span><b>{d.speed > 0 ? `${fmtBytes(d.speed)}/s` : '—'}</b></div>
-                <div><span>Time left</span><b>{d.eta > 0 ? fmtDuration(d.eta) : '—'}</b></div>
+                <div><span>Speed</span><b>{speed > 0 ? `${fmtBytes(speed)}/s` : '—'}</b></div>
+                <div><span>Time left</span><b>{eta > 0 ? fmtDuration(eta) : '—'}</b></div>
                 <div><span>Elapsed</span><b>{elapsed ? fmtDuration(elapsed) : '—'}{avg ? <em> · avg {fmtBytes(avg)}/s</em> : null}</b></div>
             </div>
             <SpeedLine samples={speeds.current} />

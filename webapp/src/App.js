@@ -6966,6 +6966,17 @@ console.log(chip);`
             });
     };
 
+    // A download the server only sees on disk sends no progress frames: refresh
+    // the model list every 4 s while one runs and My Models is open.
+    const myModelsOpen = visibleTabOrder[activeTab] === 1;
+    const diskDownloadRunning = models.some(m => m.downloadState?.status === 'downloading')
+        && !activeDownloads.some(d => d.status === 'downloading');
+    useEffect(() => {
+        if (!myModelsOpen || !diskDownloadRunning) return undefined;
+        const t = setInterval(() => { if (!document.hidden) fetchModels(); }, 4000);
+        return () => clearInterval(t);
+    }, [myModelsOpen, diskDownloadRunning]); // eslint-disable-line react-hooks/exhaustive-deps
+
     // Engine filter: what is installed / on here, for the chips. Refetched
     // when Discover opens so a change on My Models shows up.
     const discoverOpen = visibleTabOrder[activeTab] === 0;
@@ -9493,7 +9504,21 @@ console.log(chip);`
                                                             ? `Incomplete ${incompletePct}%`
                                                             : (model.integrity?.truncated === true ? 'Truncated file' : 'Incomplete');
                                                         // A download running right now for this folder.
-                                                        const liveDownload = activeDownloads.find(d => d.modelName === model.name && (d.status === 'downloading' || d.status === 'starting'));
+                                                        const trackedDownload = activeDownloads.find(d => d.modelName === model.name && (d.status === 'downloading' || d.status === 'starting'));
+                                                        // A download the server sees on disk but did not start itself
+                                                        // (another process writing the folder's .download-state.json).
+                                                        const manifestDownload = !trackedDownload && ds.status === 'downloading' && Array.isArray(ds.files) ? (() => {
+                                                            const idx = ds.files.findIndex(f => !f.complete);
+                                                            const cur = idx >= 0 ? ds.files[idx] : null;
+                                                            return {
+                                                                downloadId: `disk-${model.name}`, modelName: model.name, status: 'downloading',
+                                                                overallDownloaded: ds.downloadedBytes, overallTotal: ds.totalBytes,
+                                                                fileTotal: ds.files.length, fileIndex: idx >= 0 ? idx + 1 : ds.files.length,
+                                                                fileName: cur?.name, filePct: cur && cur.expectedBytes ? (cur.downloadedBytes / cur.expectedBytes) * 100 : 0,
+                                                                startTime: ds.startedAt,
+                                                            };
+                                                        })() : null;
+                                                        const liveDownload = trackedDownload || manifestDownload;
                                                         const canResumeModel = isIncomplete && ds.resumable !== false && !liveDownload;
                                                         return (
                                                             <Grid item xs={12} sm={6} md={4} key={model.name}>
@@ -9634,7 +9659,7 @@ console.log(chip);`
                                                                             )}
                                                                         </Box>
                                                                         {liveDownload && (
-                                                                            <LibraryDownload download={liveDownload} onCancel={handleCancelDownload} />
+                                                                            <LibraryDownload download={liveDownload} onCancel={trackedDownload ? handleCancelDownload : null} />
                                                                         )}
                                                                     </CardContent>
                                                                 </Card>
