@@ -604,7 +604,7 @@ function isEasyTurn({ text, hasAttachments = false, attachmentKinds = [], hasHis
  *   reason: string, substantial: boolean
  * }}
  */
-function planHandoff({ roles, targetModel, userText, mode, running, hasAttachments, attachmentKinds, hasHistory = false, previousText = null, lastAssistantText = null, secondaryBusy = false, redoText = null, hostAgent = false } = {}) {
+function planHandoff({ roles, targetModel, userText, mode, running, hasAttachments, attachmentKinds, hasHistory = false, previousText = null, lastAssistantText = null, secondaryBusy = false, redoText = null, hostAgent = false, slotsOf = null } = {}) {
     const r = roles || {};
     const m = MODES.includes(mode) ? mode : (MODES.includes(r.mode) ? r.mode : 'auto');
     const loaded = running instanceof Set ? running : new Set(Array.isArray(running) ? running : []);
@@ -651,18 +651,41 @@ function planHandoff({ roles, targetModel, userText, mode, running, hasAttachmen
         };
     };
 
+    // ONE model with several parallel slots: it leads and runs its own
+    // background jobs in its spare slots (a single strong model taking many
+    // requests). Same gating as the pair: easy turns stay a plain turn.
+    const selfPlan = (on, why) => {
+        const base = alone(why, on);
+        const slots = typeof slotsOf === 'function' && on ? (Number(slotsOf(on)) || 1) : 1;
+        if (r.selfAgents === false || m === 'off' || slots < 2 || !on || !isLoaded(on)) return base;
+        if (easy.easy) return { ...base, reason: `easy turn: ${easy.reason}` };
+        if (m === 'auto' && !verdict.substantial) return { ...base, reason: verdict.reason };
+        const singleRead = !verdict.explicit && isSingleReadAsk(userText);
+        return {
+            runOn: on, switched: !!(requested && on !== requested), engaged: true, self: true,
+            firstPass: r.firstPass !== false && !verdict.toolsForbidden && !singleRead,
+            legwork: r.legwork !== false && !verdict.toolsForbidden && !singleRead,
+            singleRead, toolsForbidden: !!verdict.toolsForbidden,
+            primary: on, secondary: on,
+            reason: `${verdict.substantial ? verdict.reason : 'every turn with real work'}; one model, ${slots} slots — spare slots run background jobs`,
+            substantial: verdict.substantial, easy: false,
+            partner: null, partnerLegwork: false, secondaryLoaded: null,
+        };
+    };
+
     if (!primary || !isLoaded(primary)) {
-        // No usable primary: nothing to route, leave the turn alone.
+        // No usable primary: the turn's own model may still work in parallel.
+        if (requested && (!secondary || !isLoaded(secondary) || requested !== secondary)) return selfPlan(requested, 'no primary model configured');
         return alone('no primary model configured');
     }
     // Only take over a turn that was aimed at this pair.
     if (requested && requested !== primary && requested !== secondary) {
-        return alone(`the turn names a third model (${requested})`);
+        return selfPlan(requested, `the turn names a third model (${requested})`);
     }
     const soloOn = wantsSecondary ? secondary : primary;
 
-    if (!secondary || secondary === primary) return alone('no secondary model configured', soloOn);
-    if (!isLoaded(secondary)) return alone('the secondary model is not loaded', soloOn);
+    if (!secondary || secondary === primary) return selfPlan(soloOn, 'no secondary model configured');
+    if (!isLoaded(secondary)) return selfPlan(soloOn, 'the secondary model is not loaded');
     if (m === 'off') return alone('the secondary is switched off', soloOn);
     // THE fast path: an easy turn never reaches the slower model — in 'always'
     // too. "Every turn" means every turn with real work in it; a greeting, a
@@ -1363,10 +1386,14 @@ function buildArtifactLegworkTask({ userText, leadModel, inventory = [], leadSte
     ].join('\n');
 }
 
-function buildLeadPrelude({ assistantModel, maxParallel, artifact = false, userAsked = false, researchDemanded = false }) {
+function buildLeadPrelude({ assistantModel, maxParallel, artifact = false, userAsked = false, researchDemanded = false, self = false, poolModels = [] }) {
     const who = assistantModel ? `the faster model (${assistantModel})` : 'the faster model';
+    const others = (poolModels || []).filter(n => n && n !== assistantModel);
+    const opening = self
+        ? `PARALLEL AGENTS — YOU LEAD. You write the final answer; background copies of your own model run jobs for you in spare slots${others.length ? ` (and on ${others.join(', ')})` : ''}${maxParallel > 1 ? ` — ${maxParallel} at once, more queue` : ''}. They are your assistant: \`ask_assistant\` and \`await_assistant\` below refer to them. The user sees only your answer.`
+        : `TWO MODELS — YOU LEAD. You are the stronger model and you write the final answer; ${who} is your assistant and runs jobs in the background${others.length ? ` (spare slots on ${others.join(', ')} take jobs too)` : ''}${maxParallel > 1 ? ` (${maxParallel} at once, more queue)` : ''}. The user sees only your answer.`;
     return [
-        `TWO MODELS — YOU LEAD. You are the stronger model and you write the final answer; ${who} is your assistant and runs jobs in the background${maxParallel > 1 ? ` (${maxParallel} at once, more queue)` : ''}. The user sees only your answer.`,
+        opening,
         ...(researchDemanded ? ['THE USER ASKED FOR WEB RESEARCH: searching and reading sources is required on this turn — hand the searches to your assistant as jobs so they run while you work, and do not conclude after a single search. Skip only a search the user forbade.'] : []),
         ...(userAsked ? ['THE USER\'S INSTRUCTIONS ASK YOU TO USE YOUR ASSISTANT: hand every independent lookup or piece of legwork to it rather than doing those steps yourself.'] : []),
         `HAND OFF with \`ask_assistant\` ({name, task} each — it returns at once and each report is delivered into your context when it lands): work that takes several steps and does not depend on what you are writing — a search plus reading the pages that answer it, comparing sources, checking current versions, prices, dates or docs, or analysing one part of files already in /workspace (an archive, a group of binaries, a folder of scripts; no web search needed for that).`,

@@ -39,7 +39,7 @@
 //
 // Pure helpers only — server.js owns the wiring.
 
-const ROLE_KEYS = ['rolePrimaryModel', 'roleSecondaryModel', 'roleMode', 'roleFirstPass', 'roleLegwork', 'roleReview', 'roleCheckWorkers'];
+const ROLE_KEYS = ['rolePrimaryModel', 'roleSecondaryModel', 'roleMode', 'roleFirstPass', 'roleLegwork', 'roleReview', 'roleCheckWorkers', 'roleAutoPair', 'roleSelfAgents', 'roleSpread'];
 const REVIEW_MODES = ['off', 'note', 'edit'];
 const CHECK_MODES = REVIEW_MODES;          // back-compat alias
 const MODES = ['off', 'auto', 'always'];
@@ -102,6 +102,9 @@ function sanitizeSystemRoles(input) {
         legwork: bool(o.legwork, true),
         review: reviewMode(o.review, 'off'),
         checkWorkers: bool(o.checkWorkers, false),
+        autoPair: bool(o.autoPair, true),
+        selfAgents: bool(o.selfAgents, true),
+        spread: bool(o.spread, true),
     };
 }
 
@@ -128,7 +131,7 @@ function migrateLegacyPrefs(p) {
  * dropped, and a secondary that IS the primary is dropped too — one model
  * cannot hand work to itself.
  */
-function resolveModelRoles({ body, prefs, system, running, targetModel } = {}) {
+function resolveModelRoles({ body, prefs, system, running, runningInfo, targetModel } = {}) {
     const runningSet = Array.isArray(running) ? new Set(running) : null;
     const fromBody = body && body.modelRoles && typeof body.modelRoles === 'object'
         ? migrateLegacyRoles(body.modelRoles) : null;
@@ -147,12 +150,22 @@ function resolveModelRoles({ body, prefs, system, running, targetModel } = {}) {
     const legwork = bool(pick('legwork', 'roleLegwork', 'legwork'), true);
     const review = reviewMode(pick('review', 'roleReview', 'review'), 'off');
     const checkWorkers = bool(pick('checkWorkers', 'roleCheckWorkers', 'checkWorkers'), false);
+    const autoPair = bool(pick('autoPair', 'roleAutoPair', 'autoPair'), true);
+    const selfAgents = bool(pick('selfAgents', 'roleSelfAgents', 'selfAgents'), true);
+    const spread = bool(pick('spread', 'roleSpread', 'spread'), true);
     if (runningSet) {
         if (primary && !runningSet.has(primary)) primary = '';
         if (secondary && !runningSet.has(secondary)) secondary = '';
     }
     // The pair exists for TWO DIFFERENT models. One model (even with several
     // parallel slots) handing work to itself is pure added latency.
+    // Nothing configured and two or more different models loaded: pick the
+    // pair from what is running (the strongest leads, the fastest assists).
+    let auto = false;
+    if (!primary && !secondary && autoPair && mode !== 'off' && Array.isArray(runningInfo)) {
+        const pair = suggestPair(runningInfo);
+        if (pair) { primary = pair.primary; secondary = pair.secondary; auto = true; }
+    }
     const effectivePrimary = primary || clean(targetModel) || '';
     let sameModel = false;
     if (secondary && effectivePrimary && secondary === effectivePrimary) { secondary = ''; sameModel = true; }
@@ -167,9 +180,107 @@ function resolveModelRoles({ body, prefs, system, running, targetModel } = {}) {
         legwork,
         review,
         checkWorkers,
-        source,
+        autoPair,
+        selfAgents,
+        spread,
+        source: auto ? 'auto' : source,
         sameModel,
     };
+}
+
+// ── Agent setup ─────────────────────────────────────────────────────────────
+// Parameter count from a model name ("Qwen4-35B-A3B" → 35, "Qwen3.8-27B" → 27,
+// "Flash-Next" → null). The TOTAL size, not the active experts.
+function paramsOf(name) {
+    const m = String(name || '').match(/(?:^|[-_.\s])(\d+(?:\.\d+)?)[bB](?![a-z])/);
+    return m ? parseFloat(m[1]) : null;
+}
+
+// Which loaded model is the strong one and which the fast one. Size from the
+// name when both have one, else measured speed (slower = bigger), else slots
+// (more parallel slots = the everyday model).
+function rankStrength(models) {
+    return [...models].sort((a, b) => {
+        const pa = paramsOf(a.name), pb = paramsOf(b.name);
+        if (pa != null && pb != null && pa !== pb) return pb - pa;
+        const sa = Number(a.tokensPerSecond) || 0, sb = Number(b.tokensPerSecond) || 0;
+        if (sa && sb && Math.abs(sa - sb) / Math.max(sa, sb) > 0.15) return sa - sb;
+        return (a.slots || 1) - (b.slots || 1) || String(a.name).localeCompare(String(b.name));
+    });
+}
+
+/** The pair to use when none is configured: strongest leads, the fastest of the rest assists. */
+function suggestPair(models) {
+    const list = (Array.isArray(models) ? models : []).filter(m => m && m.name);
+    const uniq = [...new Map(list.map(m => [m.name, m])).values()];
+    if (uniq.length < 2) return null;
+    const ranked = rankStrength(uniq);
+    const secondary = ranked[0].name;
+    const rest = ranked.slice(1).sort((a, b) => (Number(b.tokensPerSecond) || 0) - (Number(a.tokensPerSecond) || 0)
+        || (paramsOf(a.name) ?? 999) - (paramsOf(b.name) ?? 999));
+    return { primary: rest[0].name, secondary };
+}
+
+/**
+ * Lanes for background jobs: the assistant's slots first, then (spread) the
+ * spare slots of every other loaded model, the lead's own last. The lead keeps
+ * one slot for itself. `models` = [{name, slots, tokensPerSecond, ctx?}].
+ */
+function assistantPool({ assistant, lead, models, spread = true, minContext = 0 } = {}) {
+    const list = (Array.isArray(models) ? models : []).filter(m => m && m.name);
+    const by = new Map(list.map(m => [m.name, m]));
+    const lanesOf = (m) => Math.max(0, (m.slots || 1) - (m.name === lead ? 1 : 0));
+    const okCtx = (m) => !minContext || !m.ctx || m.ctx >= minContext;
+    const out = [];
+    const a = by.get(assistant);
+    if (a && lanesOf(a) > 0) out.push({ name: a.name, lanes: lanesOf(a) });
+    if (spread) {
+        const others = list.filter(m => m.name !== assistant && m.name !== lead && okCtx(m) && lanesOf(m) > 0)
+            .sort((x, y) => (Number(y.tokensPerSecond) || 0) - (Number(x.tokensPerSecond) || 0));
+        for (const m of others) out.push({ name: m.name, lanes: lanesOf(m) });
+        const l = by.get(lead);
+        if (l && lead !== assistant && okCtx(l) && lanesOf(l) > 0) out.push({ name: l.name, lanes: lanesOf(l) });
+    }
+    return out;
+}
+
+/**
+ * What the loaded models will do, for the Models page card and the logs.
+ * kind: none | solo | self | pair | multi.
+ */
+function describeAgentSetup({ roles, models } = {}) {
+    const r = roles || {};
+    const list = (Array.isArray(models) ? models : []).filter(m => m && m.name);
+    const totalSlots = list.reduce((a, m) => a + (m.slots || 1), 0);
+    const workerLanes = list.reduce((a, m) => a + (m.slots || 1), 0);
+    if (!list.length) return { kind: 'none', models: [], totalSlots: 0, workerLanes: 0, jobLanes: 0, lead: null, assistant: null, pool: [] };
+    const names = new Set(list.map(m => m.name));
+    let primary = r.primary && names.has(r.primary) ? r.primary : null;
+    let secondary = r.secondary && names.has(r.secondary) ? r.secondary : null;
+    let auto = false;
+    if (!primary && !secondary && r.autoPair !== false && r.mode !== 'off') {
+        const pair = suggestPair(list);
+        if (pair) { primary = pair.primary; secondary = pair.secondary; auto = true; }
+    }
+    const pairOn = !!(primary && secondary && primary !== secondary && r.mode !== 'off');
+    if (pairOn) {
+        const pool = assistantPool({ assistant: primary, lead: secondary, models: list, spread: r.spread !== false });
+        const jobLanes = pool.reduce((a, p) => a + p.lanes, 0);
+        return {
+            kind: list.length > 2 ? 'multi' : 'pair', auto, models: list, totalSlots, workerLanes,
+            lead: secondary, assistant: primary, everyday: primary, pool, jobLanes,
+        };
+    }
+    // One model in play: it can still run its own background jobs in spare slots.
+    const solo = primary || (list.length === 1 ? list[0].name : rankStrength(list)[0].name);
+    const m = list.find(x => x.name === solo) || list[0];
+    const selfOn = r.selfAgents !== false && r.mode !== 'off' && (m.slots || 1) >= 2;
+    if (selfOn) {
+        const pool = assistantPool({ assistant: m.name, lead: m.name, models: list, spread: r.spread !== false });
+        return { kind: 'self', auto: false, models: list, totalSlots, workerLanes, lead: m.name, assistant: m.name, everyday: m.name, pool, jobLanes: pool.reduce((a, p) => a + p.lanes, 0) };
+    }
+    return { kind: 'solo', auto: false, models: list, totalSlots, workerLanes, lead: m.name, assistant: null, everyday: m.name, pool: [], jobLanes: 0,
+        why: r.mode === 'off' ? 'off' : (m.slots || 1) < 2 ? 'one_slot' : 'self_off' };
 }
 
 const REVIEW_FORMAT =
@@ -405,4 +516,9 @@ module.exports = {
     formatReviewAddendum,
     summarizeToolChips,
     assignWorkerModels,
+    paramsOf,
+    rankStrength,
+    suggestPair,
+    assistantPool,
+    describeAgentSetup,
 };

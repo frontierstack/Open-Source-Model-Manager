@@ -295,6 +295,13 @@ function handoffRows({ handoff, toolCalls, now, startsRef }) {
 // per background job so the queue the two models pass back and forth is
 // visible while it happens. It disappears with the turn; the durable record
 // lives on the `first_pass` / `ask_assistant` chips in the finished message.
+// What to call the team on a turn: one model running copies of itself in
+// spare slots, a pair, or several models sharing the jobs.
+function teamLabel(names, live) {
+    const n = new Set((names || []).filter(Boolean)).size;
+    const base = n <= 1 ? 'Parallel agents' : n === 2 ? 'Two models' : `${n} models`;
+    return live ? `${base} working` : base;
+}
 function handoffSummary(rows) {
     const jobs = rows.filter(r => r.indent);
     const running = jobs.filter(r => !r.done).length;
@@ -329,6 +336,7 @@ function HandoffTimeline({ rows }) {
 function HandoffRows({ rows }) {
     const [open, setOpen] = useState(true);
     if (!rows.length) return null;
+    const label = teamLabel(rows.map(r => r.model), true);
     const summary = handoffSummary(rows);
     return (
         <div className={`msg-turn msg-turn--live${open ? '' : ' is-collapsed'}`} aria-live="polite">
@@ -340,7 +348,7 @@ function HandoffRows({ rows }) {
                 aria-label={open ? 'Collapse live two-model activity' : 'Expand live two-model activity'}
             >
                 <ChevronDown strokeWidth={2} />
-                <span className="msg-turn-label">Two models working</span>
+                <span className="msg-turn-label">{label}</span>
                 {summary.length > 0 && <span className="msg-turn-totals">{summary.join(' \u00b7 ')}</span>}
             </button>
             {open && <HandoffTimeline rows={rows} />}
@@ -405,9 +413,9 @@ function exchangeSteps(toolCalls, review) {
                     : planned
                         ? (() => {
                             const n = (Array.isArray(r.proposedJobs) && r.proposedJobs.length) || Number((String(tc.purpose || '').match(/^Planned (\d+)/i) || [])[1]) || 0;
-                            return `planned ${n ? `${n} background lookup${n === 1 ? '' : 's'}` : 'background lookups'}${to ? ` for ${shortModel(to)}` : ''}`;
+                            return `planned ${n ? `${n} background lookup${n === 1 ? '' : 's'}` : 'background lookups'}${to && to !== (tc.model || r.model) ? ` for ${shortModel(to)}` : ''}`;
                         })()
-                        : `prepared a brief${to ? ` for ${shortModel(to)}` : ''}`,
+                        : `prepared a brief${to && to !== (tc.model || r.model) ? ` for ${shortModel(to)}` : ''}`,
                 detail: subject,
                 meta: extras.join(' \u00b7 '),
                 seconds: typeof r.seconds === 'number' ? r.seconds : (typeof tc.durationMs === 'number' ? tc.durationMs / 1000 : undefined),
@@ -420,15 +428,21 @@ function exchangeSteps(toolCalls, review) {
             const asked = {};
             const reqs = (tc.args && (tc.args.requests || tc.args.tasks)) || [];
             if (Array.isArray(reqs)) for (const r of reqs) if (r && r.name) asked[r.name] = r.task;
-            const to = jobs.length ? jobs[0].model : undefined;
+            const jobModels = [...new Set(jobs.map(j => j.model).filter(Boolean))];
+            const to = jobModels.length === 1 ? jobModels[0] : undefined;
             const n = jobs.length || (Array.isArray(reqs) ? reqs.length : 0);
+            // Who ran them: copies of the same model in spare slots, one other
+            // model, or several models sharing the batch.
+            const where = jobModels.length > 1 ? ` across ${jobModels.length} models`
+                : to && to === tc.model ? ' to parallel agents'
+                    : to ? ` to ${shortModel(to)}` : '';
             steps.push({
                 key: `aa${steps.length}`,
                 kind: 'delegate',
                 from: tc.model,
                 to,
                 text: n
-                    ? `delegated ${n} ${tc.args && tc.args.followUp ? 'follow-up ' : ''}task${n === 1 ? '' : 's'}${to ? ` to ${shortModel(to)}` : ''}`
+                    ? `delegated ${n} ${tc.args && tc.args.followUp ? 'follow-up ' : ''}task${n === 1 ? '' : 's'}${where}`
                     : 'handed work to the other model',
                 jobs: jobs.map(j => ({ ...j, task: asked[j.name] })),
             });
@@ -509,7 +523,7 @@ function exchangeSummary(steps) {
     if (jobs.length) totals.push(`${jobs.length} task${jobs.length === 1 ? '' : 's'} delegated${batches > 1 ? ` in ${batches} batches` : ''}`);
     if (calls) totals.push(`${calls} call${calls === 1 ? '' : 's'}`);
     if (jobSecs >= 1) totals.push(fmtSecs(jobSecs));
-    return { lead, assistant, totals };
+    return { lead, assistant, totals, label: teamLabel([lead, assistant, ...jobs.map(j => j.model)]) };
 }
 function PairPill({ name, lead, assistant }) {
     if (!name) return null;
@@ -544,9 +558,9 @@ function ExchangeTimeline({ steps, lead, assistant }) {
 function ExchangePanel({ steps }) {
     const [open, setOpen] = useState(true);
     if (!steps.length) return null;
-    const { lead, assistant, totals } = exchangeSummary(steps);
+    const { lead, assistant, totals, label } = exchangeSummary(steps);
     return (
-        <section className={`msg-turn${open ? '' : ' is-collapsed'}`} aria-label="Two models on this turn">
+        <section className={`msg-turn${open ? '' : ' is-collapsed'}`} aria-label={`${label} on this turn`}>
             <button
                 type="button"
                 className="msg-turn-head msg-turn-toggle"
@@ -555,7 +569,7 @@ function ExchangePanel({ steps }) {
                 aria-label={open ? 'Collapse two-model details' : 'Expand two-model details'}
             >
                 <ChevronDown strokeWidth={2} />
-                <span className="msg-turn-label">Two models on this turn</span>
+                <span className="msg-turn-label">{label} on this turn</span>
                 <PairPills lead={lead} assistant={assistant} />
                 {totals.length > 0 && <span className="msg-turn-totals">{totals.join(' \u00b7 ')}</span>}
             </button>
@@ -568,8 +582,8 @@ function PairPills({ lead, assistant }) {
     return (
         <span className="msg-turn-pair">
             <PairPill name={lead} lead={lead} assistant={assistant} />
-            {lead && assistant && <span className="msg-turn-muted" aria-hidden="true">+</span>}
-            <PairPill name={assistant} lead={lead} assistant={assistant} />
+            {lead && assistant && lead !== assistant && <span className="msg-turn-muted" aria-hidden="true">+</span>}
+            {assistant !== lead && <PairPill name={assistant} lead={lead} assistant={assistant} />}
         </span>
     );
 }
@@ -647,7 +661,7 @@ function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair }
             <SmoothCollapse open={open}>{() => (<>
             {pair && pair.body && (
                 <div className="msg-work-section">
-                    <div className="msg-work-sublabel">{isStreaming ? 'Two models working' : 'Two models'}</div>
+                    <div className="msg-work-sublabel">{pair.label || (isStreaming ? 'Two models working' : 'Two models')}</div>
                     {pair.body}
                 </div>
             )}
@@ -827,16 +841,16 @@ export default React.memo(function ChatMessage({
         if (isStreaming) {
             if (!liveRows.length) return null;
             const a = handoffActors(handoff) || {};
-            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), body: <HandoffTimeline rows={liveRows} /> };
+            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), label: teamLabel([a.lead, a.assistant, ...liveRows.map(r => r.model)], true), body: <HandoffTimeline rows={liveRows} /> };
         }
         const steps = exchangeSteps(toolCalls, review);
         if (!steps.length) return null;
-        const { lead, assistant } = exchangeSummary(steps);
+        const { lead, assistant, label } = exchangeSummary(steps);
         // The header already carries steps/calls/time; only the delegation
         // count is new information (the full totals stay on the timeline).
         const jobs = steps.reduce((n, st) => n + (st.jobs || []).length, 0);
         const totals = jobs ? [`${jobs} task${jobs === 1 ? '' : 's'} delegated`] : [];
-        return { lead, assistant, totals, body: <ExchangeTimeline steps={steps} lead={lead} assistant={assistant} /> };
+        return { lead, assistant, totals, label, body: <ExchangeTimeline steps={steps} lead={lead} assistant={assistant} /> };
     })();
     const answerText = notesLayout ? split.answer : displayContent;
 

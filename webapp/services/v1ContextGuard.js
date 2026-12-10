@@ -57,7 +57,10 @@ function effectiveContextSize(instance) {
     const cfg = instance?.config || {};
     const ctx = cfg.contextSize || cfg.maxModelLen || 0;
     if (!ctx) return 0;
-    if (instance?.backend !== 'sglang' && instance?.backend !== 'vllm') {
+    // llama.cpp splits n_ctx across --parallel slots. sglang/vLLM share one
+    // paged pool, and Strata gives EVERY slot the full context (`--max-ctx`
+    // is per request; 4 × 128K on Qwen4), so those are not divided.
+    if (instance?.backend !== 'sglang' && instance?.backend !== 'vllm' && instance?.backend !== 'strata') {
         const slots = parseInt(cfg.parallelSlots, 10) || 1;
         if (slots > 1) return Math.floor(ctx / slots);
     }

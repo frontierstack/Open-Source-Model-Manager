@@ -1445,6 +1445,14 @@ function parseTextualToolCall(text) {
     };
 }
 
+// Stray tool-call markup left in reasoning text after the extractor (a block
+// split by the backend's reasoning parser): whole lines that are only tags.
+function stripToolCallFragments(text) {
+    if (!text || !/<\/?(?:tool_call|function|parameter)\b/.test(text)) return text;
+    return text
+        .replace(/^[ \t]*<\/?(?:tool_call|function(?:=[\w.-]+)?|parameter(?:=[\w.-]+)?)>[ \t]*(?:\r?\n|$)/gm, '')
+        .replace(/<\/?(?:tool_call|function(?:=[\w.-]+)?|parameter(?:=[\w.-]+)?)>/g, '');
+}
 function makeTextualToolCallExtractor() {
     let buf = '';          // pending content held back from the client
     let inBlock = false;   // currently between <tool_call> and </tool_call>
@@ -17562,7 +17570,7 @@ async function resolvePiPairRoles(req) {
     const running = piRunningModelNames();
     const prefs = await getChatPrefsForUser(req.user?.id || req.userId || null);
     const base = { body: {}, prefs, system: systemModelRoles };
-    const roles = modelRolesSvc.resolveModelRoles({ ...base, running });
+    const roles = modelRolesSvc.resolveModelRoles({ ...base, running, runningInfo: agentModelsInfo() });
     // resolveModelRoles BLANKS a role whose model is not currently loaded, so a
     // configured pair with one model unloaded is indistinguishable from "no pair
     // configured" in `roles` alone. Resolve again WITHOUT the running filter to
@@ -20789,6 +20797,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     prefs: await getChatPrefsForUser(req.user?.id || null),
                     system: systemModelRoles,
                     running: runningNames,
+                    runningInfo: agentModelsInfo(),
                 });
                 const askText = latestUserAskFromBody(inputMessages, message);
                 // An image part or an upload the client passed by id counts as
@@ -20813,7 +20822,10 @@ const chatStreamHandlerInner = async (req, res) => {
                         try { const row = pairRoles.secondary && chatCapacity().models.find(x => x.name === pairRoles.secondary); return !!(row && row.free <= 0); }
                         catch (_) { return false; }
                     })(),
+                    slotsOf: (n) => { try { return modelSlotCount(modelInstances.get(n)); } catch (_) { return 1; } },
                 });
+                handoff.spread = pairRoles.spread !== false;
+                if (pairRoles.source === 'auto' && handoff.engaged && !handoff.self) console.log(`[Chat Stream] Roles: no pair configured — picked ${pairRoles.secondary} to lead and ${pairRoles.primary} to assist from the loaded models`);
                 // What the pair should do beyond web lookups: an analysis of
                 // supplied files (an upload, or files extracted in an earlier
                 // turn) splits into independent parts, and the user's chosen
@@ -20854,7 +20866,9 @@ const chatStreamHandlerInner = async (req, res) => {
                     handoff = { ...handoff, engaged: false, firstPass: false, legwork: false, reason: 'primary model disappeared' };
                 }
                 if (handoff.engaged) {
-                    console.log(`[Chat Stream] Secondary took the lead (${handoff.reason}): ${handoff.secondary} writes the answer, ${handoff.primary} assists (` +
+                    console.log((handoff.self
+                        ? `[Chat Stream] Parallel agents (${handoff.reason}): ${handoff.secondary} writes the answer, its spare slots run background jobs (`
+                        : `[Chat Stream] Secondary took the lead (${handoff.reason}): ${handoff.secondary} writes the answer, ${handoff.primary} assists (`) +
                         [handoff.firstPass ? 'first pass' : null, handoff.legwork ? 'legwork' : null].filter(Boolean).join(' + ') + ')');
                 }
             } catch (e) {
@@ -21321,11 +21335,12 @@ const chatStreamHandlerInner = async (req, res) => {
             // Lead framing goes after the shared prelude for the same
             // prompt-cache reason the worker framing does.
             if (handoff.engaged && handoff.legwork) {
-                prelude = `${prelude}\n\n${leadHandoff.buildLeadPrelude({ assistantModel: handoff.primary, maxParallel: effectiveAssistantParallel(handoff.primary), artifact: !!handoff.artifact, userAsked: !!handoff.userAskedDelegation, researchDemanded: !!handoff.researchDemanded })}`;
+                const poolCtx = { model: targetModel, assistantSpread: handoff.spread !== false };
+                prelude = `${prelude}\n\n${leadHandoff.buildLeadPrelude({ assistantModel: handoff.primary, maxParallel: effectiveAssistantParallel(handoff.primary, undefined, poolCtx), artifact: !!handoff.artifact, userAsked: !!handoff.userAskedDelegation, researchDemanded: !!handoff.researchDemanded, self: !!handoff.self, poolModels: assistantPoolFor(handoff.primary, targetModel, handoff.spread !== false).map(p => p.name) })}`;
             } else if (assistantModelForTurn && req.delegate) {
                 prelude = `${prelude}\n${leadHandoff.buildJobPartnerLine({ partnerModel: assistantModelForTurn, maxJobs: req.delegate.assistantMaxJobs || ASSISTANT_JOB_MAX_JOBS })}`;
             } else if (assistantModelForTurn) {
-                prelude = `${prelude}\n\n${leadHandoff.buildPartnerPrelude({ partnerModel: assistantModelForTurn, partnerIsStronger: assistantModelForTurn === handoff.secondaryLoaded, maxParallel: effectiveAssistantParallel(assistantModelForTurn) })}`;
+                prelude = `${prelude}\n\n${leadHandoff.buildPartnerPrelude({ partnerModel: assistantModelForTurn, partnerIsStronger: assistantModelForTurn === handoff.secondaryLoaded, maxParallel: effectiveAssistantParallel(assistantModelForTurn, undefined, { model: targetModel, assistantSpread: handoff.spread !== false }) })}`;
             }
             // With thinking ON the model does its "I found X, now checking Y"
             // narration inside the reasoning trace — which the chat collapses
@@ -22834,6 +22849,9 @@ const chatStreamHandlerInner = async (req, res) => {
             //   job → the other one : a job running on one model may hand the
             //                         other ONE level of work (req.delegate.assistantModel)
             assistantModel: assistantModelForTurn,
+            // Hybrid job pool (top-level turns only): jobs may also take spare
+            // slots on the other loaded models and the lead's own.
+            assistantSpread: (!req.delegate && assistantModelForTurn) ? (handoff.spread !== false) : undefined,
             _assistantJobs: assistantModelForTurn ? new Map() : null,
             assistantMaxJobs: (req.delegate && req.delegate.assistantMaxJobs) || null,
             assistantMaxParallel: (req.delegate && req.delegate.assistantMaxParallel) || null,
@@ -23692,7 +23710,7 @@ const chatStreamHandlerInner = async (req, res) => {
                 // follow-up behind running jobs just waits (measured 22-34 s),
                 // and its proposal call itself would take a job's slot.
                 const fq = toolCtx._assistantJobs._queue;
-                if (fq ? (fq.freeSlots() <= 0 || all.some(j => j.status === 'queued')) : all.filter(j => j.status === 'running').length >= effectiveAssistantParallel(toolCtx.assistantModel)) return;
+                if (fq ? (fq.freeSlots() <= 0 || all.some(j => j.status === 'queued')) : all.filter(j => j.status === 'running').length >= effectiveAssistantParallel(toolCtx.assistantModel, undefined, toolCtx)) return;
                 const assistant = toolCtx.assistantModel;
                 const lead = targetModel;
                 followUpInFlight = true;
@@ -23869,7 +23887,7 @@ const chatStreamHandlerInner = async (req, res) => {
                         messages: [{ role: 'user', content: leadHandoff.buildArtifactLegworkTask({
                             userText: latestUserText, leadModel: lead, inventory, leadSteps,
                             jobs: all.map(j => ({ name: j.name, task: j.task, status: j.status })),
-                            maxJobs: Math.min(HANDOFF_FOLLOWUP_JOBS, Math.max(1, effectiveAssistantParallel(assistant))),
+                            maxJobs: Math.min(HANDOFF_FOLLOWUP_JOBS, Math.max(1, effectiveAssistantParallel(assistant, undefined, toolCtx))),
                             context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '',
                             instructions: handoff.userInstructions || '',
                         }) }],
@@ -24084,7 +24102,7 @@ const chatStreamHandlerInner = async (req, res) => {
                         // user's explicit rule.
                         const items = proposed.slice(0, handoff.userAskedDelegation
                             ? HANDOFF_AUTO_JOBS
-                            : Math.min(HANDOFF_AUTO_JOBS, effectiveAssistantParallel(handoff.primary)));
+                            : Math.min(HANDOFF_AUTO_JOBS, effectiveAssistantParallel(handoff.primary, undefined, toolCtx)));
                         try {
                             // Open the queue chip FIRST so the jobs' own
                             // `assistant_progress` frames can patch it live —
@@ -24666,6 +24684,13 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // Buffer state resets between rounds so a stray open tag in
             // round N doesn't bleed into round N+1.
             const textualToolCallExtractor = makeTextualToolCallExtractor();
+            // A thinking model sometimes writes its tool call INSIDE the
+            // reasoning (Qwen4 on Strata: "<tool_call><function=fetch_url>…"
+            // then "Let's wrap up"). It never reached the tool parser, and the
+            // raw XML showed in the Thinking panel. Pull those blocks out of the
+            // reasoning stream; if the round ends with no real call, run them.
+            const reasoningToolCallExtractor = makeTextualToolCallExtractor();
+            const reasoningToolCalls = [];
             let trimAfterThought = false;
             // Per-round reasoning-loop detector (granularity cursor resets each
             // round) + a per-round AbortController. On a detected loop we abort
@@ -25034,6 +25059,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                             // leak as literal text when the model de-rails.
                                             let rawContent = scrubHarmonyTokens(delta.content || '');
                                             let reasoning = scrubHarmonyTokens(delta.reasoning_content || delta.reasoning || '');
+                                            if (reasoning) {
+                                                const rx = reasoningToolCallExtractor(reasoning);
+                                                reasoning = stripToolCallFragments(rx.passthrough);
+                                                if (rx.blocks.length) reasoningToolCalls.push(...rx.blocks);
+                                            }
                                             // When the user loaded the model with disableThinking=true
                                             // but the model still emits reasoning (the /no_think
                                             // prefix only works on Qwen3/DeepSeek-R1, and even there
@@ -25368,6 +25398,32 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // back to handle a split open tag, and discards any
                         // unclosed <tool_call> block (model abandoned the call).
                         const drained = textualToolCallExtractor.flush();
+                        {
+                            const rDrained = reasoningToolCallExtractor.flush();
+                            const rTail = stripToolCallFragments(rDrained.passthrough || '');
+                            if (rTail && !hideReasoning) {
+                                fullReasoning += rTail;
+                                if (clientConnected) {
+                                    try { res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning: rTail }, index: 0 }] })}\n\n`); } catch (_) { clientConnected = false; }
+                                }
+                            }
+                            // Calls written only in the thinking: run them when the
+                            // round made no real call and wrote no answer (a call
+                            // the model merely considered, followed by an answer,
+                            // is left alone).
+                            const roundText = (fullResponse.slice(roundContentStart) + (drained.passthrough || '')).trim();
+                            if (reasoningToolCalls.length && !accumulatedToolCalls.length && roundText.length < 400) {
+                                for (const tc of reasoningToolCalls.slice(0, 8)) {
+                                    accumulatedToolCalls.push(tc);
+                                    if (clientConnected) {
+                                        try { res.write(`data: ${JSON.stringify({ type: 'tool_call_delta', tool_calls: [{ index: accumulatedToolCalls.length - 1, id: tc.id, type: tc.type, function: tc.function }] })}\n\n`); } catch (_) { clientConnected = false; }
+                                    }
+                                }
+                                console.log(`[Chat Stream] ${reasoningToolCalls.length} tool call(s) were written inside the thinking with no real call — running them: ${reasoningToolCalls.map(t => t.function && t.function.name).join(', ')}`);
+                            } else if (reasoningToolCalls.length) {
+                                console.log(`[Chat Stream] Dropped ${reasoningToolCalls.length} tool call(s) written inside the thinking (the round ${accumulatedToolCalls.length ? 'made real calls' : 'wrote an answer'})`);
+                            }
+                        }
                         if (drained.passthrough) {
                             fullResponse += drained.passthrough;
                             if (clientConnected && !holdClientContent) {
@@ -25699,7 +25755,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // plain lookups onto the slower, stronger partner of a solo
                 // primary turn would cost time, not save it.
                 if (!handoff.engaged && toolCtx.assistantModel === handoff.secondaryLoaded) return null;
-                if (!leadHandoff.isRetrievalShaped(latestUserText) || effectiveAssistantParallel(toolCtx.assistantModel) < 2) return null;
+                if (!leadHandoff.isRetrievalShaped(latestUserText) || effectiveAssistantParallel(toolCtx.assistantModel, undefined, toolCtx) < 2) return null;
                 if (!askTokensForNudge) { try { askTokensForNudge = loopGuard.queryTokens(latestUserText || ''); } catch (_) { askTokensForNudge = new Set(); } }
                 let searched = 0;
                 for (const c of (calls || [])) {
@@ -25746,7 +25802,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     return `• "${j.name}" (${j.id}, ${j.seconds}s)${files.length ? ` — wrote ${files.join(', ')}` : ''}:\n${body}`;
                 });
                 const stillRunning = [...jobs.values()].filter(assistantQueue.isPending);
-                const freeSlots = jobs._queue ? jobs._queue.freeSlots() : Math.max(0, effectiveAssistantParallel(toolCtx.assistantModel) - stillRunning.filter(j => j.status === 'running').length);
+                const freeSlots = jobs._queue ? jobs._queue.freeSlots() : Math.max(0, effectiveAssistantParallel(toolCtx.assistantModel, undefined, toolCtx) - stillRunning.filter(j => j.status === 'running').length);
                 const budgetLeft = Math.max(0, (toolCtx.assistantMaxJobs || ASSISTANT_MAX_JOBS) - jobs.size);
                 logChatActivity(`Assistant: delivered ${ready.length} finished job(s) to ${targetModel}${stillRunning.length ? `, ${stillRunning.length} still running` : ''}`);
                 console.log(`[Chat Stream] Hand-off: delivered ${ready.length} assistant result(s) to ${targetModel} — ${ready.map(j => `"${j.name}" (${j.status})`).join(', ')}${stillRunning.length ? `; ${stillRunning.length} still running` : ''}`);
@@ -29788,10 +29844,41 @@ async function screenDuplicateJob(jobs, job, model, ctx = null) {
 // they used ASSISTANT_MAX_PARALLEL=3 while the queue ran 2, so follow-ups were
 // proposed with no slot free and waited 22-34 s, and the lead was told it had
 // "1 free slot" when it had none.
-function effectiveAssistantParallel(model, want = ASSISTANT_MAX_PARALLEL) {
+function effectiveAssistantParallel(model, want = ASSISTANT_MAX_PARALLEL, ctx = null) {
+    // Hybrid pool (a turn ctx that says how jobs may spread): the assistant's
+    // slots, then spare slots on the other loaded models, the lead keeping one.
+    if (ctx && ctx.assistantSpread !== undefined && !(ctx.assistantMaxParallel > 0)) {
+        const pool = assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false);
+        const lanes = pool.reduce((a, p) => a + p.lanes, 0);
+        return Math.max(1, Math.min(Math.max(want, ASSISTANT_POOL_MAX_PARALLEL), lanes || 1));
+    }
     let slots = 0;
     try { slots = modelSlotCount(modelInstances.get(model)) || 0; } catch (_) { slots = 0; }
     return slots > 0 ? Math.max(1, Math.min(want, slots)) : want;
+}
+// Jobs across every loaded model at once (the hybrid setup) — capped here.
+const ASSISTANT_POOL_MAX_PARALLEL = Math.max(1, parseInt(process.env.ASSISTANT_POOL_MAX_PARALLEL || '6', 10) || 6);
+// Loaded models as the role planner sees them.
+function agentModelsInfo() {
+    return chatCapacity().models.map(m => ({ name: m.name, slots: m.slots, busy: m.busy, tokensPerSecond: m.tokensPerSecond || null, ctx: modelContextFor(m.name) }));
+}
+function assistantPoolFor(assistant, lead, spread = true) {
+    try {
+        return modelRolesSvc.assistantPool({ assistant, lead, models: agentModelsInfo(), spread, minContext: WORKER_MIN_CONTEXT });
+    } catch (_) { return assistant ? [{ name: assistant, lanes: 1 }] : []; }
+}
+// The pool model to start the next job on: the first with a lane free, counting
+// this turn's own jobs that have not reached the backend's busy count yet.
+function pickPoolModel(pool, jobs, lead, self = null) {
+    const cap = new Map(chatCapacity().models.map(m => [m.name, m]));
+    for (const p of pool) {
+        const row = cap.get(p.name);
+        if (!row) continue;
+        const ours = [...jobs.values()].filter(j => j !== self && j.status === 'running' && j.model === p.name).length + (p.name === lead ? 1 : 0);
+        const used = Math.max(row.busy || 0, ours);
+        if (used < (row.slots || 1)) return p.name;
+    }
+    return null;
 }
 
 // origin: 'brief' (auto-started from the first pass), 'lead' (ask_assistant),
@@ -29812,14 +29899,26 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
         // on a 2-slot llama.cpp model only queues inside llama-server, where it
         // looks "running" while doing nothing and slows the other two.
         jobs._queue = assistantQueue.createAssistantQueue({
-            maxParallel: effectiveAssistantParallel(model, ctx.assistantMaxParallel || ASSISTANT_MAX_PARALLEL),
+            maxParallel: effectiveAssistantParallel(model, ctx.assistantMaxParallel || ASSISTANT_MAX_PARALLEL, ctx),
             // Other turns' jobs (a second conversation, a Pi task) use the same
-            // slots: start a queued job only when the model really has one free.
-            canStart: () => ((chatCapacity().models.find(m => m.name === model) || {}).free || 0) > 0,
+            // slots: start a queued job only when a pool model really has one free.
+            canStart: () => (ctx.assistantSpread !== undefined && !(ctx.assistantMaxParallel > 0))
+                ? !!pickPoolModel(assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false), jobs, ctx.model)
+                : ((chatCapacity().models.find(m => m.name === model) || {}).free || 0) > 0,
             maxJobs: ctx.assistantMaxJobs || ASSISTANT_MAX_JOBS,
             jobs,
             onChange: () => { if (typeof ctx.emitEvent === 'function') ctx.emitEvent(assistantProgressFrame(jobs, model, ctx._assistantChipId)); },
-            run: (job) => screenDuplicateJob(jobs, job, model, ctx).then((dup) => {
+            run: (job) => {
+                // Hybrid placement: the assistant first, then spare slots on the
+                // other loaded models (and the lead's own).
+                if ((!job.model || job.model === model) && ctx.assistantSpread !== undefined && !(ctx.assistantMaxParallel > 0)) {
+                    const pick = pickPoolModel(assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false), jobs, ctx.model, job);
+                    if (pick && pick !== model) {
+                        job.model = pick;
+                        console.log(`[Assistant] "${job.name}" runs on ${pick} (${model} has no free slot)`);
+                    }
+                }
+                return screenDuplicateJob(jobs, job, model, ctx).then((dup) => {
                 if (job.status === 'cancelled') return null;
                 if (dup) {
                     job.duplicateOf = dup.id;
@@ -29839,7 +29938,8 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     };
                 }
                 return runJob(job);
-            }),
+                });
+            },
         });
         function runJob(job) {
             {
@@ -30940,9 +31040,19 @@ app.get('/api/model-roles', requireAuth, async (req, res) => {
             // Measured decode speed — this is how a user tells which of two
             // loaded models is the big one (see probeModelSpeed).
             ...(sp ? { tokensPerSecond: Math.round(sp.decode * 10) / 10 } : {}),
+            busy: modelBusy.get(name) || 0,
+            ctx: modelContextFor(name),
+            params: modelRolesSvc.paramsOf(name),
+            backendLabel: inst && inst.backend,
         });
     }
-    res.json({ roles: systemModelRoles, running });
+    // What the loaded models will actually do with these roles (pair, one
+    // model running parallel agents, several models sharing jobs).
+    let setup = null;
+    try { setup = modelRolesSvc.describeAgentSetup({ roles: systemModelRoles, models: running }); } catch (_) { setup = null; }
+    let workerLanes = 0;
+    try { workerLanes = delegateCapacity({}).models.reduce((a, m) => a + (m.slots || 1), 0); } catch (_) { workerLanes = 0; }
+    res.json({ roles: systemModelRoles, running, setup: setup ? { ...setup, workerLanes, models: undefined } : null });
 });
 app.put('/api/model-roles', requireAdmin, async (req, res) => {
     try {
@@ -30954,7 +31064,7 @@ app.put('/api/model-roles', requireAdmin, async (req, res) => {
         }
         systemModelRoles = next;
         await saveSystemSettings();
-        console.log(`[model-roles] primary=${next.primary || '(composer)'} secondary=${next.secondary || '(none)'} mode=${next.mode} firstPass=${next.firstPass} legwork=${next.legwork} review=${next.review} checkWorkers=${next.checkWorkers} by ${req.user?.username || req.userId || 'admin'}`);
+        console.log(`[model-roles] primary=${next.primary || '(auto)'} secondary=${next.secondary || '(auto)'} mode=${next.mode} firstPass=${next.firstPass} legwork=${next.legwork} review=${next.review} checkWorkers=${next.checkWorkers} autoPair=${next.autoPair} selfAgents=${next.selfAgents} spread=${next.spread} by ${req.user?.username || req.userId || 'admin'}`);
         res.json({ roles: systemModelRoles });
     } catch (err) {
         console.error('[model-roles] update failed:', err);
@@ -38268,7 +38378,7 @@ app.use((req, res) => {
                     description:
                         `Run independent multi-step work on ${ctx.assistantModel} in the background: web research, or analysis of part of the files in /workspace. ` +
                         'Returns at once. Fits: a web search plus several page reads, comparing sources, checking current versions or docs, or analysing one part of supplied files already on disk (a nested archive or installer, a group of binaries, a folder of scripts: unpack, extract strings, grep for IOCs, decode) — no web search needed for that. A single file read, page read, listing or command is faster done yourself. Each request is {name, task}. ' +
-                        `Up to ${effectiveAssistantParallel(ctx.assistantModel)} run at once (more queue and start automatically) and results are delivered to you as they finish, so dispatch what you need EARLY, and hand over MORE whenever your work reveals it — delegation is continuous, not a one-off. Keep the thinking, design and writing for yourself.`,
+                        `Up to ${effectiveAssistantParallel(ctx.assistantModel, undefined, ctx)} run at once (more queue and start automatically) and results are delivered to you as they finish, so dispatch what you need EARLY, and hand over MORE whenever your work reveals it — delegation is continuous, not a one-off. Keep the thinking, design and writing for yourself.`,
                     parameters: {
                         type: 'object',
                         properties: {
