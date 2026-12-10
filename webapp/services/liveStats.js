@@ -48,7 +48,7 @@ function create({ modelInstances, docker, instanceHost, axios, busyOf, slotsOf }
     const perModel = new Map();   // name -> { recent: [], totals, since }
     const startedAt = new Map();  // containerId -> ms
     const slotState = new Map();  // name -> { at, decoded: Map(slotId -> n) }
-    const strataCursor = { file: null, offset: 0 };
+    const strataCursors = new Map();   // instance name → { file, offset }
 
     function bucket(name) {
         let b = perModel.get(name);
@@ -79,12 +79,26 @@ function create({ modelInstances, docker, instanceHost, axios, busyOf, slotsOf }
             return files[0] || null;
         } catch (_) { return null; }
     }
+    function strataLogFor(inst) {
+        const preset = inst && inst.config && inst.config.strataPreset;
+        if (preset) {
+            const p = path.join(STRATA_LOG_DIR, `${preset}.engine.log`);
+            try { return { p, m: fs.statSync(p).mtimeMs }; } catch (_) { /* not written yet */ }
+        }
+        return null;
+    }
     function pollStrata() {
-        const strata = [...modelInstances.entries()].find(([, i]) => i.backend === 'strata' && i.status === 'running');
-        if (!strata) return;
-        const name = strata[0];
-        const log = newestStrataLog();
-        if (!log) return;
+        const all = [...modelInstances.entries()].filter(([, i]) => i.backend === 'strata' && i.status === 'running');
+        // Each instance reads its own preset's log; one instance with no
+        // preset known (adopted from an old container) reads the newest log.
+        for (const [name, inst] of all) {
+            const log = strataLogFor(inst) || (all.length === 1 ? newestStrataLog() : null);
+            if (log) pollStrataLog(name, log);
+        }
+    }
+    function pollStrataLog(name, log) {
+        const strataCursor = strataCursors.get(name) || { file: null, offset: 0 };
+        strataCursors.set(name, strataCursor);
         let size;
         try { size = fs.statSync(log.p).size; } catch (_) { return; }
         const first = strataCursor.file !== log.p || size < strataCursor.offset;

@@ -335,7 +335,19 @@ function create(deps) {
         const sizeKey = String(opts.size || 'q2_0').toLowerCase();
         const size = router.FLASH_NEXT_SIZES[sizeKey];
         if (!size) { const e = new Error(`Unknown size: ${opts.size}`); e.statusCode = 400; throw e; }
-        const name = opts.name || size.name || 'Qwen3.8-Flash-Next';
+        const baseName = opts.name || size.name || 'Qwen3.8-Flash-Next';
+        // A single-card model can run once per card: a second load of the same
+        // model becomes "<name>-2" on the next free card (more parallel
+        // agents), with its own Strata preset so the copies do not share
+        // launch settings or logs.
+        const live = (n) => { const i = modelInstances.get(n); return !!(i && ['running', 'starting', 'loading'].includes(i.status)); };
+        let name = baseName;
+        let copy = 1;
+        if (size.singleCard && !opts.name && live(baseName)) {
+            copy = 2;
+            while (live(`${baseName}-${copy}`)) copy++;
+            name = `${baseName}-${copy}`;
+        }
         if (!isValidModelName(name)) { const e = new Error('Invalid model name'); e.statusCode = 400; throw e; }
         await assertNameFree(name);
         const hw = await hardwareProfile();
@@ -348,7 +360,20 @@ function create(deps) {
             e.statusCode = 409; throw e;
         }
         const detected = await getGpuCount();
-        const gpuDevices = normalizeGpuDevices(opts.gpuDevices, detected);
+        let gpuDevices = normalizeGpuDevices(opts.gpuDevices, detected);
+        // A single-card model goes on ONE card and the container sees only that
+        // card: the widest PCIe link among the cards with room for it (cards
+        // another model already fills are skipped).
+        if (size.singleCard && !gpuDevices) {
+            const needMiB = Math.round((size.totalGiB + 1.5) * 1024);
+            const free = hw.gpus.filter(g => (g.memoryFreeMiB || 0) >= needMiB);
+            if (!free.length) {
+                const e = new Error(`No GPU has ${Math.round(needMiB / 1024)} GB free for ${baseName}${copy > 1 ? ' (another copy is already running)' : ''}. Free a card first.`);
+                e.statusCode = 409; throw e;
+            }
+            const pick = [...free].sort((a, b) => (b.pcieWidth || 0) - (a.pcieWidth || 0) || (b.memoryFreeMiB || 0) - (a.memoryFreeMiB || 0) || a.index - b.index)[0];
+            gpuDevices = [pick.index];
+        }
         const context = Number(opts.context) || STRATA_INTERNAL_DEFAULTS.context;
         const parallel = Math.max(1, Math.min(Number(opts.parallel) || STRATA_INTERNAL_DEFAULTS.parallel, 8));
         const kv = opts.kv || size.defaultKv || STRATA_INTERNAL_DEFAULTS.kv;
@@ -390,7 +415,7 @@ function create(deps) {
         const env = [
             `FAMILY=${family}`, `MODEL=${model}`, `CONTEXT=${context}`, `PARALLEL=${parallel}`, `KV=${kv}`, 'VISION=off', `MODELSERVER_CTX_SHIFT=${opts.contextShift !== false}`, `MODELSERVER_COMPRESS_MEMORY=${opts.compressMemory === true}`,
             `MODELSERVER_STRATA_SIZE=${size.label}`, `API_KEY=${apiKey}`, `PORT=${port}`, 'STRATA_BIND=0.0.0.0', `STRATA_PORT=${port}`, `TUNE=${tune}`,
-            ...(size.preset ? [`PRESET=${size.preset}`] : []),
+            ...(size.preset ? [`PRESET=${copy > 1 ? `${size.preset}-${copy}` : size.preset}`] : []),
             ...(opts.retune === true ? ['RETUNE=1'] : []),
             ...(settings.length ? [`STRATA_SET=${settings.join(' ')}`] : []),
             ...gpuDevicesEnv(gpuDevices),
@@ -424,7 +449,7 @@ function create(deps) {
             },
         });
         await container.start();
-        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, strataSize: size.label, strataFamily: family, kv, tune, engineSettings: settings, contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
+        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataFamily: family, kv, tune, engineSettings: settings, contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
         setKey(instanceNetAlias(containerName), port, apiKey);
         await registerInstance(name, container, { containerName, port, config, backend: 'strata' });
         broadcast({ type: 'log', message: `[Strata] starting ${name} (${size.label}, ${context} context) on port ${port}. The first start downloads about ${size.downloadGiB} GB and prepares the model, which can take a long time.` });
@@ -455,7 +480,20 @@ function create(deps) {
         const info = await imageInfo(VLLM_IMAGE);
         if (!info.present) { const e = new Error(`vLLM is not installed. Install it from the Engines card (docker pull ${VLLM_IMAGE}).`); e.statusCode = 409; throw e; }
         const detected = await getGpuCount();
-        const gpuDevices = normalizeGpuDevices(opts.gpuDevices, detected);
+        let gpuDevices = normalizeGpuDevices(opts.gpuDevices, detected);
+        // A single-card model goes on ONE card and the container sees only that
+        // card: the widest PCIe link among the cards with room for it (cards
+        // another model already fills are skipped).
+        if (size.singleCard && !gpuDevices) {
+            const needMiB = Math.round((size.totalGiB + 1.5) * 1024);
+            const free = hw.gpus.filter(g => (g.memoryFreeMiB || 0) >= needMiB);
+            if (!free.length) {
+                const e = new Error(`No GPU has ${Math.round(needMiB / 1024)} GB free for ${baseName}${copy > 1 ? ' (another copy is already running)' : ''}. Free a card first.`);
+                e.statusCode = 409; throw e;
+            }
+            const pick = [...free].sort((a, b) => (b.pcieWidth || 0) - (a.pcieWidth || 0) || (b.memoryFreeMiB || 0) - (a.memoryFreeMiB || 0) || a.index - b.index)[0];
+            gpuDevices = [pick.index];
+        }
         const visible = gpuDevices ? gpuDevices.length : detected;
         const maxModelLen = Number(opts.maxModelLen) || 16384;
         const memUtil = Math.min(0.97, Math.max(0.1, Number(opts.gpuMemoryUtilization) || 0.9));
@@ -509,7 +547,7 @@ function create(deps) {
             const port = parseInt(get('STRATA_PORT') || get('PORT') || '8080', 10);
             const key = get('API_KEY');
             if (key) setKey(instanceNetAlias(containerName), port, key);
-            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
+            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataPreset: get('PRESET') || 'docker', strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
         }
         const port = parseInt(get('VLLM_PORT') || '8000', 10);
         const len = parseInt(get('VLLM_MAX_LEN'), 10) || 16384;
