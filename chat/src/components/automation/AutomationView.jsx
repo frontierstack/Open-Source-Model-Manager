@@ -1150,7 +1150,8 @@ function FlowEditor({ showSnackbar, models }) {
                     let evt; try { evt = JSON.parse(line.slice(6)); } catch { continue; }
                     if (evt.type === 'done') {
                         setRunResult({ status: evt.status, result: evt.result, error: evt.error });
-                        if (evt.status === 'failed') notify(evt.error || 'Automation failed', 'error');
+                        if (evt.status === 'failed' && evt.error === 'Run cancelled') notify('Automation stopped');
+                        else if (evt.status === 'failed') notify(evt.error || 'Automation failed', 'error');
                         else notify('Automation completed');
                     } else {
                         handleRunEvent(evt);
@@ -1165,11 +1166,29 @@ function FlowEditor({ showSnackbar, models }) {
         }
     }, [selected, save, resetRunVisuals, handleRunEvent]);
 
+    // Stop the run on the server (by its id, else every active run of this
+    // automation), then keep the live stream open so the "stopped" frames for
+    // the running nodes and the run's end still arrive. The stream is only cut
+    // if the server has not ended the run within a few seconds, and nodes still
+    // showing a spinner then are marked stopped.
+    const [stopping, setStopping] = useState(false);
     const stop = useCallback(async () => {
-        try { if (runId) await fetch(`/api/automations/runs/${runId}/stop`, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }); } catch (_) {}
-        if (runAbortRef.current) runAbortRef.current.abort();
-        setRunning(false);
-    }, [runId]);
+        setStopping(true);
+        const post = (url) => fetch(url, { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+        try {
+            let ok = false;
+            if (runId) ok = (await post(`/api/automations/runs/${runId}/stop`)).ok;
+            if (!ok && selected) await post(`/api/automations/${selected.id}/stop`);
+        } catch (_) { /* fall through to the local stop */ }
+        const markStopped = () => setNodes(ns => ns.map(n => (n.data?.status === 'running' ? { ...n, data: { ...n.data, status: 'cancelled' } } : n)));
+        const ctrl = runAbortRef.current;
+        setTimeout(() => {
+            if (runAbortRef.current === ctrl && ctrl) ctrl.abort();
+            markStopped();
+            setRunning(false);
+            setStopping(false);
+        }, ctrl ? 6000 : 0);
+    }, [runId, selected, setNodes]);
 
     const loadRuns = useCallback(async () => {
         if (!selected) return;
@@ -1356,8 +1375,8 @@ function FlowEditor({ showSnackbar, models }) {
                                 <Save size={14} /> <span>Save{dirty ? '*' : ''}</span>
                             </button>
                             {running ? (
-                                <button className="auto-btn auto-btn--danger" onClick={stop}>
-                                    <Square size={13} /> <span>Stop</span>
+                                <button className="auto-btn auto-btn--danger" onClick={stop} disabled={stopping}>
+                                    <Square size={13} /> <span>{stopping ? 'Stopping…' : 'Stop'}</span>
                                 </button>
                             ) : (
                                 <button className="auto-btn auto-btn--accent" onClick={run}>
@@ -1505,7 +1524,7 @@ function FlowEditor({ showSnackbar, models }) {
                     {runResult && (
                         <div className="auto-runresult" style={{ position: 'absolute', bottom: 12, left: 12, right: 150, maxHeight: 140, overflow: 'auto', background: 'var(--surface)', border: `1px solid ${runResult.status === 'failed' ? 'var(--danger, #ef4444)' : 'var(--ok, #22c55e)'}`, borderRadius: 8, padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-2)' }}>
                             <strong style={{ color: runResult.status === 'failed' ? 'var(--danger, #ef4444)' : 'var(--ok, #22c55e)' }}>
-                                {runResult.status === 'failed' ? 'Failed' : 'Completed'}
+                                {runResult.status === 'failed' ? (runResult.error === 'Run cancelled' ? 'Stopped' : 'Failed') : 'Completed'}
                             </strong>
                             {runResult.error ? ` — ${runResult.error}` : ''}
                             {runResult.result != null && (

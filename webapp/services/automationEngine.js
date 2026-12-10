@@ -349,7 +349,8 @@ function toCSV(rows) {
 }
 
 function toolCallCtx(ctx, node) {
-    return { userId: ctx.userId, apiKeyData: ctx.apiKeyData, conversationId: null, workspaceBucket: ctx.workspaceBucket };
+    // abortSignal: Stop on a run kills a sandbox skill's container mid-call.
+    return { userId: ctx.userId, apiKeyData: ctx.apiKeyData, conversationId: null, workspaceBucket: ctx.workspaceBucket, abortSignal: ctx.signal || null };
 }
 
 async function dispatchTool(deps, ctx, node, name, args) {
@@ -610,6 +611,7 @@ async function runNode(node, runScope, deps, ctx, rawInputs = []) {
                 temperature: data.temperature != null ? Number(data.temperature) : undefined,
                 maxTokens: data.maxTokens != null ? Number(data.maxTokens) : undefined,
                 userId: ctx.userId,
+                signal: ctx.signal || undefined,
                 // Suppress chain-of-thought by default: a model step's output is the
                 // ANSWER that flows downstream, and reasoning just adds latency (and
                 // can truncate the answer at small max_tokens). Opt back in per node
@@ -672,7 +674,7 @@ async function runNode(node, runScope, deps, ctx, rawInputs = []) {
             }
             const msg = await deps.executeToolCall(
                 { id: `auto-${node.id}`, function: { name: toolName, arguments: JSON.stringify(args) } },
-                { userId: ctx.userId, apiKeyData: ctx.apiKeyData, conversationId: null, workspaceBucket: ctx.workspaceBucket }
+                toolCallCtx(ctx, node)
             );
             let parsed;
             try { parsed = JSON.parse(msg.content); } catch { parsed = { raw: msg.content }; }
@@ -1037,7 +1039,10 @@ async function runNode(node, runScope, deps, ctx, rawInputs = []) {
 
         case 'delay': {
             const ms = Math.max(0, Math.min(MAX_DELAY_MS, Number(data.ms) || 0));
-            if (ms > 0) await new Promise(r => setTimeout(r, ms));
+            if (ms > 0) await new Promise((r) => {
+                const t = setTimeout(r, ms);
+                if (ctx.signal) ctx.signal.addEventListener('abort', () => { clearTimeout(t); r(); }, { once: true });
+            });
             return scope.last ?? {};
         }
 
@@ -1105,6 +1110,7 @@ async function runNode(node, runScope, deps, ctx, rawInputs = []) {
             let next = 0;
             const worker = async () => {
                 for (;;) {
+                    if (ctx.signal && ctx.signal.aborted) return;
                     const i = next++;
                     if (i >= items.length) return;
                     const item = items[i];
@@ -1123,6 +1129,7 @@ async function runNode(node, runScope, deps, ctx, rawInputs = []) {
                                 temperature: data.temperature != null ? Number(data.temperature) : undefined,
                                 maxTokens: data.maxTokens != null ? Number(data.maxTokens) : undefined,
                                 userId: ctx.userId,
+                                signal: ctx.signal || undefined,
                                 // Thinking off per item by default (see model node); opt back
                                 // in with data.enableThinking:true.
                                 disableThinking: data.enableThinking ? false : true,
@@ -1274,7 +1281,17 @@ function applyNodeChips(output, chips) {
 }
 
 async function runWorkflow(workflow, opts = {}) {
-    const { input = {}, deps = {}, onEvent = () => {}, ctx = {}, signal = null } = opts;
+    const { input = {}, deps = {}, onEvent = () => {}, signal = null } = opts;
+    // Every node sees the run's signal (tool calls, model calls, Loop, Delay).
+    const ctx = { ...(opts.ctx || {}), signal };
+    // Stop must end a node that is still working: each node races the signal,
+    // so the run settles at once and the node is reported as cancelled (the
+    // work underneath is told to stop through the same signal).
+    const untilAborted = () => new Promise((_, reject) => {
+        if (!signal) return;
+        if (signal.aborted) { reject(new Error('aborted')); return; }
+        signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    });
     const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : [];
     const edges = Array.isArray(workflow.edges) ? workflow.edges : [];
 
@@ -1408,9 +1425,11 @@ async function runWorkflow(workflow, opts = {}) {
                     .map(e => scope.nodes[e.source])
                     .filter(v => v !== undefined);
                 try {
-                    const output = STATEFUL_NODE_TYPES.has(node.type)
-                        ? await withStatefulLock(() => runNode(node, scope, deps, ctx, activeInputs))
-                        : await runNode(node, scope, deps, ctx, activeInputs);
+                    const work = STATEFUL_NODE_TYPES.has(node.type)
+                        ? withStatefulLock(() => runNode(node, scope, deps, ctx, activeInputs))
+                        : runNode(node, scope, deps, ctx, activeInputs);
+                    work.catch(() => {});   // a cancelled node may still reject later
+                    const output = signal ? await Promise.race([work, untilAborted()]) : await work;
                     return { node, entry, output, error: null };
                 } catch (err) {
                     return { node, entry, output: undefined, error: err };
@@ -1423,6 +1442,15 @@ async function runWorkflow(workflow, opts = {}) {
             let waveError = null;
             for (const r of waveResults) {
                 const { node, entry } = r;
+                if (r.error && aborted()) {
+                    entry.status = 'cancelled';
+                    entry.finishedAt = new Date().toISOString();
+                    entry.error = 'Stopped';
+                    timeline.push(entry);
+                    onEvent({ type: 'node_finish', nodeId: node.id, status: 'cancelled', error: 'Stopped' });
+                    if (!waveError) waveError = new Error('aborted');
+                    continue;
+                }
                 if (r.error) {
                     entry.status = 'failed';
                     entry.finishedAt = new Date().toISOString();

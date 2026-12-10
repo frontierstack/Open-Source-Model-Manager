@@ -182,7 +182,7 @@ export default function AutomationNode({ id, data, selected }) {
     const { targets, sources } = handlesFor(kind, data);
     const Icon = kind === 'tool' ? iconForTool(data.tool) : pickIcon(kind);
     const status = data.status; // running | done | failed | undefined
-    const statusClass = status === 'running' ? 'is-running' : status === 'completed' ? 'is-done' : status === 'failed' ? 'is-failed' : '';
+    const statusClass = status === 'running' ? 'is-running' : status === 'completed' ? 'is-done' : status === 'failed' ? 'is-failed' : status === 'cancelled' ? 'is-cancelled' : '';
     // Transient construction/diff-replay state (set by AutomationView's
     // animateConstruction / animateDiff). 'appear' | 'pulse' | 'remove'.
     const anim = data.anim;

@@ -1133,3 +1133,6 @@
     .auto-trow--head { font-size: 12px; }
     .auto-pill { font-size: 12px; }
 }
+
+/* A node that was still running when the run was stopped. */
+.auto-node.is-cancelled { border-color: var(--warn, #f59e0b); border-style: dashed; opacity: .85; }

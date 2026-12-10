@@ -11326,6 +11326,21 @@ app.post('/api/automations/runs/:runId/stop', requireAuth, async (req, res) => {
     res.json({ message: 'Run cancellation requested', runId: req.params.runId });
 });
 
+// Stop every active run of a workflow (the editor's Stop before it knows the
+// run id, or a scheduled run it is watching).
+app.post('/api/automations/:id/stop', requireAuth, async (req, res) => {
+    if (!checkPermission(req.apiKeyData, AUTOMATION_PERM)) {
+        return res.status(403).json({ error: 'Automation permission required' });
+    }
+    const stopped = [];
+    for (const [runId, entry] of activeAutomationRuns.entries()) {
+        if (entry.workflowId !== req.params.id) continue;
+        if (entry.userId !== req.userId && !callerIsAdmin(req)) continue;
+        try { entry.abort.abort(); stopped.push(runId); } catch (_) {}
+    }
+    res.json({ message: stopped.length ? `Stopping ${stopped.length} run${stopped.length > 1 ? 's' : ''}` : 'No run of this automation is active', stopped });
+});
+
 // Run history for a workflow.
 app.get('/api/automations/:id/runs', requireAuth, async (req, res) => {
     if (!checkPermission(req.apiKeyData, AUTOMATION_PERM)) {
@@ -30462,7 +30477,7 @@ function fitCompletionMessagesToContext(messages, budgetTokens) {
 }
 
 const PREFER_FREE_WAIT_MS = Math.max(0, parseInt(process.env.PREFER_FREE_WAIT_MS || '60000', 10) || 0);
-async function requestModelCompletion({ messages, model, temperature, maxTokens, disableThinking, preferFree = false, waitMs = undefined, failIfBusy = false } = {}) {
+async function requestModelCompletion({ messages, model, temperature, maxTokens, disableThinking, preferFree = false, waitMs = undefined, failIfBusy = false, signal = undefined } = {}) {
     if (!Array.isArray(messages) || messages.length === 0) {
         throw new Error('messages[] is required');
     }
@@ -30564,7 +30579,8 @@ async function requestModelCompletion({ messages, model, temperature, maxTokens,
     // reasoning_effort are ignored); harmless on templates that don't read it.
     if (disableThinking) requestBody.chat_template_kwargs = { ...(requestBody.chat_template_kwargs || {}), enable_thinking: false };
 
-    const post = (body) => axios.post(`http://${targetHost}:${targetPort}/v1/chat/completions`, body, { timeout: 300000 });
+    // signal: an automation's Stop cancels the request (the backend stops generating).
+    const post = (body) => axios.post(`http://${targetHost}:${targetPort}/v1/chat/completions`, body, { timeout: 300000, ...(signal ? { signal } : {}) });
     let response;
     const busyName = targetInstance.modelName || targetModel;
     modelBusyInc(busyName);
