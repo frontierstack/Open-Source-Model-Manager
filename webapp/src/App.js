@@ -126,6 +126,7 @@ import MemoryPanel from './components/MemoryPanel';
 import AppsPanel from './components/AppsPanel';
 import ModelRolesCard from './components/ModelRolesCard';
 import EnginesCard, { EngineHint } from './components/EnginesCard';
+import LibraryDownload from './components/LibraryDownload';
 import MyModelsPanel from './components/MyModelsPanel';
 import ModelsSection from './components/ModelsSection';
 import RunningInstancesPanel from './components/RunningInstancesPanel';
@@ -6532,9 +6533,21 @@ console.log(chip);`
             '/api/engines/plan': { method: 'POST',   path: '/api/engines/plan', body: { modelName: 'Qwen3.8-27B-GGUF' }, note: 'Or { hfRepoId: "owner/repo" }. Returns the engines ranked for this model on this machine, with reasons (a measured >=15% faster engine wins)' },
             '/api/engines/instances': { method: 'GET',    path: '/api/engines/instances', note: 'Running Strata and vLLM instances (instances scope)' },
             '/api/engines/instances/:name': { method: 'DELETE', path: '/api/engines/instances/instance_name', note: 'Stops a Strata or vLLM instance (instances scope). llama.cpp / sglang instances use their own routes' },
-            '/api/engines/strata/load': { method: 'POST',   path: '/api/engines/strata/load', body: { size: 'q2_0', context: 262144, parallel: 1, kv: 'q4_0' }, note: 'Starts Qwen3.8-Flash-Next on Strata. Needs the Strata image (see GET /api/engines)' },
+            '/api/engines/strata/load': { method: 'POST',   path: '/api/engines/strata/load', body: { size: 'q2_0', context: 262144, parallel: 1, kv: 'q4_0' }, note: 'Starts a Strata model: size q2_0 / ud_q2_0 / abliterated_q2_0 / coder (Qwen3.8-Flash-Next) or qwen4_compact (Qwen4-35B-A3B, one GPU). Needs the Strata image (see GET /api/engines)' },
             '/api/engines/vllm/load': { method: 'POST',   path: '/api/engines/vllm/load', body: { repoId: 'Qwen/Qwen3-4B-Instruct-2507', maxModelLen: 16384, gpuMemoryUtilization: 0.9, tensorParallelSize: 1 }, note: 'Optional: gpuDevices, toolCallParser, reasoningParser. Needs the vLLM image' },
             '/api/engines/:id/install': { method: 'POST',   path: '/api/engines/vllm/install', note: 'Admin only. Pulls a published engine image (vllm, or strata on AVX2 hosts) in the background; returns 202' },
+            '/api/engines/:id/enable': { method: 'PUT',    path: '/api/engines/vllm', body: { enabled: false }, note: 'Admin only. Off = update.sh, build.sh and Upgrade all leave the engine alone and the router never picks it; models can still be loaded on it by hand' },
+            '/api/engines/:id/remove': { method: 'DELETE', path: '/api/engines/vllm?scope=old', note: 'Admin only. scope=old removes every image but the one in use; scope=all uninstalls the engine (refused while a model runs on it) and turns it off' },
+            '/api/engines/upgrades': { method: 'GET',    path: '/api/engines/upgrades', note: 'Upgrade status of every engine: stage, progress, test verdict, rollback point, history' },
+            '/api/engines/:id/releases': { method: 'GET',    path: '/api/engines/llamacpp/releases', note: 'The 12 most recent upstream releases with notes' },
+            '/api/engines/:id/upgrade': { method: 'POST',   path: '/api/engines/llamacpp/upgrade', body: { version: 'v1.1.2', force: false }, note: 'Admin only. Builds or downloads the version, tests it against the current one and installs it only if it passes (force: true installs anyway). Strata: unload: true unloads the loaded model and loads it again afterwards' },
+            '/api/engines/upgrade-all': { method: 'POST',   path: '/api/engines/upgrade-all', body: { force: true }, note: 'Admin only. Every installed engine that is on and has a newer release, one after the other' },
+            '/api/engines/upgrade/cancel': { method: 'POST',   path: '/api/engines/upgrade/cancel', note: 'Admin only. Stops the running upgrade; the current version stays' },
+            '/api/engines/:id/rollback': { method: 'POST',   path: '/api/engines/llamacpp/rollback', note: 'Admin only. Back to the version the last upgrade replaced' },
+            '/api/instances/live-stats': { method: 'GET',    path: '/api/instances/live-stats', note: 'Per loaded model: decode / prompt tok/s (live while generating on llama.cpp), requests in flight, last request, cache reuse, draft acceptance, totals, uptime' },
+            '/api/models/:name/ngram-table': { method: 'GET',    path: '/api/models/Qwen4-35B-A3B-GGUF/ngram-table?contextSize=196608', note: 'For models with an n-gram (PLE) table: its size and type, where auto would place it (VRAM / RAM / SSD) and the alternative table files' },
+            '/api/system/web-route': { method: 'GET',    path: '/api/system/web-route', note: 'Admin only. Tor routing state: mode, Tor status and exit IP, sites sent to this host\'s IP (checkExit=1 re-checks the exit)' },
+            '/api/system/web-route/clear': { method: 'POST',   path: '/api/system/web-route/clear', body: { site: 'example.com' }, note: 'Admin only. Forget that a site refuses Tor (omit site to clear all)' },
             '/api/omp/assistant/jobs':           { method: 'POST',   path: '/api/omp/assistant/jobs', body: { requests: [{ name: 'release notes', task: 'Find the latest Node.js LTS release and summarize its changes' }] }, note: 'Bearer key only; jobs run on the assistant model in the key sandbox' },
             '/api/omp/assistant/jobs/get':       { method: 'GET',    path: '/api/omp/assistant/jobs?wait=30000', note: 'Returns settled results once (peek=1 leaves them undelivered); wait = ms to wait for the first result' },
         };
@@ -9155,6 +9168,7 @@ console.log(chip);`
                                         <RunningInstancesPanel
                                             instances={liveInstances}
                                             onStop={handleStopInstance}
+                                            gpus={systemStats?.gpus}
                                         />
                                     </Grid>
                                 )}
@@ -9424,9 +9438,13 @@ console.log(chip);`
                                         icon={LucideHardDrive}
                                         title="Library"
                                         count={models.filter(m => !m.externalInstance).length}
-                                        summary={models.filter(m => !m.externalInstance).length > 0 ? 'Models downloaded to this server' : 'No models downloaded yet'}
+                                        summary={(() => {
+                                            const n = activeDownloads.filter(d => d.status === 'downloading' || d.status === 'starting').length;
+                                            const base = models.filter(m => !m.externalInstance).length > 0 ? 'Models downloaded to this server' : 'No models downloaded yet';
+                                            return n ? `${base} · ${n} downloading now` : base;
+                                        })()}
                                     >
-                                            {models.filter(m => !m.externalInstance).length === 0 ? (
+                                            {models.filter(m => !m.externalInstance).length === 0 && !activeDownloads.some(d => d.status === 'downloading' || d.status === 'starting') ? (
                                                 <Box sx={{ textAlign: 'center', py: 6 }}>
                                                     <StorageIcon sx={{ fontSize: 48, color: 'text.secondary', mb: 2 }} />
                                                     <Typography variant="body1" sx={{ color: 'text.secondary', mb: 2 }}>
@@ -9441,6 +9459,19 @@ console.log(chip);`
                                                 </Box>
                                             ) : (
                                                 <Grid container spacing={2}>
+                                                    {activeDownloads
+                                                        .filter(d => (d.status === 'downloading' || d.status === 'starting') && !models.some(m => m.name === d.modelName))
+                                                        .map(d => (
+                                                            <Grid item xs={12} sm={6} md={4} key={`dl-${d.downloadId}`}>
+                                                                <Card variant="outlined" className="mm-card-downloading">
+                                                                    <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
+                                                                        <Typography variant="h6" sx={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', mb: 0.5 }}>{d.modelName || d.ggufRepo}</Typography>
+                                                                        <Typography variant="caption" sx={{ color: 'text.secondary' }}>{d.ggufRepo}</Typography>
+                                                                        <LibraryDownload download={d} onCancel={handleCancelDownload} />
+                                                                    </CardContent>
+                                                                </Card>
+                                                            </Grid>
+                                                        ))}
                                                     {models.filter((m) => !m.externalInstance).map((model) => {
                                                         const paramSize = extractParameterSize(model.name);
                                                         // A crashed container stays in modelInstances (status stopped/oom_killed)
@@ -9461,10 +9492,12 @@ console.log(chip);`
                                                         const incompleteLabel = hasPct
                                                             ? `Incomplete ${incompletePct}%`
                                                             : (model.integrity?.truncated === true ? 'Truncated file' : 'Incomplete');
-                                                        const canResumeModel = isIncomplete && ds.resumable !== false;
+                                                        // A download running right now for this folder.
+                                                        const liveDownload = activeDownloads.find(d => d.modelName === model.name && (d.status === 'downloading' || d.status === 'starting'));
+                                                        const canResumeModel = isIncomplete && ds.resumable !== false && !liveDownload;
                                                         return (
                                                             <Grid item xs={12} sm={6} md={4} key={model.name}>
-                                                                <Card variant="outlined" sx={{
+                                                                <Card variant="outlined" className={liveDownload ? 'mm-card-downloading' : undefined} sx={{
                                                                     transition: 'all 0.15s',
                                                                     '&:hover': {
                                                                         borderColor: 'primary.main',
@@ -9498,7 +9531,7 @@ console.log(chip);`
                                                                                         </span>
                                                                                     </Tooltip>
                                                                                 )}
-                                                                                {!isRunning && !isLoading && (
+                                                                                {!isRunning && !isLoading && !liveDownload && (
                                                                                     <Tooltip title={isIncomplete
                                                                                         ? 'This download is incomplete — resume it from Discover'
                                                                                         : 'Load Model'}>
@@ -9546,7 +9579,9 @@ console.log(chip);`
                                                                                     />
                                                                                 </Tooltip>
                                                                             )}
-                                                                            {isIncomplete ? (
+                                                                            {liveDownload ? (
+                                                                                <Chip label="Downloading" size="small" color="primary" variant="outlined" />
+                                                                            ) : isIncomplete ? (
                                                                                 <Tooltip title={ds.resumable === false
                                                                                     ? `${model.status} — this download can't be continued; discard it and download again from Discover`
                                                                                     : `${model.status} — resume it from Discover to finish it`}>
@@ -9598,6 +9633,9 @@ console.log(chip);`
                                                                                 </Box>
                                                                             )}
                                                                         </Box>
+                                                                        {liveDownload && (
+                                                                            <LibraryDownload download={liveDownload} onCancel={handleCancelDownload} />
+                                                                        )}
                                                                     </CardContent>
                                                                 </Card>
                                                             </Grid>
@@ -10463,6 +10501,7 @@ console.log(chip);`
                                                     </Box>
                                                     <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                                                         <strong style={{ color: 'var(--text-primary)' }}>Discover</strong> → Download → <strong style={{ color: 'var(--text-primary)' }}>My Models</strong> → Load
+                                                        <span style={{ display: 'block', marginTop: 2, fontSize: '0.72rem' }}>Filter Discover by <em>Runs on</em> to see only models an installed engine can run; manage engines (on/off, upgrade, uninstall) under My Models → Inference engines.</span>
                                                     </Typography>
                                                 </Box>
                                             </Grid>
@@ -10594,9 +10633,18 @@ console.log(chip);`
                                                             <MenuItem value="/api/engines/plan">POST /api/engines/plan - Rank Engines for a Model</MenuItem>
                                                             <MenuItem value="/api/engines/instances">GET /api/engines/instances - Strata / vLLM Instances</MenuItem>
                                                             <MenuItem value="/api/engines/instances/:name">DELETE /api/engines/instances/:name - Stop Strata / vLLM Instance</MenuItem>
-                                                            <MenuItem value="/api/engines/strata/load">POST /api/engines/strata/load - Start Qwen3.8-Flash-Next on Strata</MenuItem>
+                                                            <MenuItem value="/api/engines/strata/load">POST /api/engines/strata/load - Start a Strata Model</MenuItem>
                                                             <MenuItem value="/api/engines/vllm/load">POST /api/engines/vllm/load - Start HF Repo on vLLM</MenuItem>
                                                             <MenuItem value="/api/engines/:id/install">POST /api/engines/:id/install - Install Engine Image (Admin)</MenuItem>
+                                                            <MenuItem value="/api/engines/:id/enable">PUT /api/engines/:id - Turn Engine On / Off (Admin)</MenuItem>
+                                                            <MenuItem value="/api/engines/:id/remove">DELETE /api/engines/:id - Remove Old Versions / Uninstall (Admin)</MenuItem>
+                                                            <MenuItem value="/api/engines/upgrades">GET /api/engines/upgrades - Upgrade Status</MenuItem>
+                                                            <MenuItem value="/api/engines/:id/releases">GET /api/engines/:id/releases - Upstream Releases</MenuItem>
+                                                            <MenuItem value="/api/engines/:id/upgrade">POST /api/engines/:id/upgrade - Upgrade Engine (Admin)</MenuItem>
+                                                            <MenuItem value="/api/engines/upgrade-all">POST /api/engines/upgrade-all - Upgrade Every Engine (Admin)</MenuItem>
+                                                            <MenuItem value="/api/engines/upgrade/cancel">POST /api/engines/upgrade/cancel - Cancel Upgrade (Admin)</MenuItem>
+                                                            <MenuItem value="/api/engines/:id/rollback">POST /api/engines/:id/rollback - Roll Back Engine (Admin)</MenuItem>
+                                                            <MenuItem value="/api/models/:name/ngram-table">GET /api/models/:name/ngram-table - N-gram Table Placement</MenuItem>
                                                             <MenuItem value="/api/models/:name">DELETE /api/models/:modelName - Delete Model</MenuItem>
                                                             <MenuItem value="/api/models/hf-cache">GET /api/models/hf-cache - List HuggingFace Cache</MenuItem>
                                                             <MenuItem value="/api/models/hf-cache/:dirName">DELETE /api/models/hf-cache/:dirName - Delete One Cached Repo</MenuItem>
@@ -10616,6 +10664,7 @@ console.log(chip);`
                                                             <MenuItem value="/api/sglang/instances/:name">DELETE /api/sglang/instances/:modelName - Stop sglang Instance</MenuItem>
                                                             <MenuItem value="/api/sglang/instances/:name/slots">GET /api/sglang/instances/:modelName/slots - Get KV Cache Slots</MenuItem>
                                                             <MenuItem value="/api/sglang/instances/:name/slots/clear">POST /api/sglang/instances/:name/slots/clear - Clear KV Cache</MenuItem>
+                                                            <MenuItem value="/api/instances/live-stats">GET /api/instances/live-stats - Live Model Statistics</MenuItem>
                                                             <MenuItem value="/api/llamacpp/instances">GET /api/llamacpp/instances - List llama.cpp Instances</MenuItem>
                                                             <MenuItem value="/api/llamacpp/instances/:name">DELETE /api/llamacpp/instances/:modelName - Stop llama.cpp Instance</MenuItem>
                                                             <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── System Prompts ───</MenuItem>
@@ -10632,6 +10681,8 @@ console.log(chip);`
                                                             <MenuItem value="/api/system/reset">POST /api/system/reset - System Reset (Admin)</MenuItem>
                                                             <MenuItem value="/api/system/tools-catalog">GET /api/system/tools-catalog - Native Tools Catalog</MenuItem>
                                                             <MenuItem value="/api/system/egress-proxy">GET /api/system/egress-proxy - Egress Proxy Stats (Admin)</MenuItem>
+                                                            <MenuItem value="/api/system/web-route">GET /api/system/web-route - Tor Routing Status (Admin)</MenuItem>
+                                                            <MenuItem value="/api/system/web-route/clear">POST /api/system/web-route/clear - Reset Tor Site Memory (Admin)</MenuItem>
                                                             <MenuItem value="/api/system-settings">GET/PUT /api/system-settings - Server Settings (Admin)</MenuItem>
                                                             <MenuItem value="/api/system-settings/public">GET /api/system-settings/public - Public Settings Subset</MenuItem>
                                                             <MenuItem value="/api/sandbox/run-code">POST /api/sandbox/run-code - Sandboxed Python Eval</MenuItem>
@@ -11153,6 +11204,7 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
                                                 <li><strong style={{ color: 'var(--text-primary)' }}>Loop / Map</strong> runs a step over up to 50 items at 1–8 concurrency.</li>
                                                 <li><strong style={{ color: 'var(--text-primary)' }}>Track Changes</strong> snapshots one source per key and reports a readable diff; volatile tokens (session ids, timestamps) are ignored, and a page with no usable content fails the step instead of being stored.</li>
                                                 <li>A failed fetch — or a page that returned no real content — <strong style={{ color: 'var(--text-primary)' }}>fails its node</strong> instead of flowing downstream as data, so a monitor never alerts on an error page.</li>
+                                                <li>Exception: a source that fails while feeding only <strong style={{ color: 'var(--text-primary)' }}>Merge</strong> steps is skipped and the run goes on with the other sources (the run&apos;s health check names it); if every source of a Merge fails, the run fails.</li>
                                                 <li>Every run (scheduled ones included) gets a <strong style={{ color: 'var(--text-primary)' }}>health check</strong>: empty results are flagged, and delivery steps a gate skipped are reported as UNVERIFIED. Build / edit also runs a static validator that auto-repairs common wiring mistakes before saving.</li>
                                             </Box>
                                         </Box>
@@ -11349,6 +11401,29 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                                     <Typography variant="caption" sx={{ display: 'block', mt: 0.75, color: 'var(--text-secondary)', fontSize: '0.7rem' }}>
                                                         Known file extensions skip the browser path entirely and go straight to direct download (bot-protected file CDNs escalate to a real-browser download). The cascade is JS-shell-aware: a thin SPA app-shell in the raw HTML escalates to Playwright, while small-but-complete static pages are served fast. Hosts whose bot protection defeats every layer fast-fail for ~10 minutes with guidance to try a different site. Every layer&apos;s answer is checked for obstacles (bot wall, consent / login / paywall / age gate, geo block, JS shell): the result carries <code>obstacle</code> plus a one-step <code>hint</code>, the browser dismisses consent and age overlays itself, and a bot-walled, paywalled or login-gated page is recovered by another route: the browser agent for pages that refuse every automated read, then the Internet Archive (<code>source: &apos;archive&apos;</code>), then search-index excerpts clearly marked as not the page itself (<code>source: &apos;search-index&apos;</code>). Ads are blocked and ad slots stripped on every layer. Reads carry <code>pagination.next</code> for listings; <code>find: &quot;term&quot;</code> returns just the matching lines and links of a long page.
                                                     </Typography>
+                                                </Box>
+                                            </Grid>
+
+                                            {/* ====================== Network routing + downloads ====================== */}
+                                            <Grid item xs={12}>
+                                                <Box sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                                                    <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Network routing &amp; file downloads</Typography>
+                                                    <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
+                                                        <TableBody>
+                                                            <TableRow>
+                                                                <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 200, whiteSpace: 'nowrap' }}>Tor routing</TableCell>
+                                                                <TableCell sx={{ color: 'var(--text-secondary)' }}>Web tool traffic (every fetch layer, search, the browsers, the browser agent and the sandbox egress proxy) leaves through Tor by default. A site that refuses Tor is retried from this server&apos;s own IP and remembered for 6 hours. Mode <code>hybrid</code> (default) / <code>tor</code> / <code>direct</code> under Apps → &quot;Route web traffic through Tor&quot;. Model downloads, package registries, Docker, Telegram / Slack never use Tor. Status: <code>GET /api/system/web-route</code>.</TableCell>
+                                                            </TableRow>
+                                                            <TableRow>
+                                                                <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>No-fallback list</TableCell>
+                                                                <TableCell sx={{ color: 'var(--text-secondary)' }}>Domains, IPs or IPv4 ranges listed in the same Apps card are only ever reached through Tor: never from this server&apos;s IP, and refused outright while Tor is off.</TableCell>
+                                                            </TableRow>
+                                                            <TableRow>
+                                                                <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>File downloads</TableCell>
+                                                                <TableCell sx={{ color: 'var(--text-secondary)' }}>&quot;Download the latest X&quot;: one search for the official page, a read of that page, then <code>download_file</code> on a file link the page lists, picked for the asking browser&apos;s system and CPU (or the one named in the request). Pages with only buttons go to <code>browser_agent</code>, which clicks the download and streams the file into the chat&apos;s artifacts.</TableCell>
+                                                            </TableRow>
+                                                        </TableBody>
+                                                    </Table>
                                                 </Box>
                                             </Grid>
 
@@ -11575,7 +11650,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                                             <Box>
                                                 <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Configuration Flags</Typography>
-                                                <Typography variant="caption" sx={{ color: 'var(--text-secondary)' }}>llama.cpp and sglang backend settings</Typography>
+                                                <Typography variant="caption" sx={{ color: 'var(--text-secondary)' }}>Load settings for llama.cpp, SGLang, Strata and vLLM</Typography>
                                             </Box>
                                         </Box>
 
@@ -11620,6 +11695,8 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                                             <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>backendSampling</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>false</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>--backend-sampling (sample on the GPU; ignored under a tensor split)</TableCell></TableRow>
                                                             <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>specNgram</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>false</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>adds ngram-mod to --spec-type (drafts repeated text, e.g. file rewrites)</TableCell></TableRow>
                                                             <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>gpuDevices</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>all</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Pin to GPU indices, e.g. [0,2] (the container sees only those cards; empty = every card)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>ngramOffload</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>auto</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Where a model's n-gram (PLE) table lives: auto / gpu / ram / disk (auto = VRAM if it fits with 10% spare, else RAM, else read from the SSD on demand)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>ngramTable</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>""</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>A replacement table file (.gguf / .gguf_file under the model folder), e.g. a Q8_0 table instead of the quant's own</TableCell></TableRow>
                                                         </TableBody>
                                                     </Table>
                                                 </Box>
@@ -11650,6 +11727,49 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                                             <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>contextShift</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>true</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Recycle context window when full</TableCell></TableRow>
                                                             <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>compressMemory</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>false</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>AIMem conversation compression</TableCell></TableRow>
                                                             <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>disableThinking</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>false</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Skip reasoning mode</TableCell></TableRow>
+                                                        </TableBody>
+                                                    </Table>
+                                                </Box>
+                                            </Grid>
+                                            <Grid item xs={12} lg={6}>
+                                                <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+                                                        <Chip label="Strata" size="small" sx={{ height: 20, fontSize: '0.7rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
+                                                        <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>POST /api/engines/strata/load · driver 580+ · Turing 7.5+</Typography>
+                                                    </Box>
+                                                    <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
+                                                        <TableBody>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>size</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>q2_0</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>q2_0 / ud_q2_0 / abliterated_q2_0 / iq2_xs / iq3_xxs / iq3_s / coder (Qwen3.8-Flash-Next) or qwen4_compact (Qwen4-35B-A3B .strata, one GPU)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>context</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>262144</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Context in tokens (8K and up; K = 1024)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>kv</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>q4_0</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>q4_0 / int8 / k8v4 / fp16 (qwen4_compact defaults to int8)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>parallel</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>1</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Requests served at once (1–8)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>gpuDevices</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>all</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Pin to GPU indices; the card with the widest PCIe link runs the main role</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>tune</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>skip</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>quick / thorough: Strata measures settings for this machine once and saves them in the preset (retune: true repeats it)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>engineSettings</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>{}</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Advanced <code>strata launch --set KEY=VALUE</code> pairs (sticky in the preset)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>contextShift</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>true</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Drop the oldest messages instead of failing when a chat outgrows the context</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>compressMemory</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>false</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>AIMem conversation compression</TableCell></TableRow>
+                                                        </TableBody>
+                                                    </Table>
+                                                </Box>
+                                            </Grid>
+                                            <Grid item xs={12} lg={6}>
+                                                <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+                                                        <Chip label="vLLM" size="small" sx={{ height: 20, fontSize: '0.7rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
+                                                        <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>POST /api/engines/vllm/load · Turing 7.5+</Typography>
+                                                    </Box>
+                                                    <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
+                                                        <TableBody>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>repoId</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>—</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Hugging Face repo, owner/name</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>maxModelLen</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>16384</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>--max-model-len</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>gpuMemoryUtilization</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>0.9</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>--gpu-memory-utilization (0.1–0.97)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>tensorParallelSize</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>1</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>--tensor-parallel-size (capped at the visible GPUs)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>toolCallParser</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>auto</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>qwen3_coder / hermes / llama3_json / mistral / deepseek_v3 (picked from the repo name)</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>reasoningParser</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>auto</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>qwen3 / deepseek_r1</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>gpuDevices</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>all</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Pin to GPU indices</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>extraArgs</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>""</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Raw vLLM flags</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>contextShift</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>true</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Drop the oldest messages instead of failing</TableCell></TableRow>
+                                                            <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>compressMemory</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>false</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>AIMem conversation compression</TableCell></TableRow>
                                                         </TableBody>
                                                     </Table>
                                                 </Box>
@@ -11809,6 +11929,16 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/strata/load</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Start Qwen3.8-Flash-Next with Strata (<code>size</code>, <code>context</code>, <code>parallel</code>, <code>gpuDevices</code>)</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/vllm/load</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Start a HuggingFace repo with vLLM (<code>repoId</code>, <code>maxModelLen</code>, <code>tensorParallelSize</code>, <code>gpuDevices</code>)</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/:id/install</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Admin: pull a published engine image</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/:id</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>PUT</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Admin: turn an engine on or off (<code>{'{ enabled }'}</code>). Off: update.sh, build.sh and Upgrade all leave it alone and the router never picks it</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/:id</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>DELETE</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Admin: <code>?scope=old</code> removes every image but the one in use; <code>?scope=all</code> uninstalls it (refused while a model runs on it) and turns it off</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/upgrades</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Upgrade status per engine: stage, progress, test verdict, rollback point, history</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/:id/releases</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Recent upstream releases with notes</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/:id/upgrade</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Admin: build or download a version, test it against the current one, install if it passes (<code>force</code> installs anyway)</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/upgrade-all</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Admin: every installed engine that is on and has a newer release</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/upgrade/cancel</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Admin: stop the running upgrade</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/engines/:id/rollback</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Admin: back to the version the last upgrade replaced</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/models/:name/ngram-table</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>N-gram (PLE) table facts and where auto would place it</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/instances/live-stats</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Live statistics of every loaded model: tok/s, requests in flight, last request, cache reuse, draft acceptance, uptime</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/models/:name</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>DELETE</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Delete model</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/models/:name/partial</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>DELETE</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Remove an incomplete download (409 while it is downloading or loaded)</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/models/hf-cache</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>List HuggingFace cache contents (sglang downloads)</TableCell></TableRow>
@@ -11826,6 +11956,8 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/model-roles</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/PUT</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Two-model pairing (primary / secondary, mode) — read (any user) / set the server default (admin)</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/system/tools-catalog</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>List native tools the chat model can invoke</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/system/egress-proxy</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Egress-proxy status / sandbox info</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/system/web-route</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Tor routing: mode, Tor status and exit IP, sites sent to this host's IP</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/system/web-route/clear</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Forget that a site refuses Tor (<code>{'{ site }'}</code>, or all)</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/sandbox/run-code</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Execute code in the sandboxed runner</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/tool-artifacts/:runId/:filename</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Download artifacts produced by a tool run</TableCell></TableRow>
 
@@ -12029,8 +12161,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--error)' }}>./stop.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Stop all services and cleanup running model instances.</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>./build.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Build every Docker image (llamacpp, sglang, sandbox-runtime, webapp, chat) with parallel builds, auto-resume, and state tracking — only images whose inputs changed are rebuilt.</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--warning)' }}>./reload.sh [service]</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Rebuild and restart services without data loss. Options: webapp (= <code>update.sh --no-pull --force webapp</code>), all</TableCell></TableRow>
-                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>./update.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}><code>sudo ./update.sh</code> — pull the latest code from GitHub, rebuild only the images whose build inputs changed, redeploy webapp / chat, run post-update tests, and clean up. Options: --dry-run, --no-pull, --force &lt;webapp|chat|sandbox-runtime|llamacpp|sglang|all&gt; (repeatable), --stop-instances, --ref, --repo, --discard-local, --skip-build, --skip-deploy, --skip-tests, --no-cleanup, --deep-clean.</TableCell></TableRow>
-                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>./engines.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Install or refresh the optional engines: <code>status</code>, <code>install strata|vllm|all</code>, <code>refresh</code></TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>./update.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}><code>sudo ./update.sh</code> — pull the latest code from GitHub, rebuild only the images whose build inputs changed, redeploy webapp / chat, run post-update tests, and clean up. Options: --dry-run, --no-pull, --force &lt;webapp|chat|sandbox-runtime|llamacpp|sglang|all&gt; (repeatable), --stop-instances, --ref, --repo, --discard-local, --skip-build, --skip-deploy, --skip-tests, --no-cleanup, --deep-clean, --no-engine-upgrade. At the end it upgrades every installed engine with a newer release (tested against the current one); engines turned off in My Models → Inference engines are never rebuilt or upgraded (not even with <code>--force all</code>; name one, e.g. <code>--force llamacpp</code>, to override).</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>./engines.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Install or refresh the optional engines: <code>status</code>, <code>install strata|vllm|all</code>, <code>refresh</code> (skips engines that are turned off)</TableCell></TableRow>
+                                                    <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>scripts/engine-upgrade.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Upgrade an engine safely (what the console&apos;s Upgrade buttons run): <code>--engine llamacpp|sglang|strata|vllm</code> with <code>status</code>, <code>check</code>, <code>upgrade [--version X] [--force]</code>, <code>rollback</code>, <code>upgrade-all [--force]</code> (skips engines that are off), <code>is-off &lt;engine&gt;</code>, <code>test-models</code>. The new version is tested against the current one before it is installed; the previous one stays for rollback.</TableCell></TableRow>
                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--error)' }}>./reset.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Restart from a clean container state: stops model instances and services, removes the webapp_data volume, restarts. Accounts, API keys, conversations and models (all under ./models) are kept. Options: -f / --force (skip confirmation), --rebuild (rebuild llamacpp, sglang, webapp and chat with no cache — 20–30 min), --full (factory reset: also deletes ./models, including every account, key and conversation)</TableCell></TableRow>
                                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>./wsl-setup.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>WSL Native-Docker bootstrap: installs Docker + NVIDIA Container Toolkit inside WSL2 (run once on Windows hosts before ./build.sh).</TableCell></TableRow>
                                                                     <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>./wsl-expose.sh</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Make :3001 / :3002 reachable from other machines on the LAN when running in WSL2 (portproxy for NAT mode, firewall rule for mirrored mode).</TableCell></TableRow>

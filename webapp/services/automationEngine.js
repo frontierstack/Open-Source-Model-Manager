@@ -1306,6 +1306,14 @@ async function runWorkflow(workflow, opts = {}) {
         return run;
     };
 
+    // A source that failed while feeding only Merge nodes: the run goes on with
+    // the other sources (a dead feed must not sink a five-feed digest). A Merge
+    // whose every source failed still fails the run.
+    const softFailed = new Map();   // nodeId -> error message
+    const feedsOnlyMerges = (id) => {
+        const out = outgoing.get(id) || [];
+        return out.length > 0 && out.every(e => (nodeById.get(e.target) || {}).type === 'merge');
+    };
     const isResolved = (e) => edgeState.get(edgeKey(e)) !== 'pending';
     const isActive = (e) => edgeState.get(edgeKey(e)) === 'active';
 
@@ -1354,6 +1362,11 @@ async function runWorkflow(workflow, opts = {}) {
                     continue;
                 }
                 if (inc.every(isResolved) && !inc.some(isActive)) {
+                    if (n.type === 'merge' && inc.some(e => softFailed.has(e.source))) {
+                        const why = inc.filter(e => softFailed.has(e.source))
+                            .map(e => `${((nodeById.get(e.source) || {}).data || {}).label || e.source}: ${softFailed.get(e.source)}`).join('; ');
+                        throw new Error(`Every source of "${(n.data && n.data.label) || 'Merge'}" failed — ${why}`);
+                    }
                     nodeState.set(n.id, 'skipped');
                     for (const e of outgoing.get(n.id)) edgeState.set(edgeKey(e), 'pruned');
                     changed = true;
@@ -1415,6 +1428,14 @@ async function runWorkflow(workflow, opts = {}) {
                     entry.finishedAt = new Date().toISOString();
                     entry.error = r.error.message || String(r.error);
                     timeline.push(entry);
+                    if (feedsOnlyMerges(node.id)) {
+                        entry.tolerated = true;
+                        softFailed.set(node.id, entry.error);
+                        nodeState.set(node.id, 'failed');
+                        for (const e of outgoing.get(node.id)) edgeState.set(edgeKey(e), 'pruned');
+                        onEvent({ type: 'node_finish', nodeId: node.id, status: 'failed', error: entry.error, tolerated: true });
+                        continue;
+                    }
                     onEvent({ type: 'node_finish', nodeId: node.id, status: 'failed', error: entry.error });
                     if (!waveError) waveError = new Error(`Node "${entry.label}" (${node.type}) failed: ${entry.error}`);
                     continue;
@@ -1616,6 +1637,11 @@ function assessRunHealth(runRecord) {
         const push = (severity, detail) => issues.push({ nodeId: n.nodeId, type, severity, detail });
 
         // 1. Hard failure: the engine marked the node failed or set an error.
+        // 1a. A source the run went on without (it fed only Merge nodes).
+        if (n.status === 'failed' && n.tolerated) {
+            push('medium', `source skipped, the run used the others: ${String(n.error || '').slice(0, 200)}`);
+            return;
+        }
         if (n.status === 'failed' || n.error) {
             push('high', `node ${n.status === 'failed' ? 'failed' : 'errored'}${n.error ? ': ' + String(n.error).slice(0, 200) : ''}`);
             // Don't double-flag the same node for its output below.

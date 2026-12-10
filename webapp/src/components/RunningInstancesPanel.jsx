@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Cpu as MemoryIcon, Square as StopIcon } from 'lucide-react';
 import Tooltip from '@mui/material/Tooltip';
 import ModelsSection from './ModelsSection';
@@ -84,7 +84,106 @@ function specsFor(instance) {
     ];
 }
 
-function InstanceCard({ instance, onStop }) {
+// ---- live statistics ------------------------------------------------------
+const fmtTps = (v) => (v > 0 ? (v >= 100 ? Math.round(v) : v.toFixed(1)) : '—');
+function fmtNum(n) {
+    const v = Number(n) || 0;
+    if (v >= 1e9) return `${(v / 1e9).toFixed(1)}B`;
+    if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`;
+    if (v >= 1e4) return `${Math.round(v / 1e3)}K`;
+    if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+    return String(Math.round(v));
+}
+function fmtSpan(ms) {
+    if (!(ms > 0)) return '—';
+    const s = Math.round(ms / 1000);
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `${m}m`;
+    const h = Math.floor(m / 60);
+    return h < 48 ? `${h}h ${m % 60}m` : `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
+
+function Spark({ values }) {
+    const v = values.filter(x => x > 0);
+    if (v.length < 2) return null;
+    const w = 100, h = 26, max = Math.max(...v), min = Math.min(...v) * 0.8;
+    const pts = v.map((x, i) => `${(i / (v.length - 1)) * w},${h - 2 - ((x - min) / (max - min || 1)) * (h - 4)}`).join(' ');
+    return (
+        <svg className="mm-live__spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden="true">
+            <polyline points={`0,${h} ${pts} ${w},${h}`} className="mm-live__spark-fill" />
+            <polyline points={pts} className="mm-live__spark-line" />
+        </svg>
+    );
+}
+
+function LiveStats({ stats, gpus, instance }) {
+    if (!stats) return <div className="mm-live mm-live--empty">Collecting live statistics…</div>;
+    const generating = stats.live?.liveTps > 0 || (stats.busy > 0);
+    const decodeNow = stats.live?.liveTps;
+    const last = stats.last;
+    const ctx = stats.contextSize;
+    const lastCtx = last?.promptTokens != null ? last.promptTokens + (last.genTokens || 0) : null;
+    const ctxFrac = ctx && lastCtx ? Math.min(1, lastCtx / ctx) : null;
+    const lastAgo = last?.at ? Date.now() - last.at : null;
+    const cfg = instance.config || {};
+    const mine = Array.isArray(gpus) ? gpus.filter(g => !Array.isArray(cfg.gpuDevices) || !cfg.gpuDevices.length || cfg.gpuDevices.includes(g.index)) : [];
+    return (
+        <div className="mm-live">
+            <div className="mm-live__tiles">
+                <div className={`mm-live__tile mm-live__tile--main ${decodeNow ? 'is-live' : ''}`}>
+                    <span className="mm-live__k">{decodeNow ? 'Generating now' : 'Decode speed'}</span>
+                    <span className="mm-live__v">{fmtTps(decodeNow || last?.decodeTps)}<small> tok/s</small></span>
+                    <span className="mm-live__sub">{stats.avgDecodeTps ? `avg ${fmtTps(stats.avgDecodeTps)} · peak ${fmtTps(stats.peakDecodeTps)}` : 'no requests yet'}</span>
+                    <Spark values={(stats.history || []).map(h => h.decodeTps)} />
+                </div>
+                <div className="mm-live__tile">
+                    <span className="mm-live__k">Prompt reading</span>
+                    <span className="mm-live__v">{fmtTps(last?.promptTps)}<small> tok/s</small></span>
+                    <span className="mm-live__sub">{stats.avgPromptTps ? `avg ${fmtTps(stats.avgPromptTps)}` : '—'}</span>
+                </div>
+                <div className="mm-live__tile">
+                    <span className="mm-live__k">Requests now</span>
+                    <span className="mm-live__v">{stats.busy ?? 0}<small> / {stats.slots ?? '—'}</small></span>
+                    <span className="mm-live__sub">
+                        <span className={`mm-live__dot ${generating ? 'is-on' : ''}`} />{generating ? 'working' : 'idle'}{lastAgo != null ? ` · last ${fmtSpan(lastAgo)} ago` : ''}
+                    </span>
+                </div>
+                <div className="mm-live__tile">
+                    <span className="mm-live__k">Uptime</span>
+                    <span className="mm-live__v">{fmtSpan(stats.uptimeMs)}</span>
+                    <span className="mm-live__sub">{stats.totals ? `${fmtNum(stats.totals.requests)} requests · ${fmtNum(stats.totals.genTokens)} tokens out` : '—'}</span>
+                </div>
+            </div>
+            <dl className="mm-live__rows">
+                {last && (
+                    <div><dt>Last request</dt><dd>{fmtNum(last.promptTokens)} in{last.reusedTokens ? ` (${fmtNum(last.reusedTokens)} cached)` : ''} · {fmtNum(last.genTokens)} out{last.genMs ? ` · ${fmtSpan((last.promptMs || 0) + last.genMs)}` : ''}</dd></div>
+                )}
+                {ctxFrac != null && (
+                    <div><dt>Context used</dt><dd><span className="mm-live__bar"><span style={{ width: `${ctxFrac * 100}%` }} /></span>{fmtNum(lastCtx)} / {fmtNum(ctx)}</dd></div>
+                )}
+                {stats.cacheHitRate != null && <div><dt>Prompt cache reuse</dt><dd>{pct(stats.cacheHitRate)} <em>last 10 requests</em></dd></div>}
+                {stats.draftAcceptance != null && <div><dt>Draft acceptance</dt><dd>{pct(stats.draftAcceptance)} <em>speculative tokens kept</em></dd></div>}
+                {stats.totals?.promptTokens > 0 && <div><dt>Tokens read</dt><dd>{fmtNum(stats.totals.promptTokens)}<em> since {new Date(stats.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</em></dd></div>}
+            </dl>
+            {mine.length > 0 && (
+                <div className="mm-live__gpus">
+                    {mine.map(g => (
+                        <div key={g.index} className="mm-live__gpu" title={g.name}>
+                            <span className="mm-live__gname">GPU {g.index}</span>
+                            <span className="mm-live__gbar" title={`Utilization ${g.utilizationPct}%`}><span style={{ width: `${g.utilizationPct}%` }} /></span>
+                            <span className="mm-live__gval">{g.utilizationPct}%</span>
+                            <span className="mm-live__gmeta">{(g.vramUsedMb / 1024).toFixed(1)}/{(g.vramTotalMb / 1024).toFixed(0)} GB · {g.temperatureC}°C · {Math.round(g.powerW)} W</span>
+                        </div>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+}
+
+function InstanceCard({ instance, onStop, stats, gpus }) {
     const engine = ENGINE_LABEL[instance.backend] || 'llama.cpp';
     const status = instance.status || 'running';
     const ready = status === 'running';
@@ -117,6 +216,7 @@ function InstanceCard({ instance, onStop }) {
                     </button>
                 </Tooltip>
             </div>
+            {(instance.status || 'running') === 'running' && <LiveStats stats={stats} gpus={gpus} instance={instance} />}
             <dl className="mm-specs grid border-t px-4 py-3" style={{ borderColor: 'var(--border-primary)' }}>
                 {specsFor(instance).map(([label, value, tip, on]) => (
                     <Tooltip key={label} title={tip || ''} placement="top" disableInteractive>
@@ -131,7 +231,21 @@ function InstanceCard({ instance, onStop }) {
     );
 }
 
-export default function RunningInstancesPanel({ instances = [], onStop }) {
+export default function RunningInstancesPanel({ instances = [], onStop, gpus }) {
+    // Live statistics, every 2 s while the page is visible.
+    const [live, setLive] = useState(null);
+    useEffect(() => {
+        if (!instances.length) return undefined;
+        let stop = false;
+        const load = () => {
+            if (document.hidden) return;
+            fetch('/api/instances/live-stats', { credentials: 'include' })
+                .then(r => (r.ok ? r.json() : null)).then((j) => { if (!stop && j) setLive(j.models || {}); }).catch(() => {});
+        };
+        load();
+        const t = setInterval(load, 2000);
+        return () => { stop = true; clearInterval(t); };
+    }, [instances.length]);
     if (!instances.length) return null;
     return (
         <ModelsSection
@@ -139,11 +253,11 @@ export default function RunningInstancesPanel({ instances = [], onStop }) {
             icon={MemoryIcon}
             title="Running"
             count={instances.length}
-            summary="Models loaded right now and the settings they run with"
+            summary="Models loaded right now: live speed and load, and the settings they run with"
         >
             <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                 {instances.map((instance) => (
-                    <InstanceCard key={instance.name} instance={instance} onStop={onStop} />
+                    <InstanceCard key={instance.name} instance={instance} onStop={onStop} stats={live?.[instance.name]} gpus={gpus} />
                 ))}
             </div>
         </ModelsSection>

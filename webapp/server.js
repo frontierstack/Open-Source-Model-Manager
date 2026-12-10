@@ -20312,6 +20312,12 @@ function modelContextFor(name) {
 // slow model becomes the critical path. One tiny generation per instance is
 // enough to rank them; llama.cpp returns `timings.predicted_per_second`
 // directly, sglang gets tokens/elapsed.
+// Live per-model statistics for the Running cards (services/liveStats.js).
+const liveStats = require('./services/liveStats').create({
+    modelInstances, docker, instanceHost, axios,
+    busyOf: (name) => modelBusy.get(name) || 0,
+    slotsOf: (inst) => { try { return modelSlotCount(inst); } catch (_) { return null; } },
+});
 const modelSpeed = new Map();          // name -> { decode, at }
 // When real traffic last reported a speed for a model (llama.cpp timings).
 const modelRealSampleAt = new Map();
@@ -20327,6 +20333,7 @@ const SPEED_PROBE_TOKENS_NO_TIMINGS = 160;  // amortizes HTTP + prefill when it 
 // completion, so ordinary traffic (reviews, consults, first passes) measures
 // throughput for free and keeps the figure current between sweeps.
 function noteSpeedFromTimings(model, data) {
+    try { liveStats.recordTimings(model, data && data.timings); } catch (_) { /* telemetry only */ }
     try {
         const t = data && data.timings;
         const decode = t && Number(t.predicted_per_second);
@@ -30304,6 +30311,15 @@ async function runSidecarTurn(job, parentReq) {
     console.log(`[Chat Sidecar] ${job.id} ${job.status} in ${Math.round((job.finishedAt - job.startedAt) / 100) / 10}s (${job.toolChips.length} tool calls, ${job.content.length} chars)`);
     try { broadcast({ type: 'log', message: `[Chat] Parallel reply ${job.status} for conversation ${String(job.conversationId).slice(0, 8)}… (${job.toolChips.length} tool calls)`, level: job.status === 'done' ? 'info' : 'warn', targetUserId: parentReq.userId }); } catch (_) {}
 }
+
+// Live statistics of every loaded model (decode / prefill speed, requests in
+// flight, cache reuse, draft acceptance, uptime) for the Running cards.
+app.get('/api/instances/live-stats', requireAuth, async (req, res) => {
+    if (!checkPermission(req.apiKeyData, 'models') && !checkPermission(req.apiKeyData, 'instances')) {
+        return res.status(403).json({ error: 'Models permission required' });
+    }
+    try { res.json(await liveStats.snapshot()); } catch (e) { res.status(500).json({ error: e.message }); }
+});
 
 app.get('/api/chat/capacity', requireAuth, (req, res) => {
     // `delegateLanes`: how many worker agents could generate at once right now
