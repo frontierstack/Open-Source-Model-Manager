@@ -6207,7 +6207,11 @@ while (true) {
             },
             '/api/automations/:id/edit': {
                 curl: `# Bearer Token Authentication
-# Edit a workflow with an LLM — returns { proposed, diff, summary }.
+# Edit a workflow with an LLM — returns { proposed, diff, summary, changelog, notes, noChange }.
+# The model returns a short list of changes that are applied to the stored workflow,
+# so untouched steps and saved credentials stay as they are.
+# Optional: "base": {name, nodes, edges} to edit an unsaved or previewed version,
+# "test": true to run it and let the model fix problems first.
 # Preview only: nothing is saved until you PUT the proposed graph back.
 curl -k -X POST ${baseUrl}/api/automations/AUTOMATION_ID/edit \\
   -H "Authorization: Bearer your_bearer_token" \\
@@ -11277,7 +11281,7 @@ DELETE ${baseUrl}/api/automations/:id      # delete
 
 # Build / edit / test with an LLM
 POST   ${baseUrl}/api/automations/build       # { prompt, test? }  draft a workflow from a prompt
-POST   ${baseUrl}/api/automations/:id/edit    # { prompt }  -> { proposed, diff } (preview, does not save)
+POST   ${baseUrl}/api/automations/:id/edit    # { prompt, base?, test? }  -> { proposed, diff, changelog, notes, noChange } (preview, does not save)
 POST   ${baseUrl}/api/automations/:id/test    # test-run + self-repair; saves the repaired graph unless { apply: false }
 
 # Lifecycle

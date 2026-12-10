@@ -316,6 +316,7 @@ const logHistory = require('./services/logHistory');
 // Automation engine (in-process DAG executor) + per-user run-history store.
 const automationEngine = require('./services/automationEngine');
 const workflowValidator = require('./services/workflowValidator');
+const workflowEdit = require('./services/workflowEdit');
 const workflowRunStore = require('./services/workflowRunStore');
 
 // Resident CPU embedding engine (model2vec) shared by the account-memory
@@ -10520,53 +10521,25 @@ async function runAndRepairWorkflow(wfObj, base, model, req, buildLog, goalPromp
         if (!automationEngine.shouldRepair(assess, pass, MAX_REPAIR_PASSES, configError)) break;
 
         // Ask the model to repair against the ACTUAL failing outputs + guidance.
-        // Compact oversized field values to __KEEP_FIELD_N__ tokens first (same as
-        // the edit endpoint) so a big systemPrompt/template doesn't truncate the
-        // echoed workflow and silently abort the repair loop.
-        const currentForLLM = { name: wfObj.name, nodes: wfObj.nodes.map(n => ({ id: n.id, type: n.type, data: n.data })), edges: wfObj.edges.map(e => ({ source: e.source, target: e.target, ...(e.sourceHandle ? { sourceHandle: e.sourceHandle } : {}) })) };
-        const { compacted: compactedWf, placeholders: repairPlaceholders, byIndex: repairByIndex, count: keepCount, prefix: repairPrefix } = automationEngine.compactWorkflowForLLM(currentForLLM);
-        const repairKeepNote = keepCount > 0
-            ? `\n\nNOTE: ${keepCount} long field value(s) were replaced with placeholder tokens like ${repairPrefix}0__. Keep each token EXACTLY as-is to leave that field unchanged; only replace a token if the fix requires editing that specific field.`
-            : '';
+        // It answers with edit operations (services/workflowEdit.js), so steps the
+        // fix does not touch — and every saved credential — stay exactly as they are.
         const messages = [
-            { role: 'system', content: automationEngine.buildBuilderSystemPrompt() },
-            { role: 'user', content: `This workflow was just run and did not yet succeed. Fix the cause (wrong field paths, bad wiring, rate-limited searches, misconfigured map actions, missing required args, or a missing step needed to meet the goal). IGNORE failures from missing credentials/tokens or unreachable external sites — the user configures those.${goalPrompt ? `\n\nThe user's ORIGINAL goal (the run must actually achieve this):\n${String(goalPrompt).slice(0, 800)}` : ''}${goalFix ? `\n\nGoal not met — required change: ${goalFix}` : ''}\n\nDetected problems:\n${issuesLine}\n\nRun results (per node, ⚠ marks the flagged ones):\n${summarize(outcome, rec, badIds)}\n\n${REPAIR_GUIDANCE}\n\nCurrent workflow:\n${JSON.stringify(compactedWf)}${repairKeepNote}\n\nReturn the FULL revised workflow as one JSON object, keeping existing node ids. Respond with ONLY the JSON.` },
+            { role: 'system', content: workflowEdit.buildEditSystemPrompt() },
+            { role: 'user', content: `This workflow was just run and did not yet succeed. Fix the cause (wrong field paths, bad wiring, rate-limited searches, misconfigured map actions, missing required args, or a missing step needed to meet the goal). IGNORE failures from missing credentials/tokens or unreachable external sites — the user configures those.${goalPrompt ? `\n\nThe user's ORIGINAL goal (the run must actually achieve this):\n${String(goalPrompt).slice(0, 800)}` : ''}${goalFix ? `\n\nGoal not met — required change: ${goalFix}` : ''}\n\nDetected problems:\n${issuesLine}\n\nRun results (per node, ⚠ marks the flagged ones):\n${summarize(outcome, rec, badIds)}\n\n${REPAIR_GUIDANCE}\n\nCurrent automation:\n${JSON.stringify(workflowEdit.describeWorkflow(wfObj), null, 1)}\n\nReturn {"summary": "<what you fixed>", "ops": [ … ]} with only the operations needed for the fix.` },
         ];
         try {
-            const text = await runModelCompletion({ messages, model, temperature: 0.2, maxTokens: 8000, disableThinking: true });
-            let raw = String(text || '').trim();
-            const fence = raw.match(/```(?:json)?\s*([\s\S]*?)```/i); if (fence) raw = fence[1].trim();
-            const lo = raw.indexOf('{'), hi = raw.lastIndexOf('}'); if (lo !== -1 && hi > lo) raw = raw.slice(lo, hi + 1);
-            // Use the jsonrepair-backed parser (same as build/edit) — repair
-            // replies routinely contain run_python code / long strings with raw
-            // newlines or trailing commas that plain JSON.parse rejects, which
-            // silently aborted the whole repair loop.
-            const spec = parseBuilderSpec(raw);
-            if (!spec || typeof spec !== 'object') throw new Error('repair reply was not valid JSON');
-            // Restore placeholder tokens BEFORE materializing so node-signature
-            // id-recovery operates on the real field values: exact → tolerant index →
-            // recover a still-residual field from the matching original node. A token
-            // that survives all three would otherwise be saved as a bare placeholder,
-            // so treat that as an unusable repair and skip the pass.
-            const repairOrigById = new Map((base.nodes || []).map(n => [n.id, n]));
-            if (Array.isArray(spec.nodes)) for (const node of spec.nodes) {
-                if (!node || !node.data) continue;
-                node.data = automationEngine.expandPlaceholders(node.data, repairPlaceholders, repairByIndex);
-                if (automationEngine.hasResidualKeepToken(node.data) && repairOrigById.has(node.id)) {
-                    automationEngine.recoverResidualFromOriginal(node, repairOrigById.get(node.id));
-                }
+            const out = await requestModelCompletion({ messages, model, temperature: 0.2, maxTokens: 6000, disableThinking: true });
+            const spec = parseBuilderSpec(extractBuilderJson(out.content));
+            const ops = workflowEdit.normalizeOps(spec);
+            if (!ops) throw new Error('repair reply was not a list of changes');
+            if (!ops.length) throw new Error('the model proposed no fix');
+            const r = workflowEdit.applyEditOps(wfObj, ops, { prompt: goalPrompt });
+            if (!r.applied.length) throw new Error(`none of the proposed changes applied (${r.skipped.map(x => x.reason).join('; ').slice(0, 200)})`);
+            wfObj.nodes = r.nodes; wfObj.edges = r.edges;
+            if ((r.unknownTypes || []).length) {
+                buildLog.push(`⚠ Pass ${pass}: the repair used unsupported node type(s) — ${[...new Set(r.unknownTypes)].join(', ')} — so that step was not added.`);
             }
-            if (keepCount > 0 && Array.isArray(spec.nodes) && spec.nodes.some(n => n && automationEngine.hasResidualKeepToken(n.data))) {
-                throw new Error('repair reply left an unrecoverable placeholder token');
-            }
-            const revised = automationEngine.materializeWorkflowEdit(spec, base);
-            wfObj.nodes = revised.nodes; wfObj.edges = revised.edges;
-            // A repair pass can invent a node type too. Those are DROPPED during
-            // materialize, so without this the repaired workflow silently loses the
-            // step and nothing downstream can tell (the node simply isn't there).
-            if ((revised.unknownTypes || []).length) {
-                buildLog.push(`⚠ Pass ${pass}: the repair used unsupported node type(s) — ${[...new Set(revised.unknownTypes)].join(', ')} — so that step was dropped.`);
-            }
+            if (spec && spec.summary) buildLog.push(`Pass ${pass}: ${String(spec.summary).slice(0, 200)}`);
             // Re-apply the mechanical auto-repairs (placeholder creds, create_file
             // filePath, map action…) to whatever the repair model just produced.
             for (const r of workflowValidator.repairWorkflow(wfObj)) buildLog.push(`Pass ${pass}: auto-fixed — ${r}`);
@@ -10709,6 +10682,8 @@ async function runAndRepairWorkflow(wfObj, base, model, req, buildLog, goalPromp
 // escaped as valid JSON — that's what made "Build with LLM" reject every
 // python step. Fall back to jsonrepair (already used for tool-call args), which
 // fixes unescaped newlines/quotes, trailing commas, and unquoted keys.
+function clonePlain(v) { return v == null ? [] : JSON.parse(JSON.stringify(v)); }
+
 function parseBuilderSpec(raw) {
     if (!raw || typeof raw !== 'string') return null;
     try { return JSON.parse(raw); } catch (_) { /* fall through to repair */ }
@@ -10916,90 +10891,111 @@ app.post('/api/automations/:id/edit', requireAuth, async (req, res) => {
         if (!checkOwnership(wf, req.userId) && !callerIsAdmin(req)) {
             return res.status(403).json({ error: 'Access denied: automation belongs to another user' });
         }
-        const current = {
-            name: wf.name,
-            nodes: (wf.nodes || []).map(n => ({ id: n.id, type: n.type, data: n.data || {} })),
-            edges: (wf.edges || []).map(e => ({ source: e.source, target: e.target, ...(e.sourceHandle ? { sourceHandle: e.sourceHandle } : {}) })),
-        };
-        // Swap multi-KB field values (e.g. a model node's embedded HTML template)
-        // for short __KEEP_FIELD_N__ tokens so the whole workflow fits the model's
-        // output budget when it echoes it back; restored verbatim after parsing.
-        // Without this, a big systemPrompt truncates the JSON → "did not return a
-        // valid workflow" (the original Cybersecurity-Newspaper edit failure).
-        const { compacted, placeholders, byIndex, count, prefix } = automationEngine.compactWorkflowForLLM(current);
-        const keepNote = count > 0
-            ? `\n\nNOTE: ${count} long field value(s) were replaced with placeholder tokens like ${prefix}0__. Keep each token EXACTLY as-is to leave that field unchanged; only replace a token with new text if THIS change requires editing that specific field.`
-            : '';
-        const messages = [
-            { role: 'system', content: automationEngine.buildBuilderSystemPrompt() },
-            { role: 'user', content: `Here is the current automation as JSON:\n${JSON.stringify(compacted)}\n\nApply this change: "${String(prompt).trim()}"\n\nReturn the FULL revised automation as one JSON object (same shape).\n\nCRITICAL — node id discipline (this keeps the change log readable and the wiring correct):\n- KEEP every retained node's "id" BYTE-FOR-BYTE. Do NOT renumber: if you insert a node between n2 and n3, the existing n3, n4 … keep their ids — do NOT shift them up.\n- Give each genuinely NEW node a brand-new unused id (e.g. n7, n8). Never reuse or reassign an existing id to a different node.\n- Update every edge to reference these stable ids. Renumbering corrupts the diff (it reads as a cascade of phantom "type changed" entries) and can mis-wire the graph.\n- Preserve nodes the change does not touch exactly as they are.${keepNote}\n\nRespond with ONLY the JSON.` },
-        ];
-        // Thinking off + content-only + retry: a reasoning model would otherwise
-        // spend the budget on chain-of-thought and truncate the echoed-back
-        // workflow JSON (the bigger the workflow, the likelier). Parse content only.
-        let spec = null;
-        for (let attempt = 1; attempt <= 3 && !spec; attempt++) {
-            let res2;
-            try { res2 = await requestModelCompletion({ messages, model, temperature: 0.2, maxTokens: 8000, disableThinking: true }); }
-            catch (_) { continue; }
-            const raw = extractBuilderJson(res2.content);
-            if (!raw) continue;
-            const parsed = parseBuilderSpec(raw);
-            if (parsed && typeof parsed === 'object' && Array.isArray(parsed.nodes) && parsed.nodes.length) spec = parsed;
+        // Patch-based edit: the model returns a short list of operations
+        // (services/workflowEdit.js) and we apply them to the stored workflow, so
+        // every step the change does not name is kept byte-for-byte. The old path
+        // had the model re-type the whole workflow and silently lost credentials,
+        // schedule fields and edges along the way.
+        const ask = String(prompt).trim();
+        const t0 = Date.now();
+        const sys = workflowEdit.buildEditSystemPrompt();
+        let startSig = '';
+        // `base` = the workflow the user is looking at: a preview being refined,
+        // or the board with unsaved changes. The diff is still against the saved
+        // version, so the preview shows everything that Apply will change.
+        const reqBase = req.body && req.body.base;
+        const hasBase = reqBase && Array.isArray(reqBase.nodes) && Array.isArray(reqBase.edges) && reqBase.nodes.length;
+        let working = hasBase
+            ? { name: (typeof reqBase.name === 'string' && reqBase.name.trim()) ? reqBase.name.trim().slice(0, 80) : wf.name, nodes: reqBase.nodes, edges: reqBase.edges }
+            : { name: wf.name, nodes: wf.nodes || [], edges: wf.edges || [] };
+        startSig = JSON.stringify(working);
+        let modelSummary = '';
+        const notes = [], skipped = [], unknownTypes = [];
+        let appliedCount = 0, gotOps = false;
+        let feedback = '';
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            const messages = [
+                { role: 'system', content: sys },
+                { role: 'user', content: workflowEdit.buildEditUserMessage(working, ask) + feedback },
+            ];
+            let out;
+            try { out = await requestModelCompletion({ messages, model, temperature: 0.2, maxTokens: 6000, disableThinking: true }); }
+            catch (e) { feedback = ''; console.warn(`[automations/edit] model call failed: ${e.message}`); continue; }
+            const spec = parseBuilderSpec(extractBuilderJson(out.content));
+            const ops = workflowEdit.normalizeOps(spec);
+            if (!ops) { console.warn(`[automations/edit] attempt ${attempt}: no ops in reply (finish=${out.finishReason})`); continue; }
+            gotOps = true;
+            const passSummary = (spec && typeof spec.summary === 'string') ? spec.summary.trim() : '';
+            // The first pass describes the change; a follow-up pass (after some
+            // ops were skipped) usually just says "already done" — keep the first.
+            if (passSummary && (!modelSummary || (attempt === 1))) modelSummary = passSummary;
+            if (!ops.length) break;
+            const r = workflowEdit.applyEditOps(working, ops, { prompt: ask });
+            working = { name: r.name, nodes: r.nodes, edges: r.edges };
+            appliedCount += r.applied.length;
+            notes.push(...r.notes); unknownTypes.push(...r.unknownTypes);
+            if (!r.skipped.length) { skipped.length = 0; break; }
+            skipped.length = 0; skipped.push(...r.skipped);
+            if (attempt === 3) break;
+            // One more pass: show the model what did not apply, against the
+            // workflow as it stands now, and ask only for the missing part.
+            feedback = `\n\nYour previous reply was partly applied (the automation above already includes it). These operations could NOT be applied:\n${r.skipped.map(x => `- ${JSON.stringify(x.op)} → ${x.reason}`).join('\n')}\nReturn ONLY the operations still needed to finish the change (or "ops": [] if it is already done).`;
         }
-        if (!spec || typeof spec !== 'object') {
-            return res.status(422).json({ error: 'The model did not return a valid workflow. Try rephrasing your change.' });
+        if (!gotOps) {
+            return res.status(422).json({ error: 'The model did not return a usable change. Try rephrasing it, or make it smaller.' });
         }
-        // Restore the placeholder tokens to their original (large) field values
-        // BEFORE materializing, so id-recovery's node-signature matching sees real
-        // values — and the diff, the test-run, and the saved workflow all carry the
-        // real text.
-        // Three-layer restore so a mangled token can never reach the saved workflow
-        // (the "__KEEP_FIELD_1__ leaked into a model prompt → model explains
-        // {result:false}" bug): exact match → tolerant index match → recover the
-        // still-residual field from the matching ORIGINAL node (a token always stood
-        // for an UNCHANGED field). Anything that survives all three means the model
-        // corrupted a long field beyond recovery — reject the edit rather than hand
-        // back (and let the user save) a workflow carrying a bare placeholder token.
-        const origById = new Map((wf.nodes || []).map(n => [n.id, n]));
-        if (Array.isArray(spec.nodes)) for (const node of spec.nodes) {
-            if (!node || !node.data) continue;
-            node.data = automationEngine.expandPlaceholders(node.data, placeholders, byIndex);
-            if (automationEngine.hasResidualKeepToken(node.data) && origById.has(node.id)) {
-                automationEngine.recoverResidualFromOriginal(node, origById.get(node.id));
-            }
-        }
-        if (count > 0 && Array.isArray(spec.nodes) && spec.nodes.some(n => n && automationEngine.hasResidualKeepToken(n.data))) {
-            console.warn(`[automations/edit] ${wf.id}: unrecoverable placeholder token after restore — rejecting to avoid saving a corrupted field.`);
-            return res.status(422).json({ error: 'The edit could not be applied cleanly (the model garbled a long field). Please try again or rephrase the change.' });
-        }
-        let proposed;
-        try { proposed = automationEngine.materializeWorkflowEdit(spec, wf); }
-        catch (e) { return res.status(422).json({ error: `Could not apply the change: ${e.message}` }); }
-        // Same static gate as the build path — an edit is at least as likely to
-        // strand a template or orphan a node (it renumbers inserted nodes) and the
-        // user is about to confirm this diff.
+        const proposed = { name: working.name, nodes: working.nodes, edges: working.edges };
         const editLog = [];
-        const validation = applyWorkflowStaticChecks(proposed, proposed.unknownTypes, editLog);
-        let buildLog;
+        if (skipped.length) for (const x of skipped) editLog.push(`⚠ Not applied: ${x.op.op}${x.op.node ? ' ' + x.op.node : ''} — ${x.reason}`);
+        // Report only problems this edit introduced; the base workflow's own
+        // issues are not news to the user and are not part of this change.
+        const baseIssues = new Set((workflowValidator.validateWorkflow({ nodes: clonePlain(wf.nodes), edges: clonePlain(wf.edges) }).issues || []).map(i => `${i.code}|${i.nodeId}`));
+        const validation = applyWorkflowStaticChecks(proposed, unknownTypes, editLog);
+        validation.issues = validation.issues.filter(i => !baseIssues.has(`${i.code}|${i.nodeId}`));
+        validation.ok = !validation.issues.some(i => i.severity === 'high') && !validation.unknownTypes.length;
+        let buildLog = editLog.length ? editLog : undefined;
         let testReport = null;
-        if (req.body && req.body.test) {
-            buildLog = [`Proposed ${proposed.nodes.length} node(s)`, ...editLog];
+        let preTestSig = null;
+        if (req.body && req.body.test && appliedCount) {
+            buildLog = [`Proposed ${proposed.nodes.length} step(s)`, ...editLog];
             try {
-                // Run the PROPOSED revision (not saved) and auto-fix a fixable failure,
-                // so the diff the user confirms is the tested-and-improved version.
                 const probe = { ...wf, nodes: proposed.nodes, edges: proposed.edges };
-                testReport = await runAndRepairWorkflow(probe, wf, model, req, buildLog, String(prompt).trim(), validation);
+                preTestSig = JSON.stringify({ nodes: proposed.nodes, edges: proposed.edges });
+                testReport = await runAndRepairWorkflow(probe, wf, model, req, buildLog, ask, validation);
                 proposed.nodes = probe.nodes;
                 proposed.edges = probe.edges;
             } catch (e) { buildLog.push(`Test & improve skipped: ${e.message}`); }
-        } else if (editLog.length) {
-            buildLog = editLog;
         }
         const diff = automationEngine.diffWorkflows(wf, proposed);
-        const changelog = diffToChangeLines(diff);
-        const summary = await summarizeAutomation({ isBuild: false, prompt: String(prompt).trim(), wf: proposed, diff, model });
-        res.json({ proposed, diff, summary, changelog, validation, ...(buildLog ? { buildLog } : {}), ...(testReport ? { testReport } : {}) });
+        let changelog = diffToChangeLines(diff);
+        // Schedule changes read as raw field names ("scheduleMode, cron, …");
+        // describe the timing instead.
+        for (const c of (diff.changedNodes || [])) {
+            if (c.type !== 'trigger.schedule') continue;
+            const b = (wf.nodes || []).find(n => n.id === c.id), a = proposed.nodes.find(n => n.id === c.id);
+            const before = workflowEdit.describeSchedule(b && b.data), after = workflowEdit.describeSchedule(a && a.data);
+            const line = before === after ? null : `Changed when it runs: ${before} → ${after}.`;
+            changelog = changelog.flatMap(l => l.startsWith(`Updated “${c.label}”`) ? (line ? [line] : []) : [l]);
+            const other = (c.changes || []).filter(x => !['intervalMs', 'anchorMs', 'cron', 'crons', 'runAt', 'weeklyTimes', 'scheduleMode', 'scheduleTime', 'scheduleDow', 'scheduleDom', 'scheduleMonths'].includes(x.field));
+            c.changes = before === after ? other : [{ field: 'runs', before, after }, ...other];
+            c.fields = c.changes.map(x => x.field);
+        }
+        diff.changedNodes = (diff.changedNodes || []).filter(c => c.changes && c.changes.length);
+        notes.push(...workflowEdit.missingCredentialNotes(proposed, wf));
+        if (proposed.name !== wf.name) changelog.unshift(`Renamed the automation to “${proposed.name}”.`);
+        const noChange = !changelog.length;
+        const changedThisStep = JSON.stringify({ name: proposed.name, nodes: proposed.nodes, edges: proposed.edges }) !== startSig;
+        let summary = modelSummary || (noChange ? 'No change was needed.' : await summarizeAutomation({ isBuild: false, prompt: ask, wf: proposed, diff, model }));
+        if (preTestSig && preTestSig !== JSON.stringify({ nodes: proposed.nodes, edges: proposed.edges })) {
+            // The test run repaired the proposal; say what it did, and say so
+            // plainly when the repair took the requested change back out.
+            const fixes = (buildLog || []).filter(l => /^Pass \d+: (?!dedup|goal|data|issues|applied|auto)/.test(l)).map(l => l.replace(/^Pass \d+: /, ''));
+            summary = noChange
+                ? `Testing showed this change would break the automation, so it was put back as it was.${fixes.length ? ' ' + fixes.join(' ') : ''}`
+                : `${summary}${fixes.length ? ` Testing then adjusted it: ${fixes.join(' ')}` : ' Testing then adjusted it.'}`;
+        }
+        console.log(`[automations/edit] ${wf.id}: ${appliedCount} op(s) applied, ${skipped.length} skipped, ${changelog.length} change line(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+        res.json({ proposed, diff, summary, changelog, validation, noChange, changedThisStep, notes: [...new Set(notes)], ...(buildLog ? { buildLog } : {}), ...(testReport ? { testReport } : {}) });
     } catch (error) {
         console.error('Error editing automation:', error);
         res.status(500).json({ error: `Failed to edit automation: ${error.message}` });

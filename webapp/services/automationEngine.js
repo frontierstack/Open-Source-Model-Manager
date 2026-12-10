@@ -2514,6 +2514,8 @@ module.exports = {
     buildBuilderSystemPrompt,
     materializeWorkflow,
     materializeWorkflowEdit,
+    normalizeNodeData,
+    sanitizeEdgeHandles,
     remapTemplateIds,
     NODE_TYPE_ALIASES,
     compactWorkflowForLLM,

@@ -1136,3 +1136,17 @@
 
 /* A node that was still running when the run was stopped. */
 .auto-node.is-cancelled { border-color: var(--warn, #f59e0b); border-style: dashed; opacity: .85; }
+
+/* Edit with AI: instruction trail, notes, refine box */
+.ai-steps { margin: 0 0 10px; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.ai-steps li { font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
+.ai-summary--quiet { border-color: var(--rule-2, var(--rule)); background: var(--bg); }
+.ai-summary--quiet svg { color: var(--ink-3); }
+.ai-notes { margin: 10px 0 0; padding: 9px 12px 9px 28px; border: 1px solid var(--rule-2, var(--rule)); border-radius: 10px; background: var(--bg); display: flex; flex-direction: column; gap: 3px; }
+.ai-notes li { font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
+.ai-notes--warn { border-color: #d9a23a; }
+.ai-refine { display: flex; gap: 8px; align-items: flex-end; margin-top: 16px; }
+.ai-refine__input { flex: 1; min-width: 0; box-sizing: border-box; resize: vertical; border: 1px solid var(--rule-2, var(--rule)); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; line-height: 1.5; padding: 8px 11px; outline: none; }
+.ai-refine__input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ai-refine__input::placeholder { color: var(--ink-3); opacity: .85; }
+@media (max-width: 640px) { .ai-refine { flex-direction: column; align-items: stretch; } }

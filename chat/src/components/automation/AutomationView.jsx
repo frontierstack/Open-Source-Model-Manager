@@ -576,6 +576,8 @@ function FlowEditor({ showSnackbar, models }) {
         setAssistantPrompt('');
         setBuildResult(null);
         setEditResult(null);
+        setEditSteps([]);
+        setRefinePrompt('');
         setAssistantOpen(true);
     }, [selected]);
     const closeAssistant = useCallback(() => {
@@ -627,22 +629,32 @@ function FlowEditor({ showSnackbar, models }) {
         }
     }, [nodes, edges]);
 
-    const previewEdit = useCallback(async () => {
-        const p = assistantPrompt.trim();
+    // Preview an edit. A first request edits what is on the board (the saved
+    // automation, or the board itself when it has unsaved changes); a follow-up
+    // ("refine") edits the preview, so changes build up before Apply.
+    const [refinePrompt, setRefinePrompt] = useState('');
+    const [editSteps, setEditSteps] = useState([]);   // the instructions behind the current preview
+    const previewEdit = useCallback(async (refine = false) => {
+        const p = (refine ? refinePrompt : assistantPrompt).trim();
         if (!p || assistantBusy || !selected) return;
         setAssistantBusy(true);
         try {
+            let base = null;
+            if (refine && editResult && editResult.proposed) base = editResult.proposed;
+            else if (dirty) { const sv = rfToServer(nodes, edges); base = { name, nodes: sv.nodes, edges: sv.edges }; }
             const res = await fetch(`/api/automations/${selected.id}/edit`, {
                 method: 'POST', credentials: 'include',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ prompt: p, test: assistantTest }),
+                body: JSON.stringify({ prompt: p, test: assistantTest, ...(base ? { base } : {}) }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Failed to edit automation');
             setEditResult(data);
+            setEditSteps(prev => refine ? [...prev, p] : [p]);
+            if (refine) setRefinePrompt('');
         } catch (err) { notify(err.message, 'error'); }
         finally { setAssistantBusy(false); }
-    }, [assistantPrompt, assistantBusy, assistantTest, selected]);
+    }, [assistantPrompt, refinePrompt, assistantBusy, assistantTest, selected, editResult, dirty, nodes, edges, name]);
 
     const applyEdit = useCallback(async () => {
         if (!editResult || !selected) return;
@@ -1643,20 +1655,47 @@ function FlowEditor({ showSnackbar, models }) {
                                     </>
                                 ) : (
                                     <>
-                                        <div className="ai-summary"><Wand2 size={16} /><div>{result.summary || 'Proposed changes are ready to review.'}</div></div>
+                                        {editSteps.length > 0 && (
+                                            <ol className="ai-steps">{editSteps.map((p, i) => <li key={i}>{p}</li>)}</ol>
+                                        )}
+                                        <div className={`ai-summary ${result.noChange ? 'ai-summary--quiet' : ''}`}><Wand2 size={16} /><div>{result.summary || (result.noChange ? 'No change was needed.' : 'Proposed changes are ready to review.')}</div></div>
+                                        {Array.isArray(result.notes) && result.notes.length > 0 && (
+                                            <ul className="ai-notes">{result.notes.map((l, i) => <li key={i}>{l}</li>)}</ul>
+                                        )}
                                         {Array.isArray(result.changelog) && result.changelog.length > 0 && (
                                             <>
                                                 <div className="ai-sec__label">Change log</div>
                                                 <ul className="ai-changelog">{result.changelog.map((l, i) => <li key={i}>{l}</li>)}</ul>
                                             </>
                                         )}
-                                        <div className="ai-sec__label">Details</div>
-                                        {renderChangeDetail(result.diff)}
+                                        {!result.noChange && (<>
+                                            <div className="ai-sec__label">Details</div>
+                                            {renderChangeDetail(result.diff)}
+                                        </>)}
+                                        {Array.isArray(result.buildLog) && result.buildLog.some(l => /^[⚠✗]/.test(l)) && !tr && (
+                                            <ul className="ai-notes ai-notes--warn">{result.buildLog.filter(l => /^[⚠✗]/.test(l)).map((l, i) => <li key={i}>{l}</li>)}</ul>
+                                        )}
                                         {renderTestReport(tr)}
+                                        <div className="ai-refine">
+                                            <textarea
+                                                className="ai-refine__input"
+                                                value={refinePrompt}
+                                                onChange={(e) => setRefinePrompt(e.target.value)}
+                                                onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && refinePrompt.trim() && !assistantBusy) previewEdit(true); }}
+                                                placeholder={result.noChange ? 'Describe a different change…' : 'Adjust this preview, e.g. “use 8am instead” or “also add a Slack message”'}
+                                                disabled={assistantBusy}
+                                                rows={2}
+                                            />
+                                            <button className="auto-btn" onClick={() => previewEdit(true)} disabled={assistantBusy || !refinePrompt.trim()}>
+                                                {assistantBusy ? <span className="auto-node__spinner" style={{ width: 13, height: 13 }} /> : <Wand2 size={13} />} <span>{assistantBusy ? 'Revising…' : 'Revise'}</span>
+                                            </button>
+                                        </div>
                                         <div className="ai-modal__actions">
-                                            <button className="auto-btn auto-btn--accent" onClick={applyEdit} disabled={assistantBusy}>{assistantBusy ? 'Applying…' : <><Check size={14} /> <span>Apply changes</span></>}</button>
-                                            <button className="auto-btn auto-btn--ghost" onClick={() => setEditResult(null)} disabled={assistantBusy}>Try a different change</button>
-                                            <button className="auto-btn auto-btn--ghost" onClick={closeAssistant} disabled={assistantBusy}>Discard</button>
+                                            {!result.noChange && (
+                                                <button className="auto-btn auto-btn--accent" onClick={applyEdit} disabled={assistantBusy}>{assistantBusy ? 'Working…' : <><Check size={14} /> <span>Apply changes</span></>}</button>
+                                            )}
+                                            <button className="auto-btn auto-btn--ghost" onClick={() => { setEditResult(null); setEditSteps([]); setRefinePrompt(''); }} disabled={assistantBusy}>Start over</button>
+                                            <button className="auto-btn auto-btn--ghost" onClick={closeAssistant} disabled={assistantBusy}>{result.noChange ? 'Close' : 'Discard'}</button>
                                         </div>
                                     </>
                                 )}
