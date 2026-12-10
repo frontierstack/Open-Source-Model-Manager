@@ -617,6 +617,13 @@ function planHandoff({ roles, targetModel, userText, mode, running, hasAttachmen
     let easy = isEasyTurn({ text: userText, hasAttachments, attachmentKinds, hasHistory, previousText, lastAssistantText, hostAgent });
     // A correction ("I still don't see the line") or "continue" redoes the
     // request it refers to: plan it as that request, not as its own words.
+    // The user asked for agents in so many words ("delegate work as needed",
+    // "use parallel agents", "offload the lookups"): that IS the signal, even
+    // when the rest of the message (a bare link) carries no other.
+    if (!verdict.substantial && !verdict.toolsForbidden && wantsDelegation(cleanAsk(userText))) {
+        verdict = { ...verdict, substantial: true, explicit: true, reason: 'the user asked for delegation' };
+        easy = { easy: false, reason: verdict.reason };
+    }
     if (redoText && !verdict.substantial) {
         const v2 = isSubstantialWork({ text: redoText, hasAttachments, attachmentKinds });
         if (v2.substantial) {

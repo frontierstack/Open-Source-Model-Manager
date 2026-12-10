@@ -13124,7 +13124,66 @@ async function fetchHtmlForParse(url) {
     return { error: `Could not fetch ${url} (${tried.join(' → ')})` };
 }
 
+// Every skill run: one retry from this host's own IP when a site refused Tor.
+// Sandboxed skills reach the internet through the egress proxy, which goes
+// out via Tor first (services/webRoute.js); a TLS tunnel cannot see a 403, so
+// the refusal shows up only in the skill's result — read it here, mark the
+// site (hybrid mode) and run once more. The result carries `network` (the
+// route badge on the chip), like the web tools.
+const SKILL_TOR_REFUSAL_RE = /\b(?:HTTP(?: Error)?[ :]*(?:401|403|406|429|503)|(?:status(?: code)?|returned|response)\D{0,6}(?:401|403|406|429|503)\b)|\b(?:403 Forbidden|429 Too Many Requests|Access Denied|Request blocked|Attention Required|captcha|cf-chl|Just a moment|blocked by|are you a robot|unusual traffic|Connection reset by peer|ECONNRESET|SSL: (?:WRONG|UNEXPECTED)|TLSV1_ALERT|tunnel connection failed|Remote end closed connection|RemoteDisconnected)/i;
+function skillResultRefusal(result) {
+    if (!result || typeof result !== 'object') return null;
+    const failed = result.success === false || (typeof result.returncode === 'number' && result.returncode !== 0)
+        || (typeof result.status === 'number' && webRoute.BLOCK_STATUSES && webRoute.BLOCK_STATUSES.has && webRoute.BLOCK_STATUSES.has(result.status));
+    const text = [result.error, result.message, typeof result.stderr === 'string' ? result.stderr.slice(-2000) : '',
+        typeof result.status === 'number' ? `status ${result.status}` : '', typeof result.statusCode === 'number' ? `status ${result.statusCode}` : ''].filter(Boolean).join(' \n ');
+    if (!text) return null;
+    const m = text.match(SKILL_TOR_REFUSAL_RE);
+    if (!m) return null;
+    // A run_python / run_node script that printed a 403 while succeeding
+    // overall still counts — the site refused the request it made.
+    return failed || /403|429|captcha|blocked|robot|unusual/i.test(m[0]) ? m[0].slice(0, 60) : null;
+}
+function urlHostsInParams(params) {
+    const out = new Set();
+    const walk = (v, depth) => {
+        if (depth > 3 || v == null) return;
+        if (typeof v === 'string') {
+            for (const m of v.matchAll(/https?:\/\/[^\s"'<>)]+/gi)) { const h = webRoute.hostOfUrl(m[0]); if (h) out.add(webRoute.siteOf(h)); }
+        } else if (Array.isArray(v)) v.slice(0, 50).forEach(x => walk(x, depth + 1));
+        else if (typeof v === 'object') Object.values(v).slice(0, 50).forEach(x => walk(x, depth + 1));
+    };
+    walk(params, 0);
+    return [...out];
+}
 async function executePythonSkill(skill, params, ctx = null) {
+    const startedAt = Date.now();
+    let result = await executePythonSkillOnce(skill, params, ctx);
+    try {
+        if (webRoute.getMode() === 'direct') return result;
+        const paramHosts = urlHostsInParams(params);
+        const torHosts = webRoute.hostsSince(startedAt, { route: 'tor' });
+        const reason = skillResultRefusal(result);
+        if (reason && torHosts.length) {
+            // The sites this run named that went over Tor; failing that, every
+            // site the run reached over Tor (a script that built its own URL).
+            const named = torHosts.filter(h => paramHosts.includes(h));
+            const marked = (named.length ? named : torHosts).slice(0, 4).filter(h => webRoute.noteBlocked(h, `${skill.name}: ${reason}`));
+            if (marked.length) {
+                console.log(`[webRoute] ${skill.name}: ${marked.join(', ')} refused Tor (${reason}) — running it again from this host's own IP`);
+                result = await executePythonSkillOnce(skill, params, ctx);
+            }
+        }
+        const hosts = [...new Set([...paramHosts, ...webRoute.hostsSince(startedAt)])];
+        if (result && typeof result === 'object' && !Array.isArray(result) && hosts.length && !result.network) {
+            const net = webRoute.summarize(hosts, startedAt);
+            if (net && net.route) Object.defineProperty(result, 'network', { value: net, enumerable: true, configurable: true, writable: true });
+        }
+    } catch (e) { console.warn('[webRoute] skill route check skipped:', e.message); }
+    return result;
+}
+
+async function executePythonSkillOnce(skill, params, ctx = null) {
     if (skill && skill.name === 'parse_html' && params && typeof params === 'object') {
         const hasHtml = ['html', 'htmlString', 'content'].some(k => typeof params[k] === 'string' && params[k].trim());
         const url = typeof params.url === 'string' ? params.url.trim() : '';
@@ -13319,9 +13378,17 @@ except Exception as e:
 `;
 
         await fs.writeFile(tempFile, pythonScript, { mode: 0o755 });
+        // In-process skills reach the internet through the route proxy too
+        // (Tor first, this host's IP as fallback; private and model hosts go
+        // direct inside the proxy).
+        const routeEnv = webRoute.getMode() === 'direct' ? {} : {
+            HTTP_PROXY: webRoute.PROXY_URL, HTTPS_PROXY: webRoute.PROXY_URL,
+            http_proxy: webRoute.PROXY_URL, https_proxy: webRoute.PROXY_URL,
+            NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'localhost,127.0.0.1,::1',
+        };
         const { stdout, stderr } = await execPromise(
             `python3 "${tempFile}"`,
-            { timeout: timeLimit.timeoutMs, maxBuffer: 10 * 1024 * 1024 }
+            { timeout: timeLimit.timeoutMs, maxBuffer: 10 * 1024 * 1024, env: { ...process.env, ...routeEnv } }
         );
         await fs.unlink(paramsFile).catch(() => {});
         await fs.unlink(tempFile).catch(() => {});
@@ -17578,9 +17645,22 @@ async function resolvePiPairRoles(req) {
     // diagnosis, and without it Pi registered no delegation tools and said
     // nothing about why.
     const configured = modelRolesSvc.resolveModelRoles(base);
-    const enabled = !!(roles && roles.primary && roles.secondary && roles.primary !== roles.secondary && roles.mode !== 'off');
+    let enabled = !!(roles && roles.primary && roles.secondary && roles.primary !== roles.secondary && roles.mode !== 'off');
     let reason = null;
     let missing = [];
+    let self = false;
+    // No usable pair: one model with several slots runs its own agents in its
+    // spare slots (same rule as the web chat).
+    if (!enabled && roles && roles.mode !== 'off' && roles.selfAgents !== false) {
+        const info = agentModelsInfo();
+        const pick = (roles.secondary && info.find(m => m.name === roles.secondary))
+            || (roles.primary && info.find(m => m.name === roles.primary))
+            || (info.length ? modelRolesSvc.rankStrength(info)[0] : null);
+        if (pick && (pick.slots || 1) >= 2) {
+            roles.primary = pick.name; roles.secondary = pick.name;
+            enabled = true; self = true;
+        }
+    }
     if (!enabled) {
         if (configured.mode === 'off') reason = 'mode_off';
         else if (configured.sameModel) reason = 'same_model';
@@ -17590,7 +17670,7 @@ async function resolvePiPairRoles(req) {
             reason = missing.length ? 'model_not_loaded' : 'not_configured';
         }
     }
-    return { roles, configured, running, enabled, reason, missing };
+    return { roles, configured, running, enabled, reason, missing, self };
 }
 
 // One sentence a human can act on, for the Pi status line and both installers.
@@ -17786,7 +17866,7 @@ async function buildPiPairPlan(req, requestedInstance, { taskKey, latestUserText
     const targetModel = pairRequested ? roles.primary : requested;
     const piMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const prev = piPreviousTexts(piMessages);
-    const plan = leadHandoff.planHandoff({ roles, targetModel, userText: latestUserText, mode: roles.mode, running, hasHistory: piMessages.some(m => m && m.role === 'assistant'), previousText: prev.previousText, lastAssistantText: prev.lastAssistantText, hostAgent: true });
+    const plan = leadHandoff.planHandoff({ roles, targetModel, userText: latestUserText, mode: roles.mode, running, hasHistory: piMessages.some(m => m && m.role === 'assistant'), previousText: prev.previousText, lastAssistantText: prev.lastAssistantText, hostAgent: true, slotsOf: (n) => { try { return modelSlotCount(modelInstances.get(n)); } catch (_) { return 1; } } });
     // Sticky per session: once the session is warm on the secondary and the
     // context is big, moving a turn back to the primary re-prefills there.
     // But an EASY turn is exactly what the user wants on the fast primary, and
@@ -17878,7 +17958,7 @@ async function buildPiPairPlan(req, requestedInstance, { taskKey, latestUserText
         const toolsLine = (hostLocal || webBanned)
             ? `You lead this task on ${out.lead}. It is about THIS machine${webBanned ? ' and the user ruled out web search' : ''}: do it with your own tools here. ${out.assistant} works on the server and cannot see this machine, so do not hand it any part of this task.`
             : (toolsOffered && plan.legwork)
-            ? `You lead this task on ${out.lead}; ${out.assistant} is your assistant. ask_assistant hands it a lookup that takes several steps (a web search plus reading the pages that answer it, comparing sources, checking current versions or docs) and returns immediately; finished results are appended to your next tool result. It works on the SERVER: it cannot see files or run commands on this machine, so do those yourself. Before you give your FINAL answer, call await_assistant if any job is still running, so the answer uses its results.`
+            ? `You lead this task on ${out.lead}; ${out.assistant === out.lead ? 'background copies of your own model (spare slots) are your assistant' : `${out.assistant} is your assistant`}. ask_assistant hands it a lookup that takes several steps (a web search plus reading the pages that answer it, comparing sources, checking current versions or docs) and returns immediately; finished results are appended to your next tool result. It works on the SERVER: it cannot see files or run commands on this machine, so do those yourself. Before you give your FINAL answer, call await_assistant if any job is still running, so the answer uses its results.`
             : `You lead this task on ${out.lead}.`;
         out.note = `${PI_PAIR_MARKER} — two models on this task; runtime context, not part of the user's message]\n${briefNote ? briefNote + '\n\n' : ''}${toolsLine}`;
         logUserActivity(userId, `omp two models: ${out.lead} leads` + (brief ? `, ${out.assistant} planned in ${secs}s` : '') + (out.jobs.length ? ` and started ${out.jobs.length} job(s): ${out.jobs.map(n => `"${n}"`).join(', ')}` : ''));
@@ -20850,8 +20930,8 @@ const chatStreamHandlerInner = async (req, res) => {
                     // "LEGWORK: none" on exactly such a message and searched once.
                     handoff.researchDemanded = leadHandoff.userDemandsResearch(askText) || leadHandoff.userDemandsResearch(userInstr);
                 } catch (_) { /* advisory */ }
-                if (handoff.easy && pairRoles.secondary && pairRoles.mode !== 'off') {
-                    console.log(`[Chat Stream] Hand-off: ${handoff.reason} — ${handoff.runOn} answers alone`);
+                if (!handoff.engaged) {
+                    console.log(`[Chat Stream] Agents: none this turn — ${handoff.reason} (mode ${pairRoles.mode}${pairRoles.source && pairRoles.source !== 'system' ? `, roles from ${pairRoles.source}` : ''})`);
                 }
                 // The PRIMARY answers by default; the SECONDARY takes the
                 // lead only when the ask is substantial (that gate is what

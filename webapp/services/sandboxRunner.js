@@ -395,6 +395,11 @@ except Exception as _e:
             `HTTPS_PROXY=${proxyBase}`,
             `http_proxy=${proxyBase}`,
             `https_proxy=${proxyBase}`,
+            // Node's http/https/fetch follow HTTP(S)_PROXY only with this
+            // (Node 22.21+): without it run_node / npm scripts went out
+            // directly on the Docker bridge, around the proxy and Tor.
+            'NODE_USE_ENV_PROXY=1',
+            'NODE_OPTIONS=--disable-warning=UNDICI-EHPA',
             `SANDBOX_EGRESS_TOKEN=${egressToken}`,
             `SANDBOX_EGRESS_HOST=${proxyHost}`,
             `SANDBOX_EGRESS_PORT=${port}`,

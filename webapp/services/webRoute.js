@@ -274,6 +274,19 @@ function lastRouteFor(host, sinceMs = 0) {
     return null;
 }
 
+/** Sites connected to since `sinceMs` (optionally only through `via`, only one `route`). */
+function hostsSince(sinceMs, { via = null, route = null } = {}) {
+    const out = new Set();
+    for (let i = recent.length - 1; i >= 0; i--) {
+        const e = recent[i];
+        if (e.at < sinceMs) break;
+        if (via && e.via !== via) continue;
+        if (route && e.route !== route) continue;
+        out.add(e.host);
+    }
+    return [...out];
+}
+
 /**
  * Routes used for `hosts` since `sinceMs` → { route: 'tor'|'direct'|'mixed'|null,
  * fellBack, hosts:[{host, routes, fellBack, reason}] }. The web tool puts this on
@@ -736,6 +749,6 @@ function clearRefused(site) {
 
 module.exports = {
     init, setMode, getMode, status, clearRefused, checkExitIp,
-    routeFor, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
+    routeFor, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
 };
