@@ -383,7 +383,8 @@ function create(deps) {
         // Strata keeps every --set in its saved preset and merges new ones on
         // top, so a value set once (kv-resident from an A/B test) would stick
         // on every later start. State the engine default unless asked.
-        for (const [k, v] of [['kv-resident', '0'], ['host-core', 'first']]) {
+        // (Flash-Next engine settings; the single-card Qwen4 engine has neither.)
+        for (const [k, v] of (size.singleCard ? [] : [['kv-resident', '0'], ['host-core', 'first']])) {
             if (!settings.some(x => x.startsWith(`${k}=`))) settings.push(`${k}=${v}`);
         }
         const env = [
