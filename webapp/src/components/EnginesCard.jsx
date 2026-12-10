@@ -2,8 +2,9 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
     Typography, Box, Chip, Select, MenuItem, Button, Alert, Tooltip,
     Dialog, DialogTitle, DialogContent, DialogActions, LinearProgress, FormControlLabel, Switch,
+    Menu, ListItemIcon, ListItemText, Divider,
 } from '@mui/material';
-import { Cpu } from 'lucide-react';
+import { Cpu, MoreHorizontal, History, RotateCcw, Trash2, Layers, Download, PackageX } from 'lucide-react';
 import ModelsSection from './ModelsSection';
 
 // One line in a load dialog: which engine the router picked and why.
@@ -38,6 +39,12 @@ const SMALL_BTN = { textTransform: 'none', fontSize: '0.75rem', lineHeight: 1.2,
 const SELECT_SX = { width: '100%', fontSize: '0.85rem' };
 
 const CONTEXTS = [32, 64, 100, 128, 150, 180, 200, 256].map(k => [k * 1024, `${k}K`]);
+
+// The instance name a Strata size loads as (also what the router plans for).
+function instanceNameFor(sizes, key) {
+    const v = sizes?.[key];
+    return v?.name || 'Qwen3.8-Flash-Next';
+}
 
 function fmtAgo(sec) {
     if (!sec) return '';
@@ -103,7 +110,7 @@ function UpgradeDialog({ open, onClose, engine, busy, onStart }) {
     const [showNotes, setShowNotes] = useState(false);
     useEffect(() => {
         if (!open) return undefined;
-        setVersion(engine.latest || ''); setForce(false); setShowNotes(false); setError('');
+        setVersion(engine.latest || ''); setForce(!engine.installed); setShowNotes(false); setError('');
         let live = true;
         fetch(`/api/engines/${engine.id}/releases`, { credentials: 'include' })
             .then(r => r.json()).then((j) => { if (!live) return; setReleases(j.releases || []); if (j.error) setError(j.error); })
@@ -116,7 +123,11 @@ function UpgradeDialog({ open, onClose, engine, busy, onStart }) {
     // GitHub tags carry a "v" where Strata's versions do not: use the release's own spelling.
     const chosen = sel ? sel.version : version;
     const isCurrent = norm(version) === norm(engine.version);
-    const text = (UPGRADE_TEXT[engine.id] || UPGRADE_TEXT.vllm)(engine.version || 'the current version', chosen || engine.latest, engine.running || []);
+    const text = engine.installed
+        ? (UPGRADE_TEXT[engine.id] || UPGRADE_TEXT.vllm)(engine.version || 'the current version', chosen || engine.latest, engine.running || [])
+        : [engine.source === 'build'
+            ? `${engine.label} ${chosen || ''} is built on this server (${engine.id === 'llamacpp' ? '20 to 90 minutes' : 'downloads about 30 GB'}), started once to check it works, and installed. Progress appears here.`
+            : `${engine.label} ${chosen || ''} is downloaded and checked, then installed.`];
     return (
         <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
             <DialogTitle sx={{ pb: 1 }}>{engine.installed ? 'Upgrade' : 'Install'} {engine.label}</DialogTitle>
@@ -168,11 +179,12 @@ function UpgradeDialog({ open, onClose, engine, busy, onStart }) {
 
 // Upgrade state for one engine: the button, a progress bar with the stages,
 // the last result and the history. `info` comes from GET /api/engines/upgrades.
-function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChanged, reload }) {
-    const [confirm, setConfirm] = useState(false);
+function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChanged, reload, dialogOpen, setDialogOpen, showHistory, setShowHistory }) {
+    const [confirmLocal, setConfirmLocal] = useState(false);
+    const confirm = dialogOpen ?? confirmLocal;
+    const setConfirm = setDialogOpen ?? setConfirmLocal;
     const [busy, setBusy] = useState(false);
     const [showLog, setShowLog] = useState(false);
-    const [showHistory, setShowHistory] = useState(false);
     const st = info?.status;
     const running = !!info?.running;
     const prevState = React.useRef(null);
@@ -191,9 +203,10 @@ function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChan
     };
 
     const otherBusy = busyEngine && busyEngine !== engine.id;
-    const installable = engine.installed || engine.id === 'vllm';
-    const canUpgrade = isAdmin && !running && installable && (engine.updateAvailable || engine.installed);
-    const canRollback = isAdmin && info?.rollbackAvailable && !running;
+    // Only the one obvious action shows as a button here: an available update.
+    // Other versions, rollback and history live in the card's menu.
+    const canUpgrade = false;   // the card's action row has the Upgrade button
+    const canRollback = false;
     // A run that did not install anything is worth showing only while it still
     // matters: an update is still available and the engine is still on the
     // version that run started from. Once the engine is up to date (or was
@@ -210,11 +223,11 @@ function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChan
     const elapsedMin = st?.startedAt ? (Date.now() / 1000 - st.startedAt) / 60 : 0;
     const eta = value != null && value > 0.04 && value < 1 && elapsedMin > 1 ? elapsedMin * (1 - value) / value : null;
     const history = info?.history || [];
-    if (!canUpgrade && !canRollback && !running && !showResult && !history.length) return null;
+    if (!canUpgrade && !running && !showResult && !showHistory && !confirm) return null;
     const forced = st?.state === 'succeeded' && st.warning;
     return (
         <Box sx={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-            {(canUpgrade || canRollback || history.length > 0) && (
+            {(canUpgrade || canRollback) && (
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
                     {canUpgrade && (
                         <Tooltip title={otherBusy ? 'Another engine is upgrading; one at a time.' : (engine.updateAvailable ? '' : 'Pick another release (reinstall or move to an older one)')}>
@@ -233,11 +246,6 @@ function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChan
                                 </Button>
                             </span>
                         </Tooltip>
-                    )}
-                    {history.length > 0 && !running && (
-                        <Button size="small" onClick={() => setShowHistory(v => !v)} sx={{ ...SMALL_BTN, ml: 'auto', color: 'text.secondary' }}>
-                            {showHistory ? 'Hide history' : `History · ${history.length}`}
-                        </Button>
                     )}
                 </Box>
             )}
@@ -285,7 +293,10 @@ function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChan
                     {info?.restorePending && ' Loading the Strata model again…'}
                 </Alert>
             )}
-            {showHistory && !running && (
+            {showHistory && !running && history.length === 0 && (
+                <Typography variant="caption" sx={{ color: 'text.secondary' }}>No upgrades yet.</Typography>
+            )}
+            {showHistory && !running && history.length > 0 && (
                 <ul className="mm-upgrade__history">
                     {history.map((h, i) => (
                         <li key={`${h.at}-${i}`} data-state={h.state}>
@@ -310,7 +321,11 @@ function EngineUpgrade({ engine, info, busyEngine, isAdmin, showSnackbar, onChan
                 </Box>
             )}
             <UpgradeDialog open={confirm} onClose={() => setConfirm(false)} engine={engine} busy={busy}
-                onStart={opts => post(`/api/engines/${engine.id}/upgrade`, opts)} />
+                onStart={async (opts) => {
+                    // Installing or upgrading an engine that is off turns it back on.
+                    if (engine.enabled === false) await fetch(`/api/engines/${engine.id}`, { method: 'PUT', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) }).catch(() => {});
+                    return post(`/api/engines/${engine.id}/upgrade`, opts).then((j) => { onChanged?.(); return j; });
+                }} />
         </Box>
     );
 }
@@ -322,7 +337,9 @@ function UpgradeToolbar({ data, upgrades, isAdmin, onRefresh, reloadUpgrades, sh
     const [confirmAll, setConfirmAll] = useState(false);
     const [force, setForce] = useState(true);
     const [busy, setBusy] = useState(false);
-    const available = (data.engines || []).filter(e => e.updateAvailable && e.installed);
+    const available = (data.engines || []).filter(e => e.updateAvailable && e.installed && e.enabled !== false);
+    const offCount = (data.engines || []).filter(e => e.enabled === false).length;
+    const diskTotal = (data.engines || []).reduce((a, e) => a + (e.diskBytes || 0), 0);
     const busyEngine = upgrades?.busy;
     const check = () => { setChecking(true); Promise.resolve(onRefresh(true)).finally(() => setTimeout(() => setChecking(false), 400)); };
     const strataLoaded = available.some(e => e.id === 'strata' && e.running?.length);
@@ -338,7 +355,9 @@ function UpgradeToolbar({ data, upgrades, isAdmin, onRefresh, reloadUpgrades, sh
             <div className="min-w-0 flex-1 text-xs" style={{ color: 'var(--text-tertiary)' }}>
                 {busyEngine
                     ? (upgrades?.all ? `Upgrading every engine with a newer release${busyEngine !== 'all' ? ` · now ${(data.engines.find(e => e.id === busyEngine) || {}).label || busyEngine}` : ''}` : 'An engine upgrade is running')
-                    : available.length ? `${available.length} engine update${available.length > 1 ? 's' : ''} available` : 'All engines are on their latest release'}
+                    : available.length ? `${available.length} engine update${available.length > 1 ? 's' : ''} available` : 'Every engine that is on is on its latest release'}
+                {offCount ? ` · ${offCount} off (no automatic updates)` : ''}
+                {diskTotal ? ` · ${fmtBytes(diskTotal)} on disk` : ''}
                 {data.checkedAt ? ` · checked ${fmtAgo(Math.round(data.checkedAt / 1000))}` : ''}
             </div>
             {isAdmin && (
@@ -356,7 +375,7 @@ function UpgradeToolbar({ data, upgrades, isAdmin, onRefresh, reloadUpgrades, sh
                 <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                     {available.map(e => <Typography key={e.id} variant="body2">{e.label}: {e.version} → {e.latest}</Typography>)}
                     <Typography variant="body2" sx={{ color: 'text.secondary' }}>
-                        One after the other (Strata first), each tested against the version it replaces. The current versions keep serving and stay available for rollback.
+                        One after the other (Strata first), each tested against the version it replaces. Engines that are off are left alone. The current versions keep serving and stay available for rollback.
                         {strataLoaded ? ' The Strata model is unloaded for its test and loaded again when Strata is done.' : ''}
                     </Typography>
                     <FormControlLabel sx={{ ml: 0, gap: 1 }}
@@ -377,30 +396,215 @@ function StatusBadge({ tone = 'neutral', children }) {
     return <span className={`mm-badge mm-badge--${tone}`}>{children}</span>;
 }
 
-function EngineRow({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onInstall, showSnackbar, onChanged }) {
-    const running = engine.running.length;
-    const canPull = isAdmin && !engine.installed && engine.id === 'vllm' && !engine.updateAvailable;
+function fmtBytes(n) {
+    if (!(n > 0)) return '0 GB';
+    const gb = n / 1e9;
+    return gb >= 10 ? `${Math.round(gb)} GB` : gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`;
+}
+const IMAGE_KIND = { current: 'In use', 'test-build': 'Test build', rollback: 'Rollback point', 'other-version': 'Older version' };
+const ENGINE_MARK = { llamacpp: 'LC', sglang: 'SG', vllm: 'vL', strata: 'St' };
+
+function jsonFetch(url, method, body) {
+    return fetch(url, {
+        method, credentials: 'include', headers: { 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+    }).then(r => r.json().catch(() => ({})).then(j => ({ ok: r.ok, status: r.status, ...j })));
+}
+
+// Confirm before removing images: what goes, what it frees, what it means.
+function RemoveDialog({ open, scope, engine, onClose, onDone, showSnackbar }) {
+    const [busy, setBusy] = useState(false);
+    const images = engine.images || [];
+    const targets = scope === 'all' ? images.filter(i => !i.inUse) : images.filter(i => !i.current && !i.inUse);
+    const kept = new Set(images.filter(i => !targets.includes(i)).map(i => i.id));
+    const freed = [...new Map(targets.filter(i => !kept.has(i.id)).map(i => [i.id, i.size])).values()].reduce((a, b) => a + b, 0);
+    const running = engine.running || [];
+    const blocked = scope === 'all' && running.length > 0;
+    const go = () => {
+        setBusy(true);
+        jsonFetch(`/api/engines/${engine.id}?scope=${scope}`, 'DELETE')
+            .then((j) => { showSnackbar?.(j.message || j.error, j.ok ? 'success' : 'error'); onDone?.(); if (j.ok) onClose(); })
+            .catch(e => showSnackbar?.(e.message, 'error'))
+            .finally(() => setBusy(false));
+    };
     return (
-        <div className="mm-engine">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <div className="min-w-0 flex-[1_1_280px]">
-                    <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{engine.label}</div>
-                    <div className="mt-0.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>{engine.summary}</div>
+        <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
+            <DialogTitle sx={{ pb: 1 }}>{scope === 'all' ? `Uninstall ${engine.label}?` : `Remove older ${engine.label} versions?`}</DialogTitle>
+            <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+                {targets.length === 0
+                    ? <Typography variant="body2">Nothing to remove.</Typography>
+                    : (
+                        <ul className="mm-imglist mm-imglist--plain">
+                            {targets.map(i => (
+                                <li key={i.ref}><span className="mm-imglist__ref">{i.ref}</span><span className="mm-imglist__meta">{IMAGE_KIND[i.kind]} · {fmtBytes(i.size)}</span></li>
+                            ))}
+                        </ul>
+                    )}
+                {targets.length > 0 && <Typography variant="body2">Frees up to <b>{fmtBytes(freed)}</b> (less when versions share layers).</Typography>}
+                {scope === 'all' ? (
+                    <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                        {engine.label} is also turned off, so update.sh and build.sh will not install it again. Models you downloaded stay on disk.
+                        {' '}To bring it back, turn it on and use Install.
+                    </Typography>
+                ) : (
+                    <Typography variant="body2" sx={{ color: 'text.secondary' }}>
+                        The version in use ({engine.version || engine.image}) stays. Without a rollback point, Roll back is no longer offered until the next upgrade.
+                    </Typography>
+                )}
+                {blocked && <Alert severity="warning" sx={{ py: 0 }}>{running.join(', ')} {running.length > 1 ? 'are' : 'is'} running on {engine.label}. Stop {running.length > 1 ? 'them' : 'it'} under Running first.</Alert>}
+                {images.some(i => i.inUse && targets.length >= 0 && !i.current) && <Typography variant="caption" sx={{ color: 'text.secondary' }}>Images a running container uses are kept.</Typography>}
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={onClose} sx={{ textTransform: 'none' }}>Cancel</Button>
+                <Button color="error" variant="contained" disabled={busy || blocked || (scope !== 'all' && targets.length === 0)} onClick={go} sx={{ textTransform: 'none' }}>
+                    {busy ? 'Removing…' : scope === 'all' ? 'Uninstall' : `Remove ${targets.length}`}
+                </Button>
+            </DialogActions>
+        </Dialog>
+    );
+}
+
+function EngineCard({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onInstall, showSnackbar, onChanged }) {
+    const running = engine.running.length;
+    const [menuAnchor, setMenuAnchor] = useState(null);
+    const [dialogOpen, setDialogOpen] = useState(false);
+    const [showHistory, setShowHistory] = useState(false);
+    const [showImages, setShowImages] = useState(false);
+    const [remove, setRemove] = useState(null);     // 'old' | 'all'
+    const [toggling, setToggling] = useState(false);
+    const enabled = engine.enabled !== false;
+    const upgrading = !!upgrade?.running;
+    const otherBusy = busyEngine && busyEngine !== engine.id;
+    const images = engine.images || [];
+    const olderImages = images.filter(i => !i.current && !i.inUse);
+    const st = upgrade?.status;
+    const rollbackTo = st?.rollbackVersion || st?.from;
+
+    const toggle = (next) => {
+        setToggling(true);
+        jsonFetch(`/api/engines/${engine.id}`, 'PUT', { enabled: next })
+            .then((j) => { showSnackbar?.(j.message || j.error, j.ok ? 'info' : 'error'); onChanged?.(); })
+            .catch(e => showSnackbar?.(e.message, 'error'))
+            .finally(() => setToggling(false));
+    };
+    const install = () => {
+        if (engine.source === 'build') { setDialogOpen(true); return; }
+        onInstall(engine.id);
+    };
+    const rollback = () => {
+        setMenuAnchor(null);
+        postJson(`/api/engines/${engine.id}/rollback`).then((j) => { showSnackbar?.(j.message || j.error, j.ok ? 'info' : 'error'); reloadUpgrades(); }).catch(e => showSnackbar?.(e.message, 'error'));
+    };
+    const menuItem = (icon, text, onClick, opts = {}) => (
+        <MenuItem dense disabled={opts.disabled} onClick={() => { setMenuAnchor(null); onClick(); }} sx={opts.danger ? { color: '#ef4444' } : undefined}>
+            <ListItemIcon sx={{ minWidth: 30, color: 'inherit' }}>{icon}</ListItemIcon>
+            <ListItemText primary={text} secondary={opts.secondary} primaryTypographyProps={{ fontSize: '0.82rem' }} secondaryTypographyProps={{ fontSize: '0.7rem' }} />
+        </MenuItem>
+    );
+
+    let status;
+    if (!engine.installed) status = <StatusBadge tone="muted">Not installed</StatusBadge>;
+    else if (running) status = <StatusBadge tone="ok">Running · {running}</StatusBadge>;
+    else status = <StatusBadge>Installed</StatusBadge>;
+
+    return (
+        <div className={`mm-ecard ${enabled ? '' : 'is-off'} ${upgrading ? 'is-busy' : ''}`}>
+            <div className="mm-ecard__head">
+                <span className="mm-ecard__mark" aria-hidden="true">{ENGINE_MARK[engine.id] || engine.label.slice(0, 2)}</span>
+                <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="mm-ecard__title">{engine.label}</span>
+                        {status}
+                        {!enabled && <StatusBadge tone="muted">Off</StatusBadge>}
+                    </div>
+                    <div className="mm-ecard__meta">
+                        {engine.installed ? (engine.version || 'version unknown') : 'Not on this server'}
+                        {engine.diskBytes > 0 && ` · ${fmtBytes(engine.diskBytes)}`}
+                        {images.length > 1 && ` · ${images.length} images`}
+                        {` · ${engine.source === 'build' ? 'built here' : 'downloaded'}`}
+                    </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                    {running
-                        ? <StatusBadge tone="ok">Running · {running}</StatusBadge>
-                        : engine.installed ? <StatusBadge>Installed</StatusBadge> : <StatusBadge tone="muted">Not installed</StatusBadge>}
-                    {engine.version && <StatusBadge tone="muted">{engine.version}</StatusBadge>}
-                    {upgrade?.running
-                        ? <StatusBadge tone="ok">Upgrading{upgrade.progress?.value != null ? ` · ${Math.round(upgrade.progress.value * 100)}%` : ''}</StatusBadge>
-                        : engine.updateAvailable && <StatusBadge tone="warn">{engine.latest} available</StatusBadge>}
-                    {canPull && <Button size="small" variant="outlined" onClick={() => onInstall(engine.id)} sx={{ ...SMALL_BTN, ml: 0.5 }}>Install</Button>}
-                </div>
+                {isAdmin && (
+                    <Tooltip title={enabled
+                        ? 'On: update.sh keeps it up to date and models can be routed to it. Turn off to freeze it.'
+                        : 'Off: update.sh, build.sh and Upgrade all leave it alone, and models are not routed to it automatically.'}>
+                        <span><Switch size="small" checked={enabled} disabled={toggling || upgrading} onChange={e => toggle(e.target.checked)} inputProps={{ 'aria-label': `${engine.label} on` }} /></span>
+                    </Tooltip>
+                )}
             </div>
-            <div className="mt-2 empty:hidden">
-                <EngineUpgrade engine={engine} info={upgrade} busyEngine={busyEngine} isAdmin={isAdmin} showSnackbar={showSnackbar} onChanged={onChanged} reload={reloadUpgrades} />
+
+            <div className="mm-ecard__summary">{engine.summary}</div>
+            <div className="mm-ecard__formats">
+                {(engine.formats || []).filter(f => f !== 'unknown').map(f => <span key={f} className="mm-ecard__fmt">{f}</span>)}
             </div>
+
+            <div className="mm-ecard__actions">
+                {!upgrading && engine.updateAvailable && engine.installed && !isAdmin && (
+                    <StatusBadge tone="warn">{engine.latest} available</StatusBadge>
+                )}
+                {!upgrading && engine.updateAvailable && engine.installed && isAdmin && (
+                    <Tooltip title={otherBusy ? 'Another engine is upgrading; one at a time.' : enabled ? '' : 'This engine is off, so update.sh will not apply this. You can still upgrade it here.'}>
+                        <span>
+                            <Button size="small" variant={enabled ? 'contained' : 'outlined'} disabled={!!otherBusy} onClick={() => setDialogOpen(true)} sx={SMALL_BTN}>
+                                Upgrade to {engine.latest}
+                            </Button>
+                        </span>
+                    </Tooltip>
+                )}
+                {upgrading && <StatusBadge tone="ok">Upgrading{upgrade.progress?.value != null ? ` · ${Math.round(upgrade.progress.value * 100)}%` : ''}</StatusBadge>}
+                <div className="flex-1" />
+                {isAdmin && !engine.installed && !upgrading && (
+                    <Tooltip title={otherBusy ? 'An engine upgrade is running; one at a time.' : ''}>
+                        <span>
+                            <Button size="small" variant="contained" disabled={!!otherBusy} startIcon={<Download size={14} />} onClick={install} sx={SMALL_BTN}>Install</Button>
+                        </span>
+                    </Tooltip>
+                )}
+                {isAdmin && (
+                    <Tooltip title="More">
+                        <span>
+                            <Button size="small" variant="outlined" onClick={e => setMenuAnchor(e.currentTarget)} sx={{ ...SMALL_BTN, px: 0.75 }} aria-label={`${engine.label} actions`}>
+                                <MoreHorizontal size={16} />
+                            </Button>
+                        </span>
+                    </Tooltip>
+                )}
+                <Menu anchorEl={menuAnchor} open={!!menuAnchor} onClose={() => setMenuAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+                    {menuItem(<Download size={15} />, engine.installed ? 'Choose version…' : 'Install…', () => (engine.installed || engine.source === 'build' ? setDialogOpen(true) : install()), { disabled: upgrading || !!otherBusy, secondary: engine.installed ? 'Upgrade, reinstall or move to an older release' : undefined })}
+                    {menuItem(<RotateCcw size={15} />, rollbackTo ? `Roll back to ${rollbackTo}` : 'Roll back', rollback, { disabled: !upgrade?.rollbackAvailable || upgrading || !!busyEngine })}
+                    {menuItem(<History size={15} />, showHistory ? 'Hide upgrade history' : `Upgrade history${upgrade?.history?.length ? ` · ${upgrade.history.length}` : ''}`, () => setShowHistory(v => !v))}
+                    {menuItem(<Layers size={15} />, showImages ? 'Hide images' : 'Show images', () => setShowImages(v => !v), { disabled: images.length === 0 })}
+                    <Divider />
+                    {menuItem(<Trash2 size={15} />, 'Remove older versions', () => setRemove('old'), {
+                        disabled: olderImages.length === 0 || upgrading,
+                        secondary: olderImages.length ? `${olderImages.length} image${olderImages.length > 1 ? 's' : ''}, keeps the one in use` : 'Nothing to remove',
+                    })}
+                    {menuItem(<PackageX size={15} />, 'Uninstall…', () => setRemove('all'), {
+                        danger: true, disabled: images.length === 0 || upgrading,
+                        secondary: running ? 'Stop its models first' : 'Removes every image and turns it off',
+                    })}
+                </Menu>
+            </div>
+
+            {showImages && images.length > 0 && (
+                <ul className="mm-imglist mm-imglist--stack">
+                    {images.map(i => (
+                        <li key={i.ref}>
+                            <span className="mm-imglist__ref" title={i.ref}>{i.ref}</span>
+                            <span className="mm-imglist__meta">
+                                {IMAGE_KIND[i.kind]}{i.inUse && !i.current ? ' · used by a running container' : ''} · {fmtBytes(i.size)}{i.created ? ` · ${fmtDate(new Date(i.created).toISOString())}` : ''}
+                            </span>
+                        </li>
+                    ))}
+                </ul>
+            )}
+
+            <div className="empty:hidden">
+                <EngineUpgrade engine={engine} info={upgrade} busyEngine={busyEngine} isAdmin={isAdmin} showSnackbar={showSnackbar}
+                    onChanged={onChanged} reload={reloadUpgrades} dialogOpen={dialogOpen} setDialogOpen={setDialogOpen}
+                    showHistory={showHistory} setShowHistory={setShowHistory} />
+            </div>
+            {remove && <RemoveDialog open scope={remove} engine={engine} onClose={() => setRemove(null)} onDone={onChanged} showSnackbar={showSnackbar} />}
         </div>
     );
 }
@@ -460,17 +664,18 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
     useEffect(() => {
         fetch('/api/engines/plan', {
             method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ modelName: 'Qwen3.8-Flash-Next', format: 'gguf', size }),
+            body: JSON.stringify({ modelName: instanceNameFor(data?.flashNextSizes, size), format: 'gguf', size }),
         }).then(r => (r.ok ? r.json() : null)).then(setPlan).catch(() => {});
-    }, [size, data?.engines?.find(e => e.id === 'strata')?.running?.length]);
+    }, [size, data?.engines?.find(e => e.id === 'strata')?.running?.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // While the model is loaded, the form shows what it was loaded with.
-    const loadedNow = !!data?.engines?.find(e => e.id === 'strata')?.running?.includes('Qwen3.8-Flash-Next');
+    // While a Strata model is loaded, the form shows what it was loaded with.
+    const strataRunning = data?.engines?.find(e => e.id === 'strata')?.running || [];
+    const loadedNow = strataRunning.length > 0;
     useEffect(() => {
         if (!loadedNow) return;
         fetch('/api/engines/instances', { credentials: 'include' })
             .then(r => (r.ok ? r.json() : null)).then((list) => {
-                const cfg = (list || []).find(i => i.name === 'Qwen3.8-Flash-Next')?.config;
+                const cfg = (list || []).find(i => i.backend === 'strata')?.config;
                 if (!cfg) return;
                 const sizeKey = Object.entries(data.flashNextSizes || {}).find(([, v]) => v.label === cfg.strataSize)?.[0];
                 if (sizeKey) setSize(sizeKey);
@@ -485,13 +690,14 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
     if (!data) return null;
     const strata = plan?.plan?.ranked?.find(r => r.engine === 'strata');
     const strataEngine = data.engines.find(e => e.id === 'strata');
-    const loaded = strataEngine?.running?.includes('Qwen3.8-Flash-Next');
+    const loadedName = strataEngine?.running?.[0] || null;
+    const loaded = !!loadedName;
     const gpusBusy = strata?.requires?.includes('free-gpus');
     const blocked = !strata?.viable || !strata?.installed || gpusBusy || loaded;
 
     const install = (id) => {
         fetch(`/api/engines/${id}/install`, { method: 'POST', credentials: 'include' })
-            .then(r => r.json().then(j => { showSnackbar?.(j.message || j.error, r.ok ? 'info' : 'error'); }))
+            .then(r => r.json().then(j => { showSnackbar?.(j.message || j.error, r.ok ? 'info' : 'error'); refresh(); }))
             .catch(e => showSnackbar?.(e.message, 'error'));
     };
     const load = () => {
@@ -511,30 +717,30 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
             id="engines"
             icon={Cpu}
             title="Inference engines"
-            summary="The engines that run your models. Each model goes to the one that suits its format and this machine."
+            summary="The engines that run your models. Turn one off to freeze it: update.sh and Upgrade all leave it alone, and models are not routed to it automatically."
             defaultOpen={false}
         >
             <div className="flex flex-col gap-4">
                 <UpgradeToolbar data={data} upgrades={upgrades} isAdmin={isAdmin} onRefresh={refresh} reloadUpgrades={loadUpgrades} showSnackbar={showSnackbar} />
-                <div className="mm-engine-list">
-                    {data.engines.map(e => <EngineRow key={e.id} engine={e} upgrade={upgrades?.engines?.[e.id]} busyEngine={upgrades?.busy} reloadUpgrades={loadUpgrades} isAdmin={isAdmin} onInstall={install} showSnackbar={showSnackbar} onChanged={refresh} />)}
+                <div className="mm-egrid">
+                    {data.engines.map(e => <EngineCard key={e.id} engine={e} upgrade={upgrades?.engines?.[e.id]} busyEngine={upgrades?.busy} reloadUpgrades={loadUpgrades} isAdmin={isAdmin} onInstall={install} showSnackbar={showSnackbar} onChanged={() => { refresh(); loadUpgrades(); }} />)}
                 </div>
 
                 <div className="mm-panel">
                     <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
                         <div>
-                            <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Load Qwen3.8-Flash-Next with Strata</div>
+                            <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Load a model with Strata</div>
                             <div className="mt-0.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                                {loaded ? 'Loaded now. Stop it under Running to load it again with other settings.' : 'Choose the settings, then load. Loading takes about 2–3 minutes.'}
+                                {loaded ? `${loadedName} is loaded. Stop it under Running to load it again or load another Strata model.` : 'Choose the model and settings, then load. Loading takes about 2–3 minutes.'}
                             </div>
                         </div>
                         {loaded && <StatusBadge tone="ok">Loaded</StatusBadge>}
                     </div>
                     <div className="mm-fields">
-                        <Field label="Model file">
-                            <Select size="small" value={size} onChange={e => setSize(e.target.value)} disabled={loaded} sx={SELECT_SX}>
+                        <Field label="Model">
+                            <Select size="small" value={size} onChange={(e) => { setSize(e.target.value); const d = data.flashNextSizes[e.target.value]?.defaultKv; if (d) setKv(d); }} disabled={loaded} sx={SELECT_SX}>
                                 {Object.entries(data.flashNextSizes).map(([k, v]) => (
-                                    <MenuItem key={k} value={k}>{v.label} · {v.downloadGiB} GB</MenuItem>
+                                    <MenuItem key={k} value={k}>{v.family === 'qwen4-35b-a3b' ? v.label : `Flash-Next ${v.label}`} · {v.downloadGiB} GB{v.singleCard ? ' · one GPU' : ''}</MenuItem>
                                 ))}
                             </Select>
                         </Field>

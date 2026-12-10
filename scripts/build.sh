@@ -20,6 +20,8 @@ cd "$PROJECT_DIR"
 . "$SCRIPT_DIR/lib/netaccess.sh"
 # Shared build-input checksum (same one ./update.sh uses).
 . "$SCRIPT_DIR/lib/buildinputs.sh"
+# Engines turned off in the console (My Models > Inference engines) are not built.
+if [ -f "$SCRIPT_DIR/lib/engineswitch.sh" ]; then . "$SCRIPT_DIR/lib/engineswitch.sh"; else ms_engine_off() { return 1; }; fi
 
 # Build state tracking directory
 BUILD_STATE_DIR="$PROJECT_DIR/.build-state"
@@ -784,6 +786,12 @@ declare -A BUILD_REASON
 analyze_component() {
     local component=$1
     local image=$2
+
+    if { [ "$component" = llamacpp ] || [ "$component" = sglang ]; } && ms_engine_off "$component"; then
+        eval "BUILD_$(echo $component | tr '[:lower:]' '[:upper:]')=false"
+        BUILD_REASON[$component]="turned off in My Models — skipped"
+        return
+    fi
 
     if [ "$NO_CACHE" = true ] || [ "$RESUME" = false ]; then
         eval "BUILD_$(echo $component | tr '[:lower:]' '[:upper:]')=true"

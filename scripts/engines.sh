@@ -24,6 +24,9 @@ models_dir() {
     if [ -n "$p" ] && [ -d "$p" ]; then echo "$p"; else echo "$PROJECT_DIR/models"; fi
 }
 OVERRIDES="$(models_dir)/.modelserver/engine-upgrade/versions.json"
+# Engines turned off in the console are left alone by `refresh`.
+MS_ENGINES_OFF_FILE="$(models_dir)/.modelserver/engine-upgrade/engines.json"
+if [ -f "$PROJECT_DIR/scripts/lib/engineswitch.sh" ]; then . "$PROJECT_DIR/scripts/lib/engineswitch.sh"; else ms_engine_off() { return 1; }; fi
 effective_version() {
     local pin over; pin=$(json_field "$1" "$VERSIONS"); over=$(json_field "$1" "$OVERRIDES")
     if [ -n "$over" ] && version_gt "$over" "$pin"; then echo "$over"; else echo "$pin"; fi
@@ -80,7 +83,8 @@ status() {
 }
 
 refresh() {
-    if has_avx2; then
+    if ms_engine_off strata; then echo "Strata is turned off in My Models; not refreshed."
+    elif has_avx2; then
         # Any tag of the published image means Strata is in use here.
         if docker images --format '{{.Repository}}' | grep -qx 'ghcr.io/niko1221/strata' && ! has_image "$STRATA_PUBLISHED"; then
             install_strata
@@ -88,7 +92,8 @@ refresh() {
     elif has_image "$STRATA_LOCAL" && [ "$(strata_local_version)" != "$STRATA_VERSION" ]; then
         install_strata
     fi
-    if docker images --format '{{.Repository}}' | grep -qx 'vllm/vllm-openai' && ! has_image "$VLLM_IMAGE"; then
+    if ms_engine_off vllm; then echo "vLLM is turned off in My Models; not refreshed."
+    elif docker images --format '{{.Repository}}' | grep -qx 'vllm/vllm-openai' && ! has_image "$VLLM_IMAGE"; then
         install_vllm
     fi
 }

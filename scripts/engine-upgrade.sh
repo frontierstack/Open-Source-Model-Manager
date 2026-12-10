@@ -77,6 +77,9 @@ STATUS_FILE="$STATE_DIR/status$SUFFIX.json"
 LOG_FILE="$STATE_DIR/upgrade$SUFFIX.log"
 VERSIONS_FILE="$STATE_DIR/versions.json"
 mkdir -p "$STATE_DIR"
+# Engines turned off in the console get no automatic upgrades (upgrade-all).
+MS_ENGINES_OFF_FILE="$STATE_DIR/engines.json"
+if [ -f "$PROJECT_DIR/scripts/lib/engineswitch.sh" ]; then . "$PROJECT_DIR/scripts/lib/engineswitch.sh"; else ms_engine_off() { return 1; }; fi
 
 # ---- per-engine facts ---------------------------------------------------------
 case "$ENGINE" in
@@ -750,7 +753,8 @@ engine_installed() {
     esac
 }
 
-# upgrade-all [--force]: every installed engine with a newer release, one after
+# upgrade-all [--force]: every installed engine that is not turned off in the
+# console and has a newer release, one after
 # the other. One result line per engine; exit 1 when an upgrade was not installed.
 cmd_upgrade_all() {
     local -a extra=(); local e rc=0 msg crc w a
@@ -758,6 +762,7 @@ cmd_upgrade_all() {
     # Strata first: its test needs every GPU, and a model the console unloaded
     # for it is loaded again as soon as it is done.
     for e in strata llamacpp sglang vllm; do
+        if ms_engine_off "$e"; then echo "$(LABEL_OF "$e"): turned off, skipped"; continue; fi
         if ! engine_installed "$e"; then echo "$(LABEL_OF "$e"): not installed, skipped"; continue; fi
         msg=$("$SCRIPT_PATH" --engine "$e" check 2>/dev/null); crc=$?
         if [ $crc -eq 1 ]; then echo "$msg"; continue; fi
@@ -784,6 +789,7 @@ case "${1:-status}" in
         [ -n "${2:-}" ] && { ENGINE="$2"; REF_FILE="$BUILD_STATE_DIR/$ENGINE.ref"; }
         effective_ref ;;
     current) current_version ;;
+    is-off) ms_engine_off "${2:-$ENGINE}" ;;   # exit 0 when the engine is turned off in the console
     last-step) prev_field step ;;
     last-warning) [ "$(prev_field state)" = succeeded ] && prev_field warning; true ;;
     selftest)  # run the comparison harness on the current version only

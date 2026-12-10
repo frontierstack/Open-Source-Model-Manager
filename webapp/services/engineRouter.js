@@ -35,6 +35,7 @@ const STRATA_FAMILIES = [
     { id: 'qwen3.8-flash-next', re: /qwen[-_ ]?3\.?8[-_ ]?(flash[-_ ]?next|next[-_ ]?flash)/i, strataFamily: 'qwen' },
     { id: 'qwen3.6-35b-a3b', re: /qwen[-_ ]?3\.?6[-_ ]?35b[-_ ]?a3b/i, strataFamily: 'unsloth' },
     { id: 'deepseek-v4.1-flash', re: /deepseek[-_ ]?v?4\.?1[-_ ]?flash/i, strataFamily: 'deepseek41' },
+    { id: 'qwen4-35b-a3b', re: /qwen[-_ ]?4[-_ ]?35b[-_ ]?a3b/i, strataFamily: 'qwen4-35b-a3b' },
 ];
 
 // GiB of weights each published Flash-Next size needs across RAM + VRAM, and the
@@ -52,6 +53,11 @@ const FLASH_NEXT_SIZES = {
     // `strata launch --model-path … --custom-label "Flash-Next Abliterated"` (own pack).
     abliterated_q2_0: { label: 'Abliterated Q2_0', model: 'qwen-custom-flash-next-abliterated', totalGiB: 38, expertsGiB: 34.4, downloadGiB: 38, family: 'qwen', preset: 'docker-abliterated-q2_0', name: 'Qwen3.8-Flash-Next-Abliterated', localDir: 'Qwen3.8-Flash-Next-Abliterated-Q2_0' },
     coder: { label: 'Coder IQ1_M', totalGiB: 27, expertsGiB: 23, downloadGiB: 60, family: 'coder' },
+    // Qwen4-35B-A3B in Strata's own .strata format (strata-engine/Qwen4-35B-A3B-Strata):
+    // the Compact build (11.5 GB, for a 12-16 GB card) + the PLE n-gram table
+    // (Q8_0, 21.8 GB, read from RAM) + MTP / Loop / Vision files, downloaded to
+    // models/Qwen4-35B-A3B-Strata. Its engine (strata-q4-lite) runs on ONE card.
+    qwen4_compact: { label: 'Qwen4-35B-A3B Compact', model: 'Compact', family: 'qwen4-35b-a3b', totalGiB: 11.5, expertsGiB: 8, downloadGiB: 35, preset: 'docker-qwen4-compact', name: 'Qwen4-35B-A3B', localDir: 'Qwen4-35B-A3B-Strata', singleCard: true, defaultKv: 'int8' },
 };
 
 // GPU memory Strata needs beyond the experts: the non-expert weights, about
@@ -204,13 +210,20 @@ function applyMeasured(ranked, measured) {
     return ranked;
 }
 
-function rankEngines({ model, hardware = {}, measured = null, installed = null, size = null } = {}) {
+// off: engines turned off in the console. They are never picked automatically.
+function rankEngines({ model, hardware = {}, measured = null, installed = null, size = null, off = null } = {}) {
     const vram = vramTotals(hardware);
+    const offSet = new Set(off || []);
     const results = ENGINE_IDS.map((engine) => {
         let r;
         if (engine === 'llamacpp') r = rankLlamacpp(model, hardware, vram);
         else if (engine === 'strata') r = rankStrata(model, hardware, vram, { size });
         else r = rankHfEngine(engine, model, hardware, vram);
+        if (offSet.has(engine) && r.viable) {
+            r.viable = false;
+            r.off = true;
+            r.reasons.push(`${ENGINES[engine].label} is turned off on this server.`);
+        }
         const isInstalled = !installed || installed[engine] !== false;
         if (r.viable && !isInstalled) {
             r.score -= 6;
@@ -230,6 +243,34 @@ function pickEngine(plan, allowed) {
     return row ? row.engine : null;
 }
 
+// ---- Which engines can run a Hugging Face download (Discover) -------------
+// Formats are the ones the search route detects (tags + name). GGUF goes to
+// llama.cpp (SGLang's GGUF path is experimental and never routed to);
+// Hugging Face weight formats to SGLang and vLLM; Strata loads only the model
+// families it publishes packs or recipes for, in GGUF or its own .strata form.
+const HF_WEIGHT_FORMATS = ['safetensors', 'awq', 'gptq', 'fp8', 'nvfp4', 'bnb', 'compressed-tensors'];
+const STRATA_DISCOVER_FAMILIES = [
+    ...STRATA_FAMILIES.map(f => f.re),
+    /qwen[-_ ]?4[-_ ]?35b[-_ ]?a3b/i,
+];
+const ENGINE_FORMATS = {
+    llamacpp: ['gguf'],
+    sglang: HF_WEIGHT_FORMATS,
+    vllm: HF_WEIGHT_FORMATS,
+    strata: ['gguf', 'strata', 'unknown'],
+};
+function engineSupports(engine, { format, name = '', tags = [] } = {}) {
+    const fmt = String(format || 'unknown').toLowerCase();
+    if (engine === 'strata') {
+        const text = `${name} ${(tags || []).join(' ')}`;
+        if (!STRATA_DISCOVER_FAMILIES.some(re => re.test(text))) return false;
+        return ENGINE_FORMATS.strata.includes(fmt) || /strata/i.test(text);
+    }
+    return (ENGINE_FORMATS[engine] || []).includes(fmt);
+}
+function enginesFor(model) { return ENGINE_IDS.filter(id => engineSupports(id, model)); }
+
 module.exports = {
     ENGINES, ENGINE_IDS, FLASH_NEXT_SIZES, describeModel, modelFamily, detectQuant, rankEngines, pickEngine,
+    ENGINE_FORMATS, engineSupports, enginesFor,
 };

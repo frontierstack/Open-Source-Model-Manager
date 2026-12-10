@@ -46,6 +46,35 @@ const UPSTREAM = {
     llamacpp: 'ggml-org/llama.cpp', sglang: 'sgl-project/sglang', vllm: 'vllm-project/vllm', strata: 'Niko1221/Strata',
 };
 const BENCH_FILE = '/models/.modelserver/engine-benchmarks.json';
+// Engines turned off in the console: {"off": ["vllm"], "changedAt": ms}. The
+// shell scripts read the same file (scripts/lib/engineswitch.sh): an engine
+// that is off gets no rebuild or upgrade from update.sh / build.sh /
+// engines.sh refresh / engine-upgrade.sh upgrade-all, and the router never
+// picks it on its own.
+const ENGINE_SWITCH_FILE = (process.env.ENGINE_SWITCH_FILE || '/models/.modelserver/engine-upgrade/engines.json');
+const UPGRADE_HELPER = 'modelserver-engine-upgrade';
+// Every image tag that belongs to an engine (current, :next, rollback points).
+const ENGINE_IMAGE_REPOS = {
+    llamacpp: ['modelserver-llamacpp'],
+    sglang: ['modelserver-sglang'],
+    strata: ['ghcr.io/niko1221/strata', 'modelserver-strata'],
+    vllm: ['vllm/vllm-openai'],
+};
+function readEngineSwitch() {
+    try {
+        const j = JSON.parse(fsSync.readFileSync(ENGINE_SWITCH_FILE, 'utf8'));
+        return { off: Array.isArray(j.off) ? j.off.filter(id => router.ENGINE_IDS.includes(id)) : [], changedAt: j.changedAt || null };
+    } catch (_) { return { off: [], changedAt: null }; }
+}
+function offEngines() { return readEngineSwitch().off; }
+function writeEngineSwitch(off) {
+    const data = { off: [...new Set(off)].filter(id => router.ENGINE_IDS.includes(id)).sort(), changedAt: Date.now() };
+    fsSync.mkdirSync(require('path').dirname(ENGINE_SWITCH_FILE), { recursive: true });
+    const tmp = `${ENGINE_SWITCH_FILE}.${process.pid}.tmp`;
+    fsSync.writeFileSync(tmp, JSON.stringify(data, null, 1) + '\n');
+    fsSync.renameSync(tmp, ENGINE_SWITCH_FILE);
+    return data;
+}
 const GITHUB_CHECK_TTL_MS = 12 * 3600 * 1000;
 
 function create(deps) {
@@ -152,6 +181,72 @@ function create(deps) {
         return out;
     }
 
+    // Every image of an engine on this host: the one in use, test builds and
+    // rollback points. `size` is the image's own figure (layers shared between
+    // two versions are counted in both, so `diskBytes` is an upper bound).
+    async function engineImages(id, currentRef) {
+        const repos = ENGINE_IMAGE_REPOS[id] || [];
+        const [list, containers] = await Promise.all([
+            docker.listImages().catch(() => []),
+            docker.listContainers({ all: true }).catch(() => []),
+        ]);
+        const runningIds = new Set(containers.filter(c => c.State === 'running').map(c => c.ImageID));
+        const out = [];
+        for (const img of list) {
+            for (const tag of img.RepoTags || []) {
+                const at = tag.lastIndexOf(':');
+                const repo = at > 0 ? tag.slice(0, at) : tag;
+                if (!repos.includes(repo)) continue;
+                const t = tag.slice(at + 1);
+                out.push({
+                    ref: tag, tag: t, id: img.Id, size: img.Size || 0, created: (img.Created || 0) * 1000,
+                    current: tag === currentRef,
+                    kind: tag === currentRef ? 'current' : t === 'next' ? 'test-build' : /^pre-/.test(t) ? 'rollback' : 'other-version',
+                    inUse: runningIds.has(img.Id),
+                    version: img.Labels?.['modelserver.engine.version'] || (/^\d|^v\d/.test(t) ? t.replace(/-cuda\d+$/, '') : null),
+                });
+            }
+        }
+        out.sort((a, b) => (b.current - a.current) || (b.created - a.created));
+        const unique = new Map(out.map(i => [i.id, i.size]));
+        return { images: out, diskBytes: [...unique.values()].reduce((a, b) => a + b, 0) };
+    }
+
+    async function upgradeHelperRunning() {
+        try { return (await docker.getContainer(UPGRADE_HELPER).inspect()).State.Running === true; } catch (_) { return false; }
+    }
+
+    // scope 'old': every image but the one in use (and any a running container
+    // uses). scope 'all': uninstall: every image, and the engine is turned off
+    // so update.sh / build.sh do not build or pull it again.
+    async function removeEngineImages(id, scope) {
+        const images = await installedEngines();
+        const currentRef = images[id]?.ref;
+        const { images: list } = await engineImages(id, currentRef);
+        const running = [...modelInstances.entries()].filter(([, i]) => i.backend === id).map(([n]) => n);
+        if (scope === 'all' && running.length) {
+            const e = new Error(`Unload ${running.join(', ')} first: ${router.ENGINES[id].label} is running ${running.length > 1 ? 'them' : 'it'}.`);
+            e.statusCode = 409; e.running = running; throw e;
+        }
+        if (await upgradeHelperRunning()) { const e = new Error('An engine upgrade is running; try again when it finishes.'); e.statusCode = 409; throw e; }
+        const keepIds = new Set(list.filter(i => i.inUse || (scope !== 'all' && i.current)).map(i => i.id));
+        const targets = list.filter(i => !(scope !== 'all' && i.current) && !i.inUse);
+        const removed = [], failed = [], skipped = list.filter(i => i.inUse && !(scope !== 'all' && i.current)).map(i => i.ref);
+        const freed = new Map();
+        for (const img of targets) {
+            try {
+                await docker.getImage(img.ref).remove({ force: true });
+                removed.push(img.ref);
+                if (!keepIds.has(img.id)) freed.set(img.id, img.size);
+            } catch (e) { failed.push({ ref: img.ref, error: e.json?.message || e.message }); }
+        }
+        let off = offEngines();
+        if (scope === 'all' && !off.includes(id)) off = writeEngineSwitch([...off, id]).off;
+        const freedBytes = [...freed.values()].reduce((a, b) => a + b, 0);
+        broadcast({ type: 'log', level: failed.length ? 'warning' : 'success', message: `[Engines] ${router.ENGINES[id].label}: removed ${removed.length} image${removed.length === 1 ? '' : 's'}${failed.length ? `, ${failed.length} could not be removed` : ''}${scope === 'all' ? ' (uninstalled and turned off)' : ''}` });
+        return { removed, failed, skipped, freedBytes, off: off.includes(id) };
+    }
+
     let upstreamCache = { at: 0, tags: {} };
     async function upstreamVersions() {
         if (Date.now() - upstreamCache.at < GITHUB_CHECK_TTL_MS) return upstreamCache.tags;
@@ -198,7 +293,7 @@ function create(deps) {
         const name = modelName || hfRepoId;
         const model = router.describeModel({ name, hfRepoId, format, weightBytes, files });
         const installed = Object.fromEntries(Object.entries(images).map(([k, v]) => [k, v.present]));
-        const plan = router.rankEngines({ model, hardware, measured: loadBenchmarks()[name] || null, installed, size });
+        const plan = router.rankEngines({ model, hardware, measured: loadBenchmarks()[name] || null, installed, size, off: offEngines() });
         return { model, hardware, plan };
     }
 
@@ -256,14 +351,21 @@ function create(deps) {
         const gpuDevices = normalizeGpuDevices(opts.gpuDevices, detected);
         const context = Number(opts.context) || STRATA_INTERNAL_DEFAULTS.context;
         const parallel = Math.max(1, Math.min(Number(opts.parallel) || STRATA_INTERNAL_DEFAULTS.parallel, 8));
-        const kv = opts.kv || STRATA_INTERNAL_DEFAULTS.kv;
+        const kv = opts.kv || size.defaultKv || STRATA_INTERNAL_DEFAULTS.kv;
         if (!STRATA_KV_MODES.includes(kv)) { const e = new Error(`kv must be one of ${STRATA_KV_MODES.join(', ')}`); e.statusCode = 400; throw e; }
         const family = size.family || 'qwen';
         const model = size.family === 'coder' ? 'IQ1_M' : (size.model || size.label);
         const port = allocatePort();
         const containerName = `strata-${name}`;
         const apiKey = crypto.randomBytes(24).toString('hex');
-        const roles = strataGpuRoles(hw.gpus, gpuDevices);
+        // A single-card engine (Qwen4 .strata) runs on the card with the widest
+        // PCIe link; the others take the GPU-roles split.
+        let roles = null, singleGpu = null;
+        if (size.singleCard) {
+            const list = hw.gpus.filter(g => !gpuDevices || gpuDevices.includes(g.index));
+            const main = [...list].sort((a, b) => (b.pcieWidth || 0) - (a.pcieWidth || 0) || a.index - b.index)[0];
+            if (main) singleGpu = gpuDevices ? gpuDevices.indexOf(main.index) : main.index;
+        } else roles = strataGpuRoles(hw.gpus, gpuDevices);
         if (!['int8', 'q4_0', 'k8v4', 'fp16'].includes(kv)) { const e = new Error(`Unknown KV format: ${kv}`); e.statusCode = 400; throw e; }
         // Strata's own tuner measures settings on this machine and keeps only
         // the ones whose answers are byte-identical to the standard setup; the
@@ -293,11 +395,13 @@ function create(deps) {
             ...gpuDevicesEnv(gpuDevices),
         ];
         if (roles) env.push(`GPU_ROLES=${roles}`);
+        if (singleGpu != null) env.push(`GPU=${singleGpu}`);
         // Reuse GGUF files already in the models folder instead of downloading
         // them into the Strata volume.
         const localDir = size.localDir || `Qwen3.8-Flash-Next-${size.label.replace(/\s+/g, '-')}`;
         const localFiles = await fs.readdir(`/models/${localDir}`).catch(() => []);
-        const haveLocal = localFiles.filter(f => f.endsWith('.gguf')).length >= 2;
+        // Two or more model files (GGUF shards, or a .strata build + its table).
+        const haveLocal = localFiles.filter(f => /\.(gguf|strata)$/.test(f)).length >= 2;
         if (haveLocal) env.push(`MODEL_PATH=/models/${localDir}`);
         await removeStaleContainerByName(containerName);
         const container = await docker.createContainer({
@@ -441,17 +545,58 @@ function create(deps) {
                 const running = {};
                 for (const [name, inst] of modelInstances.entries()) (running[inst.backend] = running[inst.backend] || []).push(name);
                 const pinned = { llamacpp: images.llamacpp.labels?.['modelserver.engine.version'], sglang: images.sglang.labels?.['modelserver.engine.version'], vllm: engineVersion('vllm'), strata: engineVersion('strata') };
-                const engines = router.ENGINE_IDS.map((id) => {
+                const off = offEngines();
+                const inventory = await Promise.all(router.ENGINE_IDS.map(id => engineImages(id, images[id].ref)));
+                const engines = router.ENGINE_IDS.map((id, n) => {
                     const version = pinned[id] || null;
                     const latest = tags[id] || null;
                     return {
                         ...router.ENGINES[id], installed: images[id].present, image: images[id].ref, version, latest,
                         updateAvailable: !!(version && latest && !/rc|alpha|beta/i.test(latest) && normalizeVersion(version) !== normalizeVersion(latest)),
                         running: running[id] || [],
+                        enabled: !off.includes(id),
+                        // Installed from a published image (a pull) or built on this server.
+                        source: id === 'vllm' || (id === 'strata' && hardware.cpu.avx2) ? 'pull' : 'build',
+                        formats: router.ENGINE_FORMATS[id],
+                        images: inventory[n].images, diskBytes: inventory[n].diskBytes,
                     };
                 });
                 res.json({ engines, hardware, flashNextSizes: router.FLASH_NEXT_SIZES, checkedAt: upstreamCache.at || null });
             } catch (error) { res.status(500).json({ error: error.message }); }
+        });
+
+        // Turn an engine on or off. Off: no automatic upgrades or rebuilds and
+        // the router never picks it; models can still be loaded on it by hand.
+        app.put('/api/engines/:id', requireAuth, async (req, res) => {
+            if (!callerIsAdmin(req)) return res.status(403).json({ error: 'Admin only' });
+            const { id } = req.params;
+            if (!router.ENGINE_IDS.includes(id)) return res.status(404).json({ error: 'Unknown engine' });
+            const { enabled } = req.body || {};
+            if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'enabled (true or false) is required' });
+            try {
+                const cur = offEngines();
+                const data = writeEngineSwitch(enabled ? cur.filter(e => e !== id) : [...cur, id]);
+                const label = router.ENGINES[id].label;
+                broadcast({ type: 'log', level: 'info', message: `[Engines] ${label} turned ${enabled ? 'on' : 'off'}${enabled ? '' : ': update.sh and Upgrade all leave it alone, and models are not routed to it automatically'}` });
+                res.json({ id, enabled, off: data.off, message: enabled ? `${label} is on. update.sh keeps it up to date again.` : `${label} is off. update.sh will not upgrade or rebuild it.` });
+            } catch (error) { res.status(500).json({ error: error.message }); }
+        });
+
+        // Remove an engine's images: ?scope=old (keep the one in use) or all.
+        app.delete('/api/engines/:id', requireAuth, async (req, res) => {
+            if (!callerIsAdmin(req)) return res.status(403).json({ error: 'Admin only' });
+            const { id } = req.params;
+            if (!router.ENGINE_IDS.includes(id)) return res.status(404).json({ error: 'Unknown engine' });
+            const scope = (req.query.scope || req.body?.scope) === 'all' ? 'all' : 'old';
+            try {
+                const r = await removeEngineImages(id, scope);
+                const gb = (r.freedBytes / 1e9).toFixed(1);
+                const label = router.ENGINES[id].label;
+                const message = scope === 'all'
+                    ? `${label} removed (${gb} GB freed). It is turned off so update.sh will not install it again; turn it on and install it to bring it back.`
+                    : r.removed.length ? `Removed ${r.removed.length} older ${label} image${r.removed.length === 1 ? '' : 's'} (${gb} GB freed).` : `No older ${label} images to remove.`;
+                res.status(r.failed.length && !r.removed.length ? 500 : 200).json({ ...r, scope, message: r.failed.length ? `${message} Could not remove: ${r.failed.map(f => f.ref).join(', ')}.` : message });
+            } catch (error) { res.status(error.statusCode || 500).json({ error: error.message, running: error.running }); }
         });
 
         app.post('/api/engines/plan', requireAuth, needs('models'), async (req, res) => {
@@ -501,8 +646,10 @@ function create(deps) {
             if (!callerIsAdmin(req)) return res.status(403).json({ error: 'Admin only' });
             const hw = await hardwareProfile();
             const ref = req.params.id === 'vllm' ? vllmImage() : (req.params.id === 'strata' && hw.cpu.avx2 ? strataPublishedImage() : null);
-            if (!ref) return res.status(400).json({ error: 'This engine is installed by the build scripts on this server.' });
-            res.status(202).json({ message: `Pulling ${ref}` });
+            if (!ref) return res.status(400).json({ error: 'This engine is built on this server: install it with its Install button (a build) or ./build.sh.' });
+            // Installing is a clear sign it is wanted: turn it back on.
+            if (offEngines().includes(req.params.id)) writeEngineSwitch(offEngines().filter(e => e !== req.params.id));
+            res.status(202).json({ message: `Downloading ${ref}. Progress appears in Logs.` });
             docker.pull(ref, (err, stream) => {
                 if (err) { broadcast({ type: 'log', level: 'error', message: `[Engines] pull failed: ${err.message}` }); return; }
                 docker.modem.followProgress(stream, (e) => {
@@ -512,7 +659,7 @@ function create(deps) {
         });
     }
 
-    return { stopInstance, engineVersion, hardwareProfile, planFor, noteSpeed, classifyContainer, adoptConfig, registerRoutes, createStrataInstance, createVllmInstance, publicInstance };
+    return { offEngines, installedEngines, stopInstance, engineVersion, hardwareProfile, planFor, noteSpeed, classifyContainer, adoptConfig, registerRoutes, createStrataInstance, createVllmInstance, publicInstance };
 }
 
 module.exports = { create };

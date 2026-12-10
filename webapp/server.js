@@ -5155,7 +5155,10 @@ app.post('/api/models/:modelName/load', requireAuth, async (req, res) => {
             // Strata has its own load route: this path only starts engines that
             // read the model's folder with the request's llama.cpp-style config.
             const chosen = engineRouter.pickEngine(plan, ['llamacpp', 'sglang']);
-            if (!chosen) return res.status(400).json({ error: 'No installed engine can run this model on this hardware.', plan });
+            if (!chosen) {
+                const off = plan.ranked.filter(r => r.off).map(r => r.label);
+                return res.status(400).json({ error: `No installed engine can run this model on this hardware${off.length ? ` (${off.join(', ')} ${off.length > 1 ? 'are' : 'is'} turned off in My Models)` : ''}.`, plan });
+            }
             backend = chosen;
             req.engineRouted = true;
             broadcast({ type: 'log', message: `[Engine router] ${modelName}: ${plan.ranked.find(r => r.engine === chosen).reasons[0]} Using ${chosen}.` });
@@ -7181,6 +7184,12 @@ app.get('/api/huggingface/search', requireAuth, async (req, res) => {
     }
 
     const { query, sortBy = 'downloads', minSize, maxSize, format = 'gguf' } = req.query;
+    // engine: any | ready (an engine installed here and turned on can run it)
+    // | llamacpp | sglang | vllm | strata. Every result carries `engines`.
+    const engineFilter = String(req.query.engine || 'any').toLowerCase();
+    if (!['any', 'ready', ...engineRouter.ENGINE_IDS].includes(engineFilter)) {
+        return res.status(400).json({ error: `engine must be any, ready, ${engineRouter.ENGINE_IDS.join(', ')}` });
+    }
 
     // Map our format names to HuggingFace API tag filters. HF doesn't have a
     // canonical tag for NVFP4 yet — fall back to a substring search hint.
@@ -7298,9 +7307,21 @@ app.get('/api/huggingface/search', requireAuth, async (req, res) => {
         };
         if (hfFilter) requestParams.filter = hfFilter;
 
-        const response = await axios.get('https://huggingface.co/api/models', { params: requestParams });
+        // Strata loads a handful of model families: with no query, search for
+        // each of them instead of the whole Hub.
+        let raw;
+        if (engineFilter === 'strata' && !(query || '').trim()) {
+            const seen = new Set();
+            raw = [];
+            for (const q of ['Qwen3.8-Flash-Next', 'Qwen4-35B-A3B', 'Qwen3.6-35B-A3B', 'DeepSeek-V4.1-Flash']) {
+                const r = await axios.get('https://huggingface.co/api/models', { params: { ...requestParams, search: q, limit: 40 } }).catch(() => ({ data: [] }));
+                for (const m of r.data || []) if (!seen.has(m.id)) { seen.add(m.id); raw.push(m); }
+            }
+        } else {
+            raw = (await axios.get('https://huggingface.co/api/models', { params: requestParams })).data;
+        }
 
-        let models = response.data.map(model => {
+        let models = raw.map(model => {
             const paramSize = extractParamSize(model.id);
             const contextLength = estimateContextLength(model.id, model.tags);
             const detectedFormat = detectFormat(model);
@@ -7315,9 +7336,22 @@ app.get('/api/huggingface/search', requireAuth, async (req, res) => {
                 createdAt: model.createdAt,
                 format: detectedFormat,
                 sglangCompatible: SGLANG_FORMATS.has(detectedFormat),
-                llamacppCompatible: LLAMACPP_FORMATS.has(detectedFormat)
+                llamacppCompatible: LLAMACPP_FORMATS.has(detectedFormat),
+                engines: engineRouter.enginesFor({ format: detectedFormat, name: model.id, tags: model.tags }),
             };
         });
+
+        // Engines installed here and turned on, for `ready` and the badges.
+        let readyEngines = null;
+        if (engineManager) {
+            try {
+                const [imgs, off] = [await engineManager.installedEngines(), engineManager.offEngines()];
+                readyEngines = engineRouter.ENGINE_IDS.filter(id => imgs[id]?.present && !off.includes(id));
+            } catch (_) { /* unknown: no filtering on it */ }
+        }
+        if (readyEngines) for (const m of models) m.readyEngines = m.engines.filter(e => readyEngines.includes(e));
+        if (engineFilter === 'ready' && readyEngines) models = models.filter(m => m.readyEngines.length > 0);
+        else if (engineFilter !== 'any' && engineFilter !== 'ready') models = models.filter(m => m.engines.includes(engineFilter));
 
         // For nvfp4 (no canonical HF tag), keep only true matches after detection
         if (fmtKey === 'nvfp4') {

@@ -68,6 +68,15 @@ fi
 # scripts always agree on whether an image is current.
 . "$SCRIPT_DIR/lib/buildinputs.sh"
 
+# Engines turned off in the console (My Models > Inference engines) get no
+# rebuilds and no upgrades from this script.
+if [ -f "$SCRIPT_DIR/lib/engineswitch.sh" ]; then
+    . "$SCRIPT_DIR/lib/engineswitch.sh"
+    MS_ENGINES_OFF_FILE="$(ms_engines_off_file "$PROJECT_DIR")"
+else
+    ms_engine_off() { return 1; }
+fi
+
 BUILD_STATE_DIR="$PROJECT_DIR/.build-state"
 mkdir -p "$BUILD_STATE_DIR"
 
@@ -679,10 +688,16 @@ for comp in "${COMPONENTS[@]}"; do
     recorded=""
     [ -f "$(tree_state_file "$comp")" ] && recorded=$(cat "$(tree_state_file "$comp")")
 
-    if is_forced "$comp"; then
+    named_force=false
+    for f in "${FORCE_COMPONENTS[@]}"; do [ "$f" = "$comp" ] && named_force=true; done
+    if { [ "$comp" = llamacpp ] || [ "$comp" = sglang ]; } && [ "$named_force" != true ] && ms_engine_off "$comp"; then
+        # Off in the console: no rebuild, not even with --force all (name it to override).
+        NEEDS_BUILD[$comp]=false; BUILD_REASON[$comp]="turned off in My Models — not rebuilt or upgraded"
+    elif is_forced "$comp"; then
         NEEDS_BUILD[$comp]=true; BUILD_REASON[$comp]="forced"
     elif [ "${CUR_HASH[$comp]}" = "missing" ]; then
         NEEDS_BUILD[$comp]=false; BUILD_REASON[$comp]="source dir missing — skipped"
+
     elif ! image_exists "$image"; then
         NEEDS_BUILD[$comp]=true; BUILD_REASON[$comp]="image not built yet"
     elif [ "$DRY_RUN" = true ] && [ "$NEW_HEAD" != "$OLD_HEAD" ]; then
@@ -760,6 +775,7 @@ fi
 # is reported, and the previous version stays available for rollback).
 if [ -x "$PROJECT_DIR/scripts/engine-upgrade.sh" ]; then
     for eng in llamacpp sglang strata vllm; do
+        if ms_engine_off "$eng"; then log_skip "$(ms_engine_label "$eng") is turned off in My Models — no upgrade."; continue; fi
         case "$eng" in
             vllm) docker images --format '{{.Repository}}' | grep -qx 'vllm/vllm-openai' || continue ;;
             sglang) docker image inspect modelserver-sglang:latest > /dev/null 2>&1 || continue ;;
@@ -1286,7 +1302,7 @@ if [ -x "$UPGRADE_SH" ] && [ "$DO_BUILD" = true ]; then
         while IFS= read -r line; do
             [ -z "$line" ] && continue
             case "$line" in
-                *" is current."*|*"not installed, skipped"*) log_skip "$line" ;;
+                *" is current."*|*"not installed, skipped"*|*"turned off, skipped"*) log_skip "$line" ;;
                 *"Upgrading..."*) ;;
                 *"WARNING:"*|*"NOT installed"*|*"could not check"*|*"Could not reach"*) log_warning "$line" ;;
                 *) log_success "$line" ;;

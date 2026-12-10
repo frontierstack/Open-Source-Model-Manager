@@ -565,6 +565,12 @@ const App = () => {
     const [searchSortBy, setSearchSortBy] = useState('downloads'); // 'downloads', 'likes', 'params', 'trending', 'newest'
     const [searchSizeFilter, setSearchSizeFilter] = useState('all'); // 'all', 'small', 'medium', 'large', 'xlarge'
     const [searchFormat, setSearchFormat] = useState('gguf'); // 'gguf', 'safetensors', 'awq', 'gptq', 'fp8', 'nvfp4', 'bnb', 'any'
+    // Discover: only show models an engine can run ('any', 'ready' = an engine
+    // installed here and turned on, or one engine id).
+    const [searchEngine, setSearchEngine] = useState(() => {
+        try { return localStorage.getItem('discoverEngine') || 'any'; } catch (_) { return 'any'; }
+    });
+    const [discoverEngines, setDiscoverEngines] = useState(null);
     // HuggingFace direct-load dialog (sglang loads non-GGUF formats from a repo id)
     const [hfLoadDialog, setHfLoadDialog] = useState({ open: false, repoId: '', format: '' });
     // Per-GPU inventory for the load dialogs' GPU picker (refreshed when a
@@ -1074,7 +1080,7 @@ const App = () => {
     // Reset search page when sort/size filters change
     useEffect(() => {
         setSearchPage(1);
-    }, [searchSortBy, searchSizeFilter, searchFormat]);
+    }, [searchSortBy, searchSizeFilter, searchFormat, searchEngine]);
 
     // Fetch users when Users tab is selected
     // Note: Using tabOrder here instead of visibleTabOrder since this runs early in component
@@ -6477,7 +6483,7 @@ console.log(chip);`
             // Files, models, downloads
             '/api/agent/file/list':             { method: 'POST',   path: '/api/agent/file/list', body: { dirPath: '/models/.modelserver/agents/sandbox' }, note: 'Needs the agents permission and allowFileRead. Returns { path, files:[{name,isDirectory,isFile}] }. Allowed roots: /models, /data, the app directory, $HOME' },
             '/api/agent/file/move':             { method: 'POST',   path: '/api/agent/file/move', body: { sourcePath: '/models/.modelserver/agents/sandbox/old.txt', destPath: '/models/.modelserver/agents/sandbox/new.txt' }, note: 'Moves or renames a file. Needs the agents permission AND allowFileWrite. Use absolute paths' },
-            '/api/huggingface/search':          { method: 'GET',    path: '/api/huggingface/search?query=llama%207b&format=gguf&sortBy=downloads', note: 'Params: query, format (gguf default; safetensors, awq, gptq, fp8, bnb, nvfp4, compressed-tensors, any), sortBy (downloads, likes, trending, newest, params, …), minSize / maxSize (billions of params)' },
+            '/api/huggingface/search':          { method: 'GET',    path: '/api/huggingface/search?query=llama%207b&format=gguf&sortBy=downloads', note: 'Params: query, format (gguf default; safetensors, awq, gptq, fp8, bnb, nvfp4, compressed-tensors, any), sortBy (downloads, likes, trending, newest, params, …), minSize / maxSize (billions of params), engine (any, ready, llamacpp, sglang, vllm, strata)' },
             '/api/huggingface/files/:owner/:repo': { method: 'GET', path: '/api/huggingface/files/owner/repo', note: 'The repo\'s .gguf files as [{ rfilename }]; sizes come from /api/huggingface/repo-size/:owner/:repo' },
             '/api/model-configs/:modelName':    { method: 'GET',    path: '/api/model-configs/model_name', note: 'Returns { modelName, config, exists } — settings sit under config (contextSize, nGpuLayers, …)' },
             '/api/model-configs/:modelName/update': { method: 'PUT', path: '/api/model-configs/model_name', body: { config: { contextSize: 8192, nGpuLayers: -1 } }, note: 'The body must be { config: {...} }; it REPLACES the stored config' },
@@ -6889,6 +6895,22 @@ console.log(chip);`
         xlarge: { min: 40, max: null, label: '40B+' }
     };
 
+    // Formats each engine runs (the Format chips an engine filter leaves on).
+    const ENGINE_SEARCH_FORMATS = {
+        llamacpp: ['gguf'],
+        sglang: ['safetensors', 'awq', 'gptq', 'fp8', 'nvfp4', 'bnb', 'any'],
+        vllm: ['safetensors', 'awq', 'gptq', 'fp8', 'nvfp4', 'bnb', 'any'],
+        strata: ['gguf', 'any'],
+    };
+    const ENGINE_SEARCH_DEFAULT_FORMAT = { llamacpp: 'gguf', sglang: 'safetensors', vllm: 'safetensors', strata: 'any' };
+    const pickSearchEngine = (value) => {
+        setSearchEngine(value);
+        try { localStorage.setItem('discoverEngine', value); } catch (_) { /* storage off */ }
+        const allowed = ENGINE_SEARCH_FORMATS[value];
+        // Strata's own .strata repos carry no GGUF tag: search every format.
+        if (value === 'strata' || (allowed && !allowed.includes(searchFormat))) setSearchFormat(ENGINE_SEARCH_DEFAULT_FORMAT[value]);
+    };
+
     // HuggingFace handlers
     const handleSearch = () => {
         setSearching(true);
@@ -6901,6 +6923,7 @@ console.log(chip);`
         }
         params.append('sortBy', searchSortBy);
         params.append('format', searchFormat);
+        if (searchEngine && searchEngine !== 'any') params.append('engine', searchEngine);
 
         // Add size filter if not 'all'
         const sizeFilter = SIZE_FILTERS[searchSizeFilter];
@@ -6929,6 +6952,21 @@ console.log(chip);`
                 setSearching(false);
             });
     };
+
+    // Engine filter: what is installed / on here, for the chips. Refetched
+    // when Discover opens so a change on My Models shows up.
+    const discoverOpen = visibleTabOrder[activeTab] === 0;
+    useEffect(() => {
+        if (!discoverOpen) return;
+        fetch('/api/engines').then(r => (r.ok ? r.json() : null))
+            .then(j => { if (j?.engines) setDiscoverEngines(j.engines); }).catch(() => {});
+    }, [discoverOpen]);
+    // A new engine filter re-runs a search that already has results.
+    const engineFilterMounted = useRef(false);
+    useEffect(() => {
+        if (!engineFilterMounted.current) { engineFilterMounted.current = true; return; }
+        if (searchResults.length > 0 && !searching) handleSearch();
+    }, [searchEngine]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Fetch repo size for each id with a small concurrency cap so we don't
     // open 100 sockets to huggingface.co when a search returns 100 results.
@@ -8202,11 +8240,12 @@ console.log(chip);`
                                                     { value: 'bnb', label: 'BnB', hint: 'sglang bitsandbytes' },
                                                     { value: 'any', label: 'Any', hint: 'No format filter' },
                                                 ].map(opt => (
-                                                    <Tooltip key={opt.value} title={opt.hint} arrow>
+                                                    <Tooltip key={opt.value} title={ENGINE_SEARCH_FORMATS[searchEngine] && !ENGINE_SEARCH_FORMATS[searchEngine].includes(opt.value) ? `Not a format the selected engine runs` : opt.hint} arrow>
                                                         <Chip
                                                             label={opt.label}
                                                             size="small"
                                                             onClick={() => setSearchFormat(opt.value)}
+                                                            disabled={!!ENGINE_SEARCH_FORMATS[searchEngine] && !ENGINE_SEARCH_FORMATS[searchEngine].includes(opt.value)}
                                                             sx={{
                                                                 height: 26, fontSize: '0.72rem', cursor: 'pointer', fontWeight: 500,
                                                                 bgcolor: searchFormat === opt.value ? 'var(--accent-muted)' : 'var(--bg-tertiary)',
@@ -8218,6 +8257,41 @@ console.log(chip);`
                                                         />
                                                     </Tooltip>
                                                 ))}
+                                            </Box>
+
+                                            {/* Engine filter: only models an inference engine can run. */}
+                                            <Box sx={{ display: 'flex', gap: 0.75, mt: 1.25, flexWrap: 'wrap', alignItems: 'center' }}>
+                                                <Typography variant="caption" sx={{ color: 'text.secondary', mr: 0.5, fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: 0.5 }}>Runs on</Typography>
+                                                {[
+                                                    { value: 'any', label: 'Any engine', hint: 'No engine filter' },
+                                                    { value: 'ready', label: 'Ready here', hint: 'Only models an engine installed and turned on in My Models can run' },
+                                                    { value: 'llamacpp', label: 'llama.cpp', hint: 'GGUF files' },
+                                                    { value: 'sglang', label: 'SGLang', hint: 'Hugging Face weights: safetensors, AWQ, GPTQ, FP8, NVFP4, BnB' },
+                                                    { value: 'vllm', label: 'vLLM', hint: 'Hugging Face weights: safetensors, AWQ, GPTQ, FP8, NVFP4, BnB, compressed-tensors' },
+                                                    { value: 'strata', label: 'Strata', hint: 'The model families Strata has packs for (Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.6-35B-A3B, DeepSeek-V4.1-Flash)' },
+                                                ].map(opt => {
+                                                    const info = discoverEngines?.find(e => e.id === opt.value);
+                                                    const note = info ? (!info.installed ? ' · not installed' : info.enabled === false ? ' · off' : '') : '';
+                                                    const active = searchEngine === opt.value;
+                                                    return (
+                                                        <Tooltip key={opt.value} title={`${opt.hint}${note ? ` (${note.slice(3)} on this server)` : ''}`} arrow>
+                                                            <Chip
+                                                                label={`${opt.label}${note}`}
+                                                                size="small"
+                                                                onClick={() => pickSearchEngine(opt.value)}
+                                                                sx={{
+                                                                    height: 26, fontSize: '0.72rem', cursor: 'pointer', fontWeight: 500,
+                                                                    opacity: note && !active ? 0.65 : 1,
+                                                                    bgcolor: active ? 'var(--accent-muted)' : 'var(--bg-tertiary)',
+                                                                    border: '1px solid',
+                                                                    borderColor: active ? 'var(--border-focus)' : 'transparent',
+                                                                    color: active ? 'var(--accent-primary)' : 'text.secondary',
+                                                                    '&:hover': { bgcolor: active ? 'var(--accent-muted)' : 'var(--bg-hover)' },
+                                                                }}
+                                                            />
+                                                        </Tooltip>
+                                                    );
+                                                })}
                                             </Box>
 
                                             {/* Resumable / partially-downloaded models.
@@ -8499,6 +8573,31 @@ console.log(chip);`
                                                                                             </Button>
                                                                                         </span>
                                                                                     </Tooltip>
+                                                                                </Box>
+                                                                            )}
+                                                                            {/* Which engines can run it; the ones ready here are highlighted. */}
+                                                                            {Array.isArray(model.engines) && (
+                                                                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.75, flexWrap: 'wrap' }}>
+                                                                                    {model.engines.length === 0 ? (
+                                                                                        <Typography variant="caption" sx={{ color: 'text.secondary', fontSize: '0.66rem' }}>No engine here runs this format</Typography>
+                                                                                    ) : model.engines.map((id) => {
+                                                                                        const label = { llamacpp: 'llama.cpp', sglang: 'SGLang', vllm: 'vLLM', strata: 'Strata' }[id] || id;
+                                                                                        const ready = Array.isArray(model.readyEngines) ? model.readyEngines.includes(id) : true;
+                                                                                        return (
+                                                                                            <Tooltip key={id} title={ready ? `${label} can run this and is ready here` : `${label} can run this, but it is not installed or is turned off here`} arrow>
+                                                                                                <Box component="span" sx={{
+                                                                                                    display: 'inline-flex', alignItems: 'center', gap: 0.5, px: 0.75, height: 18, borderRadius: 9,
+                                                                                                    fontSize: '0.62rem', fontWeight: 600,
+                                                                                                    border: '1px solid', borderColor: ready ? 'var(--border-focus)' : 'var(--border-primary)',
+                                                                                                    color: ready ? 'var(--accent-primary)' : 'text.secondary',
+                                                                                                    opacity: ready ? 1 : 0.7,
+                                                                                                }}>
+                                                                                                    <Box component="span" sx={{ width: 5, height: 5, borderRadius: '50%', bgcolor: ready ? 'var(--accent-primary)' : 'var(--text-tertiary)' }} />
+                                                                                                    {label}
+                                                                                                </Box>
+                                                                                            </Tooltip>
+                                                                                        );
+                                                                                    })}
                                                                                 </Box>
                                                                             )}
                                                                             {/* Format + Type Tags */}

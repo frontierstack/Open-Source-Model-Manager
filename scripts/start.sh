@@ -92,8 +92,14 @@ section "Preflight"
 REQUIRED_IMAGES=("modelserver-webapp:latest" "modelserver-llamacpp:latest" "modelserver-sglang:latest" "modelserver-sandbox-python:latest")
 MISSING_IMAGES=()
 
+# An engine turned off (and removed) in My Models > Inference engines is not required.
+if [ -f "$SCRIPT_DIR/lib/engineswitch.sh" ]; then . "$SCRIPT_DIR/lib/engineswitch.sh"; else ms_engine_off() { return 1; }; fi
 for img in "${REQUIRED_IMAGES[@]}"; do
     if [[ -z $(docker images -q $img 2>/dev/null) ]]; then
+        case "$img" in
+            modelserver-llamacpp:*) ms_engine_off llamacpp && { log_success "llama.cpp is turned off and not installed"; continue; } ;;
+            modelserver-sglang:*) ms_engine_off sglang && { log_success "SGLang is turned off and not installed"; continue; } ;;
+        esac
         MISSING_IMAGES+=("$img")
     fi
 done
