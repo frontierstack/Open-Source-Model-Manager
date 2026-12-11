@@ -519,19 +519,6 @@ function create(deps) {
         if (!info.present) { const e = new Error(`vLLM is not installed. Install it from the Engines card (docker pull ${VLLM_IMAGE}).`); e.statusCode = 409; throw e; }
         const detected = await getGpuCount();
         let gpuDevices = normalizeGpuDevices(opts.gpuDevices, detected);
-        // A single-card model goes on ONE card and the container sees only that
-        // card: the widest PCIe link among the cards with room for it (cards
-        // another model already fills are skipped).
-        if (size.singleCard && !gpuDevices) {
-            const needMiB = Math.round((size.totalGiB + 1.5) * 1024);
-            const free = hw.gpus.filter(g => (g.memoryFreeMiB || 0) >= needMiB);
-            if (!free.length) {
-                const e = new Error(`No GPU has ${Math.round(needMiB / 1024)} GB free for ${baseName}${copy > 1 ? ' (another copy is already running)' : ''}. Free a card first.`);
-                e.statusCode = 409; throw e;
-            }
-            const pick = [...free].sort((a, b) => (b.pcieWidth || 0) - (a.pcieWidth || 0) || (b.memoryFreeMiB || 0) - (a.memoryFreeMiB || 0) || a.index - b.index)[0];
-            gpuDevices = [pick.index];
-        }
         const visible = gpuDevices ? gpuDevices.length : detected;
         const maxModelLen = Number(opts.maxModelLen) || 16384;
         const memUtil = Math.min(0.97, Math.max(0.1, Number(opts.gpuMemoryUtilization) || 0.9));
@@ -701,6 +688,56 @@ function create(deps) {
                 await stopInstance(name);
                 res.json({ message: `Stopped ${name}` });
             } catch (error) { res.status(500).json({ error: error.message }); }
+        });
+
+        // Which engines can run one Library model (a /models/<name> folder),
+        // for the load dialog's engine picker.
+        app.get('/api/models/:modelName/engines', requireAuth, async (req, res) => {
+            try {
+                const name = String(req.params.modelName || '');
+                if (!isValidModelName(name)) return res.status(400).json({ error: 'Invalid model name' });
+                const dir = `/models/${name}`;
+                const walk = async (d, depth = 0) => {
+                    const out = [];
+                    for (const e of await fs.readdir(d, { withFileTypes: true }).catch(() => [])) {
+                        const p = `${d}/${e.name}`;
+                        if (e.isDirectory() && depth < 2) out.push(...await walk(p, depth + 1));
+                        else if (e.isFile()) { const st = await fs.stat(p).catch(() => null); out.push({ name: e.name, size: st ? st.size : 0 }); }
+                    }
+                    return out;
+                };
+                const files = await walk(dir);
+                const gguf = files.filter(f => /\.gguf$/i.test(f.name) && !/mmproj|engram|ple-/i.test(f.name));
+                const weightBytes = gguf.reduce((a, f) => a + f.size, 0);
+                const strataSize = router.strataSizeForFolder(name);
+                const { plan } = await planFor({ modelName: name, files: files.map(f => f.name), weightBytes: weightBytes || undefined, size: strataSize || undefined });
+                const byId = Object.fromEntries((plan.ranked || []).map(r => [r.engine, r]));
+                const installed = await installedEngines();
+                const off = offEngines();
+                const isInstalled = (id) => !!(installed[id] && installed[id].present);
+                const opts = [];
+                const add = (id, label, viable, reasons, warnings = [], extra = {}) => opts.push({
+                    id, label, viable: viable && isInstalled(id) && !off.includes(id),
+                    installed: isInstalled(id), off: off.includes(id),
+                    reason: !isInstalled(id) ? `${label} is not installed (Engines card).` : off.includes(id) ? `${label} is turned off (Engines card).` : (viable ? null : (reasons[reasons.length - 1] || 'Cannot run this model.')),
+                    summary: reasons[0] || '', warnings, score: (byId[id] && byId[id].score) || 0, ...extra,
+                });
+                const lc = byId.llamacpp || { viable: false, reasons: ['llama.cpp needs a GGUF file.'] };
+                add('llamacpp', 'llama.cpp', !!gguf.length && lc.viable !== false, gguf.length ? lc.reasons : ['llama.cpp needs a GGUF file and this folder has none.'], lc.warnings || []);
+                // SGLang loads a local GGUF itself (its own GGUF reader), with
+                // narrower architecture support than llama.cpp.
+                add('sglang', 'SGLang', !!gguf.length, gguf.length ? ['Loads the GGUF with SGLang: high concurrency and prefix caching.'] : ['SGLang needs a GGUF file here (Hugging Face weights load from Discover).'],
+                    gguf.length ? ['SGLang reads only some GGUF architectures (no Qwen3.5/3.6 MoE GGUF); if it fails to start, use llama.cpp or Strata.'] : []);
+                const st = byId.strata || { viable: false, reasons: [] };
+                const sz = strataSize ? router.FLASH_NEXT_SIZES[strataSize] : null;
+                add('strata', 'Strata', !!strataSize && st.viable !== false,
+                    strataSize ? st.reasons : ['Strata runs the model packs it knows (Qwen3.8-Flash-Next, Qwen4-35B-A3B); this folder is not one of them.'],
+                    strataSize ? (st.warnings || []) : [],
+                    strataSize ? { strataSize, sizeLabel: sz.label, singleCard: !!sz.singleCard, defaultKv: sz.defaultKv || null, requiresFreeGpus: (st.requires || []).includes('free-gpus') && !sz.singleCard } : {});
+                add('vllm', 'vLLM', false, ['vLLM loads Hugging Face repos — load it from Discover instead.']);
+                const viable = opts.filter(o => o.viable).sort((a, b) => b.score - a.score);
+                res.json({ model: name, engines: opts, recommended: viable[0] ? viable[0].id : null, gpus: (await hardwareProfile()).gpus || [] });
+            } catch (e) { res.status(500).json({ error: e.message }); }
         });
 
         app.post('/api/engines/strata/load', requireAuth, needs('models'), async (req, res) => {

@@ -902,3 +902,131 @@ export function StrataCopyDialog({ open, source, onClose, onStarted, showSnackba
         </Dialog>
     );
 }
+
+// Library load dialog: which engine runs the model. `engines` comes from
+// GET /api/models/:name/engines; an engine that cannot run it is shown with
+// the reason and cannot be picked.
+export function EnginePicker({ engines, recommended, value, onChange, disabled }) {
+    if (!engines) return <LinearProgress sx={{ my: 1 }} />;
+    return (
+        <div>
+            <div className="mb-1.5 text-[0.7rem] font-medium" style={{ color: 'var(--text-tertiary)' }}>Inference engine</div>
+            <div className="mm-engine-pick" role="radiogroup">
+                {engines.map(e => (
+                    <Tooltip key={e.id} title={e.viable ? (e.summary || '') : (e.reason || '')} placement="top">
+                        <span>
+                            <button
+                                type="button"
+                                role="radio"
+                                aria-checked={value === e.id}
+                                disabled={disabled || !e.viable}
+                                className={`mm-engine-opt${value === e.id ? ' is-on' : ''}`}
+                                onClick={() => onChange(e.id)}
+                            >
+                                <span className="mm-engine-opt__name">{e.label}</span>
+                                {e.id === recommended && <span className="mm-engine-opt__badge">Best</span>}
+                                {!e.viable && <span className="mm-engine-opt__why">{!e.installed ? 'not installed' : e.off ? 'turned off' : 'can’t run this'}</span>}
+                            </button>
+                        </span>
+                    </Tooltip>
+                ))}
+            </div>
+            {(() => {
+                const cur = engines.find(e => e.id === value);
+                if (!cur) return null;
+                return (
+                    <>
+                        {cur.summary && <div className="mt-1.5 text-[0.72rem]" style={{ color: 'var(--text-tertiary)' }}>{cur.summary}</div>}
+                        {(cur.warnings || []).map(w => <Alert key={w} severity="warning" sx={{ mt: 1, py: 0 }}>{w}</Alert>)}
+                    </>
+                );
+            })()}
+        </div>
+    );
+}
+
+export function defaultEngineForm(option) {
+    if (option && option.id === 'strata') {
+        return { context: 131072, kv: option.defaultKv || 'int8', parallel: option.singleCard ? 4 : 1, contextShift: true, compressMemory: false, gpu: 'auto' };
+    }
+    return { maxModelLen: 32768, kvCacheDtype: 'auto', maxRunningRequests: 8, memFractionStatic: 0.88, contextShift: true, compressMemory: false };
+}
+
+// Settings for Strata / SGLang in the Library load dialog (llama.cpp keeps
+// its own full form).
+export function EngineLoadForm({ engine, option, gpus = [], form, setForm }) {
+    const set = (k) => (v) => setForm({ ...form, [k]: v });
+    if (engine === 'strata') {
+        const ctxOptions = CONTEXTS.some(([v]) => v === form.context) ? CONTEXTS : [...CONTEXTS, [form.context, `${Math.round(form.context / 1024)}K`]];
+        return (
+            <div className="flex flex-col gap-3">
+                {option?.sizeLabel && <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>Strata pack: <b>{option.sizeLabel}</b>{option.singleCard ? ' · runs on one GPU (load it again for another copy on another card)' : ' · uses every GPU'}</div>}
+                <div className="mm-fields">
+                    {option?.singleCard && (
+                        <Field label="GPU">
+                            <Select size="small" value={form.gpu} onChange={e => set('gpu')(e.target.value)} sx={SELECT_SX}>
+                                <MenuItem value="auto">Automatic (best free card)</MenuItem>
+                                {gpus.map(g => (
+                                    <MenuItem key={g.index} value={String(g.index)}>GPU {g.index} · {((g.memoryFreeMiB || 0) / 1024).toFixed(1)} GB free{g.pcieWidth ? ` · PCIe x${g.pcieWidth}` : ''}</MenuItem>
+                                ))}
+                            </Select>
+                        </Field>
+                    )}
+                    <Field label={option?.singleCard ? 'Context per request' : 'Context'}>
+                        <Select size="small" value={form.context} onChange={e => set('context')(e.target.value)} sx={SELECT_SX}>
+                            {ctxOptions.map(([v, l]) => <MenuItem key={v} value={v}>{l} tokens</MenuItem>)}
+                        </Select>
+                    </Field>
+                    <Field label="KV cache">
+                        <Select size="small" value={form.kv} onChange={e => set('kv')(e.target.value)} sx={SELECT_SX}>
+                            {KV_TYPES.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
+                        </Select>
+                    </Field>
+                    <Field label="Requests at once (agents)">
+                        <Select size="small" value={form.parallel} onChange={e => set('parallel')(e.target.value)} sx={SELECT_SX}>
+                            {PARALLEL.map(n => <MenuItem key={n} value={n}>{n === 1 ? '1 (fastest)' : n}</MenuItem>)}
+                        </Select>
+                    </Field>
+                </div>
+                <div className="mm-toggles">
+                    <ToggleCard title="Context shifting" description="When a chat outgrows the context, drop the oldest messages instead of failing." checked={form.contextShift} onChange={set('contextShift')} />
+                    <ToggleCard title="Conversation compression" description="Compress older messages once a chat fills most of the context." checked={form.compressMemory} onChange={set('compressMemory')} />
+                </div>
+                {option?.requiresFreeGpus && <Alert severity="warning" sx={{ py: 0 }}>This pack needs the GPUs that other loaded models are using — stop them under Running first.</Alert>}
+            </div>
+        );
+    }
+    // SGLang
+    return (
+        <div className="flex flex-col gap-3">
+            <div className="mm-fields">
+                <Field label="Context length">
+                    <Select size="small" value={form.maxModelLen} onChange={e => set('maxModelLen')(e.target.value)} sx={SELECT_SX}>
+                        {[4096, 8192, 16384, 32768, 65536, 131072].map(v => <MenuItem key={v} value={v}>{Math.round(v / 1024)}K tokens</MenuItem>)}
+                    </Select>
+                </Field>
+                <Field label="KV cache">
+                    <Select size="small" value={form.kvCacheDtype} onChange={e => set('kvCacheDtype')(e.target.value)} sx={SELECT_SX}>
+                        <MenuItem value="auto">auto · model default</MenuItem>
+                        <MenuItem value="fp8_e4m3">fp8 · half the memory</MenuItem>
+                        <MenuItem value="bf16">bf16 · full precision</MenuItem>
+                    </Select>
+                </Field>
+                <Field label="Requests at once">
+                    <Select size="small" value={form.maxRunningRequests} onChange={e => set('maxRunningRequests')(e.target.value)} sx={SELECT_SX}>
+                        {[1, 2, 4, 8, 16, 32].map(n => <MenuItem key={n} value={n}>{n}</MenuItem>)}
+                    </Select>
+                </Field>
+                <Field label="GPU memory for the model">
+                    <Select size="small" value={form.memFractionStatic} onChange={e => set('memFractionStatic')(e.target.value)} sx={SELECT_SX}>
+                        {[0.7, 0.8, 0.85, 0.88, 0.9, 0.92].map(v => <MenuItem key={v} value={v}>{Math.round(v * 100)}%</MenuItem>)}
+                    </Select>
+                </Field>
+            </div>
+            <div className="mm-toggles">
+                <ToggleCard title="Context shifting" description="When a chat outgrows the context, drop the oldest messages instead of failing." checked={form.contextShift} onChange={set('contextShift')} />
+                <ToggleCard title="Conversation compression" description="Compress older messages once a chat fills most of the context." checked={form.compressMemory} onChange={set('compressMemory')} />
+            </div>
+        </div>
+    );
+}

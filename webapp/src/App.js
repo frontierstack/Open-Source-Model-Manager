@@ -125,7 +125,7 @@ import UsersPanel from './components/UsersPanel';
 import MemoryPanel from './components/MemoryPanel';
 import AppsPanel from './components/AppsPanel';
 import ModelRolesCard from './components/ModelRolesCard';
-import EnginesCard, { EngineHint, StrataCopyDialog } from './components/EnginesCard';
+import EnginesCard, { EngineHint, StrataCopyDialog, EnginePicker, EngineLoadForm, defaultEngineForm } from './components/EnginesCard';
 import LibraryDownload from './components/LibraryDownload';
 import MyModelsPanel from './components/MyModelsPanel';
 import ModelsSection from './components/ModelsSection';
@@ -7241,13 +7241,57 @@ console.log(chip);`
             .catch(() => {});
     };
 
+    // The load dialog offers every engine that can run the model
+    // (GET /api/models/:name/engines); llama.cpp keeps its full form, Strata
+    // and SGLang get their own settings.
+    const [loadEngines, setLoadEngines] = useState(null);
+    const [loadEngine, setLoadEngine] = useState('llamacpp');
+    // Settings per engine; each starts from that engine's defaults for the model.
+    const [engineForms, setEngineForms] = useState({});
+    const loadEngineOption = ((loadEngines && loadEngines.engines) || []).find(e => e.id === loadEngine);
+    const engineForm = { ...defaultEngineForm(loadEngineOption), ...(engineForms[loadEngine] || {}) };
+    const setEngineForm = (f) => setEngineForms(prev => ({ ...prev, [loadEngine]: f }));
+    const pickLoadEngine = (id) => setLoadEngine(id);
     const handleLoadModel = (modelName) => {
-        // Local /models/<name> directories are always GGUF (the only path
-        // that produces them is the HF GGUF pull flow), so they always go
-        // to llama.cpp. Non-GGUF models use the Load-via-sglang dialog from
-        // the search results — this opens the matching llama.cpp dialog.
         refreshGpuInventory();
+        setLoadEngines(null);
+        setEngineForms({});
+        setLoadEngine('llamacpp');
         setLlamacppLoadDialog({ open: true, modelName });
+        fetch(`/api/models/${encodeURIComponent(modelName)}/engines`, { credentials: 'include' })
+            .then(r => (r.ok ? r.json() : null))
+            .then((d) => {
+                if (!d) { setLoadEngines({ engines: [], recommended: 'llamacpp' }); return; }
+                setLoadEngines(d);
+                pickLoadEngine(d.recommended || 'llamacpp');
+            })
+            .catch(() => setLoadEngines({ engines: [], recommended: 'llamacpp' }));
+    };
+
+    const handleLoadOtherEngine = () => {
+        const modelName = llamacppLoadDialog.modelName;
+        const opt = ((loadEngines && loadEngines.engines) || []).find(e => e.id === loadEngine);
+        if (!modelName || !opt) return;
+        setLlamacppLoading(true);
+        const f = engineForm;
+        const req = loadEngine === 'strata'
+            ? fetch('/api/engines/strata/load', {
+                method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ size: opt.strataSize, context: f.context, kv: f.kv, parallel: f.parallel, contextShift: f.contextShift, compressMemory: f.compressMemory, ...(f.gpu && f.gpu !== 'auto' ? { gpuDevices: [Number(f.gpu)] } : {}) }),
+            })
+            : fetch(`/api/models/${encodeURIComponent(modelName)}/load`, {
+                method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ backend: 'sglang', maxModelLen: f.maxModelLen, kvCacheDtype: f.kvCacheDtype, maxRunningRequests: f.maxRunningRequests, memFractionStatic: f.memFractionStatic, contextShift: f.contextShift, compressMemory: f.compressMemory, gpuDevices: llamacppConfig.gpuDevices || [] }),
+            });
+        req.then(r => r.json().catch(() => ({})).then(d => { if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`); return d; }))
+            .then((d) => {
+                showSnackbar(`${opt.label} is starting ${d.name || modelName} — progress appears in Logs`, 'success');
+                fetchModels();
+                fetchInstances();
+                setLlamacppLoadDialog({ open: false, modelName: '' });
+            })
+            .catch(e => showSnackbar(e.message, 'error'))
+            .finally(() => setLlamacppLoading(false));
     };
 
     const handleLoadLlamacppFromDialog = () => {
@@ -13447,9 +13491,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                 fullWidth
             >
                 <DialogTitle sx={{ pb: 1 }}>
-                    Load with llama.cpp
+                    Load model
                     <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', mt: 0.5 }}>
-                        GGUF · Configure GPU offload, context, and KV cache before launching
+                        Pick the engine, then its settings
                     </Typography>
                 </DialogTitle>
                 <DialogContent>
@@ -13461,7 +13505,23 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                             size="small"
                             InputProps={{ sx: { fontFamily: 'monospace' } }}
                         />
-                        <EngineHint modelName={llamacppLoadDialog.open ? llamacppLoadDialog.modelName : ''} />
+                        <EnginePicker
+                            engines={loadEngines && loadEngines.engines}
+                            recommended={loadEngines && loadEngines.recommended}
+                            value={loadEngine}
+                            onChange={(id) => pickLoadEngine(id)}
+                            disabled={llamacppLoading}
+                        />
+                        {loadEngine !== 'llamacpp' && (
+                            <EngineLoadForm
+                                engine={loadEngine}
+                                option={((loadEngines && loadEngines.engines) || []).find(e => e.id === loadEngine)}
+                                gpus={(loadEngines && loadEngines.gpus) || []}
+                                form={engineForm}
+                                setForm={setEngineForm}
+                            />
+                        )}
+                        {loadEngine === 'llamacpp' && (<>
 
                         {/* Optimal Settings — moved from the old Launch Settings
                             panel into the dialog so the user can apply them per
@@ -13834,14 +13894,19 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                 />
                             </Tooltip>
                         </Box>
+                        </>)}
                     </Box>
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setLlamacppLoadDialog({ open: false, modelName: '' })} disabled={llamacppLoading}>
                         Cancel
                     </Button>
-                    <Button onClick={handleLoadLlamacppFromDialog} variant="contained" disabled={llamacppLoading}>
-                        {llamacppLoading ? <CircularProgress size={18} /> : 'Load with llama.cpp'}
+                    <Button
+                        onClick={loadEngine === 'llamacpp' ? handleLoadLlamacppFromDialog : handleLoadOtherEngine}
+                        variant="contained"
+                        disabled={llamacppLoading || !loadEngines || !(loadEngines.engines || []).concat([{ id: 'llamacpp', viable: !(loadEngines.engines || []).length }]).find(e => e.id === loadEngine && e.viable)}
+                    >
+                        {llamacppLoading ? <CircularProgress size={18} /> : `Load with ${(((loadEngines && loadEngines.engines) || []).find(e => e.id === loadEngine) || { label: 'llama.cpp' }).label}`}
                     </Button>
                 </DialogActions>
             </Dialog>

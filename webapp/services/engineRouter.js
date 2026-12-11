@@ -270,7 +270,19 @@ function engineSupports(engine, { format, name = '', tags = [] } = {}) {
 }
 function enginesFor(model) { return ENGINE_IDS.filter(id => engineSupports(id, model)); }
 
+// The Strata size a local model folder holds (its pack's own folder name, or
+// the default "Qwen3.8-Flash-Next-<label>"), or null.
+function strataSizeForFolder(folder) {
+    const f = String(folder || '');
+    for (const [key, v] of Object.entries(FLASH_NEXT_SIZES)) {
+        const dir = v.localDir || `Qwen3.8-Flash-Next-${String(v.label).replace(/\s+/g, '-')}`;
+        if (dir === f) return key;
+    }
+    return null;
+}
+
 module.exports = {
+    strataSizeForFolder,
     ENGINES, ENGINE_IDS, FLASH_NEXT_SIZES, describeModel, modelFamily, detectQuant, rankEngines, pickEngine,
     ENGINE_FORMATS, engineSupports, enginesFor,
 };

@@ -4749,3 +4749,17 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
   .mm-ag-log__row { grid-template-columns: 70px minmax(0, 1fr) 50px; }
   .mm-ag-log__why { display: none; }
 }
+/* Library load dialog: engine picker */
+.mm-engine-pick { display: flex; flex-wrap: wrap; gap: 8px; }
+.mm-engine-opt {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  padding: 7px 12px; border-radius: 10px; font-size: 0.8rem;
+  background: var(--bg-secondary); border: 1px solid var(--border-primary); color: var(--text-primary);
+  transition: border-color .15s ease, background .15s ease;
+}
+.mm-engine-opt:hover:not(:disabled) { border-color: var(--border-focus); }
+.mm-engine-opt.is-on { border-color: var(--accent-primary); background: var(--accent-muted); box-shadow: inset 0 0 0 1px var(--accent-primary); }
+.mm-engine-opt:disabled { cursor: not-allowed; opacity: 0.5; }
+.mm-engine-opt__name { font-weight: 600; }
+.mm-engine-opt__badge { font-size: 0.62rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; color: var(--accent-primary); background: var(--accent-muted); }
+.mm-engine-opt__why { font-size: 0.66rem; color: var(--text-tertiary); }
