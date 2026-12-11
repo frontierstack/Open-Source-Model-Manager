@@ -926,7 +926,26 @@ function parseFoundLine(text) {
     if (!m) return null;
     const t = m[1].trim().replace(/^["'`]|["'`]$/g, '');
     if (!t || /^(none|n\/a|nothing|no(?:thing)? new)\b/i.test(t) || t.length < 12) return null;
+    // Status talk about the team is not a finding ("the express job is still
+    // running", "the report was truncated", "we need its results").
+    if (/\b(job|report|teammate|agent)s?\b[^.]{0,60}\b(still running|in flight|pending|truncated|cut off|not (?:yet )?(?:finished|done|back)|waiting)\b/i.test(t)
+        || /\b(we|the team) (?:need|are waiting|still need)\b/i.test(t)) return null;
     return t.slice(0, 500);
+}
+
+// A gap a finished report names ("Could not confirm the fixed version of
+// GHSA-xxxx", "Not found: ...") as a follow-up goal for the board, or null.
+function reportGapGoal(report) {
+    const text = String(report || '');
+    const m = text.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:could not (?:confirm|find|verify|determine|locate|retrieve)|unable to (?:confirm|find|verify|determine)|not (?:confirmed|found|verified)|unconfirmed|missing)(?:\*\*)?[:\s]+([^\n]{20,300})/i);
+    if (!m) return null;
+    const what = m[1].replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().replace(/[.;]+$/, '');
+    if (/^(?:anything|nothing|n\/a|none)\b/i.test(what) || what.length < 20) return null;
+    // Not worth an agent: confirming a negative ("does not publish a roster")
+    // and hyper-precision the answer does not need ("exact UTC timestamp").
+    if (/\b(does ?n[o']t|do ?n[o']t|is ?n[o']t|no (?:formal|official|public|separate)|not (?:listed|published|publish|available|public)|never published)\b/i.test(what)) return null;
+    if (/\b(exact (?:day|time|timestamp|hour|minute|second)|day-level|utc|timestamp|to the (?:day|minute))\b/i.test(what)) return null;
+    return { title: `Confirm: ${what}`.slice(0, 110), detail: `A teammate could not confirm this: ${what}. Find it in a primary source (official advisory, release notes, registry, the project's own docs) and report it with the URL. If it truly cannot be found, say so in one line.` };
 }
 
 const JOB_STOP = new Set('the a an and or of to for in on at by with from is are be it its this that what which find report back current latest check verify get look up'.split(' '));
@@ -1169,7 +1188,7 @@ function buildJobBrief({ job, goal, plan = [], siblings = [], findings = [], lea
     if (others.length) L.push('', 'OTHER JOBS COVER THESE (do not repeat them):', ...others.map(sb => `- ${sb.name}${sb.task ? `: ${String(sb.task).slice(0, 140)}` : ''}${sb.status === 'done' ? ' (done)' : ' (in progress)'}`));
     const found = findings.filter(f => f && f.text).slice(-4);
     if (found.length) L.push('', 'ALREADY FOUND (build on it, do not re-find it):', ...found.map(f => `- ${f.name ? `${f.name}: ` : ''}${String(f.text).replace(/\s+/g, ' ').trim().slice(0, 300)}`));
-    L.push('', `TEAMWORK: you are the "${job.name}" agent; the other jobs run AT THE SAME TIME as you toward the same goal. Between your steps you get [TEAM BOARD] notes with what they just found — use them, never redo a read or search listed there (an identical call returns the shared result anyway), and keep to your own part unless a ‼ FOUND entry changes what matters. When you find something the others should act on, call share_finding at once (important=true if the team should converge on it).`);
+    L.push('', `TEAMWORK: you are the "${job.name}" agent; the other jobs run AT THE SAME TIME as you toward the same goal. Between your steps you get [TEAM BOARD] notes with what they just found — use them, never redo a read or search listed there (an identical call returns the shared result anyway), and keep to your own part unless a ‼ FOUND entry changes what matters. When you find something the others should act on, call share_finding at once (important=true if the team should converge on it). Work that still needs doing and is not on the TEAM GOALS list: add it with team_board (action add) so a free agent takes it.`);
     L.push('', 'YOUR JOB:', String(job.task || '').trim().slice(0, 1500));
     L.push('', 'Report format: 3-10 bullets of facts with a source for each (URL or file path), then one line on anything you could not confirm. Only what THIS job asked for — no introduction, no advice on the rest of the request.');
     return L.join('\n');
@@ -1424,7 +1443,7 @@ function buildLeadPrelude({ assistantModel, maxParallel, artifact = false, userA
         ...(artifact ? ['THIS TURN ANALYSES SUPPLIED FILES: once they are extracted or listed, keep the overall picture and the write-up for yourself and hand the independent parts (each named by its /workspace path) to the assistant in ONE ask_assistant call, then carry on with your own part.'] : []),
         'DO NOT hand off: the answer, the design or the code (that is your job); anything that needs output you have not written yet (it cannot read a file you have not created); or a single step — one page, one file, one command is faster done yourself than as a background job.',
         'GOOD JOBS: one subject each, written as a complete brief — what to find or do, where to look (URLs, paths), and what to report (the facts, with their URLs). The assistant sees only the brief, never this conversation. Dispatch everything you will need at the START in one ask_assistant call, then carry on with your own part. Do not search for what a running job is already finding, and call `await_assistant` only when you have nothing left to write without its result.',
-        'YOUR TEAM WORKS IN PARALLEL WITH YOU: give every agent its own ROLE toward the goal — a different part of the same file, page or repo, a different question, or a different angle (find, verify, analyse) — and dispatch them together. Their findings stream into your context as [LIVE FROM YOUR AGENTS] notes while they work: use them at once and keep going, never re-read what they read, never wait idle. When one posts ‼ FOUND, decide whether the team should converge on it; if so, hand out the follow-up angles with ask_assistant. Use share_finding yourself to tell the running agents something that changes their work (a correction, the real target, a part already done).',
+        'YOUR TEAM WORKS IN PARALLEL WITH YOU: give every agent its own ROLE toward the goal — a different part of the same file, page or repo, a different question, or a different angle (find, verify, analyse) — and dispatch them together. Their findings stream into your context as [LIVE FROM YOUR AGENTS] notes while they work: use them at once and keep going, never re-read what they read, never wait idle. When one posts ‼ FOUND, decide whether the team should converge on it; if so, hand out the follow-up angles with ask_assistant. Use share_finding yourself to tell the running agents something that changes their work (a correction, the real target, a part already done). The TEAM GOALS list is the shared to-do list: every job is a goal crossed off when it reports; add a goal with team_board (action add) for work still to do — a free agent takes it — and drop goals that are no longer needed. Finish your answer when the goals are done.',
         'WHEN A REPORT LANDS, use it as it stands — do not re-fetch or re-check what it already covers unless two reports conflict or it says it could not find something. Delegation continues only while it is needed: if a report leaves a gap the answer cannot do without, hand that gap over and carry on; do not dispatch jobs just to add depth or detail nobody asked for, and never invent work to keep the assistant busy.',
     ].join(' ');
 }
@@ -1453,6 +1472,7 @@ function buildJobPartnerLine({ partnerModel, maxJobs }) {
 
 module.exports = {
     parseFoundLine,
+    reportGapGoal,
     alreadyExtractedArchive,
     isDegenerateTask,
     coveredByLeadStep,

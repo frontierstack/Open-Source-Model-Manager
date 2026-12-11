@@ -29,6 +29,7 @@ function StreamingMessage() {
                 ...tc.chip,
                 ...(Array.isArray(tc.assistantJobs) && tc.assistantJobs.length ? { assistantJobs: tc.assistantJobs } : {}),
                 ...(Array.isArray(tc.teamBoard) && tc.teamBoard.length ? { teamBoard: tc.teamBoard } : {}),
+                ...(Array.isArray(tc.teamGoals) && tc.teamGoals.length ? { teamGoals: tc.teamGoals } : {}),
             };
         }
         let argPreview = '';
@@ -125,6 +126,7 @@ function StreamingMessage() {
             assistantJobs: Array.isArray(tc.assistantJobs) && tc.assistantJobs.length ? tc.assistantJobs : undefined,
             // The team board (who found what), on the turn's dispatch chip.
             teamBoard: Array.isArray(tc.teamBoard) && tc.teamBoard.length ? tc.teamBoard : undefined,
+            teamGoals: Array.isArray(tc.teamGoals) && tc.teamGoals.length ? tc.teamGoals : undefined,
             // delegate: live worker-agent progress (delegate_progress frames)
             // and, once the result is in, each agent's compact outcome.
             agents: Array.isArray(tc.agents) && tc.agents.length ? tc.agents : undefined,

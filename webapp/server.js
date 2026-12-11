@@ -1624,7 +1624,7 @@ function buildChatRuntimePrelude({ delegate = true } = {}) {
 // and siblings are in its brief), so jobs share one prompt prefix, and ONE
 // report spec — the worker prelude's "150-300 words + a data table" contradicted
 // the brief's bullet format.
-const LEGWORK_PRELUDE = 'You are one AGENT of a team working on the user\'s request at the same time; the main model leads and writes the answer. Do the ONE job in your brief with your tools — no questions, no waiting, never address the user, never attempt the whole request. Your teammates\' findings reach you as [TEAM BOARD] notes between your steps: build on them and never redo their reads. The moment you find something that changes or focuses the others\' work (the real cause, the key file/line/URL, a dead end), call share_finding (important=true when the whole team should converge on it), then carry on with your own job. Look things up rather than answering from memory. Your FINAL message is the only thing the main model sees: write it in the report format your brief gives, with every URL, path, identifier and number written out in full. Do not create documents or deliverables and never use make_downloadable. To COUNT or tally the entries on a page (posts per month, items per category), never count by eye: call count_entries with the page url and report its counts as a table.';
+const LEGWORK_PRELUDE = 'You are one AGENT of a team working on the user\'s request at the same time; the main model leads and writes the answer. Do the ONE job in your brief with your tools — no questions, no waiting, never address the user, never attempt the whole request. Your teammates\' findings reach you as [TEAM BOARD] notes between your steps: build on them and never redo their reads. The moment you find something that changes or focuses the others\' work (the real cause, the key file/line/URL, a dead end), call share_finding (important=true when the whole team should converge on it). The team works from a shared goal list (TEAM GOALS): your job is one goal and is crossed off when you report; when you spot work that still needs doing and is not on the list, add it with team_board (action add, a short title plus a detail) and a free agent will take it — then carry on with your own job. Look things up rather than answering from memory. Your FINAL message is the only thing the main model sees: write it in the report format your brief gives, with every URL, path, identifier and number written out in full. Do not create documents or deliverables and never use make_downloadable. To COUNT or tally the entries on a page (posts per month, items per category), never count by eye: call count_entries with the page url and report its counts as a table.';
 
 function buildDelegatePrelude(delegate) {
     const label = String((delegate && delegate.label) || 'worker').slice(0, 80);
@@ -23155,6 +23155,16 @@ const chatStreamHandlerInner = async (req, res) => {
             return jobs._board || null;
         };
         Object.defineProperty(toolCtx, '_swarmOf', { value: swarmOf, enumerable: false });
+        // The lead may add goals before any job ran: make sure the dispatcher
+        // knows this turn's context, then start agents on open goals.
+        toolCtx._pumpBoard = () => {
+            const jobs = toolCtx._assistantJobs;
+            if (!jobs || req.delegate) return;
+            swarmOf();
+            if (!jobs._boardCtx) { jobs._boardCtx = toolCtx; jobs._boardModel = toolCtx.assistantModel; }
+            if (!jobs._boardUnsub && jobs._board) jobs._boardUnsub = jobs._board.onTask((t, what) => { if (what === 'added goal' || what === 'reopened goal') setTimeout(() => pumpBoardGoals(jobs), 0); emitGoalFrame(jobs); });
+            pumpBoardGoals(jobs);
+        };
         Object.defineProperty(toolCtx, '_swarmAgentName', { value: swarmAgentName, enumerable: false });
         if (req.delegate && typeof req.delegate.onDiscovery === 'function') toolCtx._onDiscovery = req.delegate.onDiscovery;
         // A saved conversation keeps one board across turns (shared reads,
@@ -23165,6 +23175,8 @@ const chatStreamHandlerInner = async (req, res) => {
                 toolCtx._convBoard.invalidate('file');
                 toolCtx._convBoard.takeFor('lead');
                 toolCtx._turnStartSeq = toolCtx._convBoard.seq;
+                toolCtx._turnStartAt = Date.now();
+                if (toolCtx._assistantJobs) toolCtx._assistantJobs._swarmMode = !!(modelRoles && modelRoles.mode === 'always');
                 if (toolCtx._assistantJobs && !toolCtx._assistantJobs._board) { toolCtx._assistantJobs._board = toolCtx._convBoard; toolCtx._assistantJobs._boardFrom = toolCtx._turnStartSeq || 0; }
                 // "check again", "refresh", "latest" — the user wants fresh reads.
                 if (/\b(again|refresh|re-?check|re-?run|re-?fetch|re-?try|latest|up[- ]to[- ]date|right now|currently|fresh)\b/i.test(String(latestUserText || ''))) toolCtx._convBoard.invalidate('web');
@@ -24609,7 +24621,7 @@ const chatStreamHandlerInner = async (req, res) => {
                                         ...(j.error ? { error: j.error } : {}),
                                     }));
                                 queueChip.assistantJobs = rows;
-                                { const tb = teamBoardFeed(toolCtx._assistantJobs, 24); if (tb.length) queueChip.teamBoard = tb; }
+                                { const tb = teamBoardFeed(toolCtx._assistantJobs, 24); if (tb.length) queueChip.teamBoard = tb; const tg = teamGoals(toolCtx._assistantJobs); if (tg.length) queueChip.teamGoals = tg; }
                                 const okCount = rows.filter(r => r.status === 'done').length;
                                 closeHandoffChip(queueChip, {
                                     purpose: `${handoff.primary} ran ${okCount}/${rows.length} background job${rows.length === 1 ? '' : 's'} for ${handoff.secondary}`,
@@ -28551,9 +28563,12 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             const jobsMap = toolCtx._assistantJobs;
                             const running = jobsMap ? [...jobsMap.values()].filter(j => j.status === 'running').length : 0;
                             const fresh = swarmNote.takeFor(swarmAgentName);
+                            const since = toolCtx._turnStartAt || (req.delegate && req.delegate.turnStartAt) || 0;
+                            const goals = swarmNote.taskList({ since }).length ? swarmNote.taskList({ since }) : null;
+                            const activeGoals = swarmNote.activeTasks().length;
                             const text = req.delegate
-                                ? swarmBoard.renderForAgent(fresh)
-                                : (running > 0 ? swarmBoard.renderForLead(fresh, { running }) : '');
+                                ? swarmBoard.renderForAgent(fresh, { goals, me: swarmAgentName })
+                                : ((running > 0 || activeGoals > 0) ? swarmBoard.renderForLead(fresh, { running, goals }) : '');
                             if (text) {
                                 teamMsg = { role: 'system', content: text };
                                 console.log(`[Swarm] ${swarmAgentName}: ${fresh.length} teammate update(s) before round ${toolCallRound + 1}`);
@@ -29014,7 +29029,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // kept on a Swarm turn — the user asked for that — and
                         // dropped like a follow-up otherwise.
                         const swarmTurn = !!(modelRoles && modelRoles.mode === 'always');
-                        const drop = (j) => assistantQueue.isPending(j) && (j.origin === 'followup' || (j.origin === 'rally' && !swarmTurn) || j.status === 'queued');
+                        // Goals on the team board are the team's to-do list: the turn
+                        // keeps going until they are done, queued ones included.
+                        const drop = (j) => assistantQueue.isPending(j) && j.origin !== 'board' && (j.origin === 'followup' || (j.origin === 'rally' && !swarmTurn) || j.status === 'queued');
                         const unrequested = [...toolCtx._assistantJobs.values()].filter(drop);
                         if (q && unrequested.length) {
                             q.cancelPending('the answer was already written', drop);
@@ -29827,6 +29844,18 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     }
                 } catch (_) { /* never fail a save over a chip decoration */ }
                 if (!alreadyPresent) {
+                    // The final goal list and team board go on the chip that carries
+                    // them (the first ask_assistant chip), so the saved message shows
+                    // where the team ended up — not the snapshot of the first batch.
+                    try {
+                        const tj = toolCtx && toolCtx._assistantJobs;
+                        if (tj && tj._board) {
+                            const tg = teamGoals(tj);
+                            const tb = teamBoardFeed(tj, 24);
+                            const holder = persistedToolChips.find(c => c && (c.teamGoals || c.teamBoard)) || persistedToolChips.find(c => c && c.label === 'ask_assistant');
+                            if (holder) { if (tg.length) holder.teamGoals = tg; if (tb.length) holder.teamBoard = tb; }
+                        }
+                    } catch (_) { /* best-effort */ }
                     const assistantMessage = {
                         id: crypto.randomUUID(),
                         role: 'assistant',
@@ -29856,6 +29885,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     conversationMsgs.push(assistantMessage);
                     await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId });
                     console.log(`[Chat Stream] Response saved to ${streamingConversationId} (clientConnected=${clientConnected})`);
+                    try { if (toolCtx && toolCtx._assistantJobs) toolCtx._assistantJobs._closed = true; } catch (_) { /* */ }
                     try {
                         const b = toolCtx && toolCtx._convBoard;
                         if (b && !req.delegate) {
@@ -30256,7 +30286,7 @@ const LEGWORK_SALVAGE_EVIDENCE_CHARS = Math.max(2000, parseInt(process.env.LEGWO
 // own file-analysis calls (see scheduleArtifactLegwork).
 const ARTIFACT_PRODUCER_RE = /^(?:extract_archive|tar_extract|unzip_file|git_clone_shallow|download_file)$/;
 const ARTIFACT_FILE_WORK_RE = /^(?:run_python|run_node|run_bash|grep_code|read_file|list_directory|extract_strings|hex_dump|outline_file|scan_source_files|search_files|extract_archive|tar_extract|unzip_file|read_pdf)$/;
-const LEGWORK_TOOLS = ['share_finding', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_upx'];
+const LEGWORK_TOOLS = ['share_finding', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_upx'];
 // Output cap for a background job's report round.
 const JOB_REPORT_MAX_TOKENS = Math.max(256, parseInt(process.env.JOB_REPORT_MAX_TOKENS || '900', 10) || 900);
 const ASSISTANT_AWAIT_AFTER_DELIVERY_MS = Math.max(0, parseInt(process.env.ASSISTANT_AWAIT_AFTER_DELIVERY_MS || '20000', 10) || 0);
@@ -30329,7 +30359,7 @@ function teamBoardFeed(jobs, max = 14) {
     try {
         const b = jobs && jobs._board;
         if (!b) return [];
-        return b.since(jobs._boardFrom || 0).slice(-max).map(e => ({
+        return b.since(jobs._boardFrom || 0).filter(e => e.kind !== 'task').slice(-max).map(e => ({
             from: e.from, kind: e.kind, at: e.at,
             ...(e.tool ? { tool: e.tool } : {}),
             ...(e.target ? { target: String(e.target).slice(0, 90) } : {}),
@@ -30337,12 +30367,22 @@ function teamBoardFeed(jobs, max = 14) {
         }));
     } catch (_) { return []; }
 }
+function teamGoals(jobs) {
+    try {
+        const b = jobs && jobs._board;
+        if (!b) return [];
+        const since = (jobs._boardCtx && jobs._boardCtx._turnStartAt) || 0;
+        return b.taskList({ since }).filter(t => t.status !== 'dropped' || t.result).slice(-20);
+    } catch (_) { return []; }
+}
 function assistantProgressFrame(jobs, model, toolCallId) {
     const board = teamBoardFeed(jobs);
+    const goals = teamGoals(jobs);
     return {
         type: 'assistant_progress',
         model,
         ...(board.length ? { board } : {}),
+        ...(goals.length ? { goals } : {}),
         // Who handed the work over — with three directions the client cannot
         // assume the dispatcher is the secondary.
         ...(jobs.size && [...jobs.values()][0].from ? { from: [...jobs.values()][0].from } : {}),
@@ -30489,6 +30529,103 @@ function pickPoolModel(pool, jobs, lead, self = null, placement = 'assistant') {
 // origin: 'brief' (auto-started from the first pass), 'lead' (ask_assistant),
 // 'followup' (proposed by the assistant itself). The end-of-turn drain waits
 // only for the first two.
+// ── Team goals ──────────────────────────────────────────────────────────────
+// The board's goal list drives the team: open goals (added by any agent or the
+// lead) are started on the next free lane, and the turn keeps going until the
+// goals are done (bounded by BOARD_MAX_SPAWN and the drain limits).
+// Gaps a report could not confirm become at most this many goals per turn.
+const SWARM_GAP_GOALS = Math.max(0, parseInt(process.env.SWARM_GAP_GOALS || '3', 10) || 0);
+const BOARD_MAX_SPAWN = Math.max(0, parseInt(process.env.BOARD_MAX_SPAWN || '8', 10) || 0);
+function attachJobsToGoals(jobs, list, ctx, model) {
+    const b = jobs && jobs._board;
+    if (!b) return;
+    if (!jobs._boardCtx && (ctx.delegateDepth || 0) === 0) { jobs._boardCtx = ctx; jobs._boardModel = model; }
+    if (!jobs._boardUnsub) {
+        jobs._boardUnsub = b.onTask((t, what) => {
+            if (what === 'added goal' || what === 'reopened goal') setTimeout(() => pumpBoardGoals(jobs), 0);
+            emitGoalFrame(jobs);
+        });
+    }
+    for (const job of list) {
+        let t = job.boardTaskId ? b.claimTask(job.boardTaskId, job.name, job.id) : null;
+        if (!t) t = b.addTask({ title: job.name, detail: job.task, by: job.origin === 'board' ? 'team' : (job.from === ctx.model ? 'lead' : (job.from || 'lead')), owner: job.name, jobId: job.id });
+        if (!t) continue;
+        job.boardTaskId = t.id;
+        if (t.status === 'done') continue;
+        if (t.status === 'open') b.claimTask(t.id, job.name, job.id);
+        Promise.resolve(job.promise).then(() => settleGoal(jobs, job), () => settleGoal(jobs, job));
+    }
+}
+// One progress frame per burst of goal changes, so the chat's checklist moves
+// as goals are added and crossed off.
+function emitGoalFrame(jobs) {
+    if (!jobs || jobs._goalFrameTimer) return;
+    jobs._goalFrameTimer = setTimeout(() => {
+        jobs._goalFrameTimer = null;
+        const ctx = jobs._boardCtx;
+        if (ctx && typeof ctx.emitEvent === 'function') { try { ctx.emitEvent(assistantProgressFrame(jobs, jobs._boardModel || ctx.assistantModel, ctx._assistantChipId)); } catch (_) { /* */ } }
+    }, 150);
+}
+// The one line a crossed-off goal shows: the report's first real fact (a
+// bullet or sentence carrying a number, an id, a URL or a colon), never its
+// narration ("I'll look up…") or a heading.
+function goalResultLine(report) {
+    const clean = (l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').replace(/[#*_`>|]/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();
+    const lines = String(report || '').split(/\n+/).map(clean).filter(l => l.length >= 12);
+    const narration = /^(i['’]ll|i will|i['’]m|let me|now |next|here is|here['’]s|report\b|summary\b|sources?\b)/i;
+    const factual = (l) => /\d|:|https?:|\b[A-Z]{2,}-\d/.test(l);
+    const pick = lines.find(l => !narration.test(l) && factual(l)) || lines.find(l => !narration.test(l)) || lines[0] || '';
+    return pick.length > 200 ? `${pick.slice(0, 199)}…` : pick;
+}
+function settleGoal(jobs, job) {
+    const b = jobs && jobs._board;
+    if (!b || !job.boardTaskId) return;
+    const t = b.findTask(job.boardTaskId);
+    if (!t || t.status === 'done' || t.status === 'dropped' || (t.jobId && t.jobId !== job.id)) return;
+    const answer = String((job.result && job.result.answer) || '').replace(/\s+/g, ' ').trim();
+    if (job.status === 'done') {
+        const firstFact = goalResultLine((job.result && job.result.answer) || '');
+        b.completeTask(t.id, { by: job.name, result: job.duplicateOf ? 'already covered by another agent' : firstFact });
+        // Swarm: what the report could not confirm goes back on the board as
+        // an open goal, so a free agent picks it up (never for a gap goal
+        // itself — no chains of "confirm the confirmation").
+        if (jobs._swarmMode && !jobs._closed && job.origin !== 'board' && !job.duplicateOf
+            && (jobs._gapGoals || 0) < SWARM_GAP_GOALS && !/\b(confirm|verif|double-?check|cross-?check)/i.test(`${job.name} ${String(job.task || '').slice(0, 80)}`)) {
+            const gap = leadHandoff.reportGapGoal((job.result && job.result.answer) || '');
+            if (gap) jobs._gapGoals = (jobs._gapGoals || 0) + 1;
+            if (gap) {
+                const g = b.addTask({ title: gap.title, detail: gap.detail, by: job.name });
+                if (g && g.status === 'open') console.log(`[Swarm] ${job.name} left work on the board: ${g.id} "${g.title}"`);
+            }
+        }
+    } else if (job.status === 'cancelled' || jobs._closed) {
+        b.dropTask(t.id, { by: job.name, why: job.status === 'cancelled' ? 'stopped — the answer was finished' : 'not finished' });
+    } else if (t.attempts < 2) {
+        b.reopenTask(t.id, `the first try failed${job.error ? `: ${String(job.error).slice(0, 120)}` : ''}`);
+    } else {
+        b.dropTask(t.id, { by: job.name, why: `failed twice${job.error ? `: ${String(job.error).slice(0, 120)}` : ''}` });
+    }
+    setTimeout(() => pumpBoardGoals(jobs), 0);
+}
+function pumpBoardGoals(jobs) {
+    const b = jobs && jobs._board;
+    const ctx = jobs && jobs._boardCtx;
+    if (!b || !ctx || jobs._closed || jobs._pumpingGoals) return;
+    if (ctx.abortSignal && ctx.abortSignal.aborted) return;
+    jobs._pumpingGoals = true;
+    try {
+        for (const t of b.openTasks()) {
+            if (t.status !== 'open') continue;
+            if ((jobs._boardSpawned || 0) >= BOARD_MAX_SPAWN) { console.log(`[Swarm] goal "${t.title}" left open — ${BOARD_MAX_SPAWN} goal agents already started this turn`); break; }
+            if (jobs.size >= (ctx.assistantMaxJobs || ASSISTANT_MAX_JOBS)) break;
+            jobs._boardSpawned = (jobs._boardSpawned || 0) + 1;
+            const started = startAssistantJobs(ctx, [{ name: t.title.slice(0, 60), task: t.detail || t.title, boardTaskId: t.id }], jobs._boardModel || ctx.assistantModel, { origin: 'board' });
+            if (started.length) console.log(`[Swarm] open goal ${t.id} "${t.title}" (added by ${t.by}) → agent ${started[0].id}`);
+            else b.dropTask(t.id, { why: 'no agent could take it (job budget spent)' });
+        }
+    } finally { jobs._pumpingGoals = false; }
+}
+
 function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     const jobs = ctx._assistantJobs;
     if (!jobs || !Array.isArray(items) || !items.length) return [];
@@ -30584,6 +30721,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     siblings: [...jobs.values()].filter(j => j.status !== 'failed' && j.status !== 'cancelled').map(j => j.name),
                     handoffGoal: ctx._handoffGoal || null,
                     board: jobs._board || null,
+                    boardSince: (jobs._boardCtx && jobs._boardCtx._turnStartAt) || (ctx && ctx._turnStartAt) || 0,
                     onDiscovery: (text, from, important) => { try { if (typeof ctx._onDiscovery === 'function') ctx._onDiscovery(text, from || job.name, important); } catch (_) { /* best-effort */ } },
                     model: job.model || model,
                     // Legwork runs with thinking off (a lookup plan does not need
@@ -30650,6 +30788,9 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     jobs._batchSeq = (jobs._batchSeq || 0) + 1;
     const { accepted, rejected } = q.add(items, { batch: jobs._batchSeq, model, from: ctx.model || null, dispatchCallId: ctx._toolCallId || null, chipId: ctx._assistantChipId || ctx._toolCallId || null, origin: origin || (ctx._toolCallId ? 'lead' : 'brief'), priority: origin === 'rally' ? 1 : 0 });
     if (rejected.length) console.warn(`[Chat Stream] Hand-off: ${rejected.length} job(s) refused — per-turn budget of ${ASSISTANT_MAX_JOBS} reached`);
+    // Every job is a goal on the team board: claimed by its agent, crossed off
+    // when it reports, reopened once if it fails.
+    try { attachJobsToGoals(jobs, accepted.map(a => jobs.get(a.id)).filter(Boolean), ctx, model); } catch (e) { console.warn('[Swarm] goals:', e.message); }
     const dispatched = accepted.map(a => ({ id: a.id, name: a.name, status: a.status }));
     dispatched.rejected = rejected;
     // Re-pump while jobs wait on another turn's slots (canStart said no).
@@ -30663,7 +30804,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     return dispatched;
 }
 
-async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null, onDiscovery = null }) {
+async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null, onDiscovery = null, boardSince = 0 }) {
     const controller = new AbortController();
     const forwardAbort = () => controller.abort();
     if (signal) {
@@ -30700,6 +30841,7 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
             userInstructions: userInstructions || (handoffGoal && handoffGoal.instructions) || null,
             board: board || null,
             onDiscovery: typeof onDiscovery === 'function' ? onDiscovery : null,
+            turnStartAt: boardSince || 0,
             // With an explicit time limit (background jobs), stop tools early
             // enough to write the report before the hard cutoff.
             softDeadlineAt: Number(timeoutMs) > 0 ? startedAt + Math.max(15000, Number(timeoutMs) - ASSISTANT_JOB_SYNTH_RESERVE_MS) : null,
@@ -39212,6 +39354,60 @@ app.use((req, res) => {
                     : 'Started. These are running NOW in the background — do not wait for them. ')
                     + 'Carry on with your own work; each result is delivered to you as soon as it lands. Hand over more only for a gap the answer cannot do without — not for extra depth. Only call await_assistant if you truly cannot continue without one.',
             };
+        },
+    });
+
+    // ── team_board ────────────────────────────────────────────────────────────
+    // The team's shared goal list. Any agent (or the lead) adds work that still
+    // needs doing — a free agent picks it up — crosses goals off, or drops one
+    // that turned out unnecessary.
+    tools.registerTool({
+        name: 'team_board',
+        build(ctx) {
+            if (!ctx || typeof ctx._swarmOf !== 'function') return null;
+            const depth = ctx.delegateDepth || 0;
+            if (depth === 0 && !ctx.assistantModel) return null;
+            if (depth > 0 && !ctx._swarmOf(false)) return null;
+            return {
+                type: 'function',
+                function: {
+                    name: 'team_board',
+                    description: 'The team\'s shared goal list: add work that still needs doing (a free agent takes it), mark a goal done with its result, drop one that is no longer needed, or list the goals.',
+                    parameters: {
+                        type: 'object',
+                        properties: {
+                            action: { type: 'string', enum: ['add', 'done', 'drop', 'list'], description: 'add | done | drop | list' },
+                            goal: { type: 'string', description: 'add: the goal as a short title. done/drop: its id (g3) or title.' },
+                            detail: { type: 'string', description: 'add: what exactly to do and report, with URLs/paths/lines.' },
+                            result: { type: 'string', description: 'done: the outcome in one line. drop: why.' },
+                        },
+                        required: ['action'],
+                    },
+                },
+            };
+        },
+        async execute(args, ctx) {
+            const board = ctx && typeof ctx._swarmOf === 'function' ? ctx._swarmOf() : null;
+            if (!board) return { success: false, error: 'no team is working on this task right now — just carry on' };
+            const me = ctx._swarmAgentName || 'agent';
+            const action = String((args && args.action) || 'list').toLowerCase();
+            const goal = String((args && (args.goal || args.title || args.id)) || '').trim();
+            const goals = () => board.taskList().filter(t => t.status !== 'dropped');
+            if (action === 'add') {
+                if (goal.length < 3) return { success: false, error: 'give the goal a short title (and a detail saying what to do)' };
+                const t = board.addTask({ title: goal, detail: String((args && args.detail) || goal), by: me });
+                if (!t) return { success: false, error: 'could not add that goal' };
+                if (typeof ctx._pumpBoard === 'function') { try { ctx._pumpBoard(); } catch (_) { /* best-effort */ } }
+                return { success: true, goal: { id: t.id, title: t.title, status: t.status }, note: t.status === 'open' ? 'Added to the team board — a free agent will take it. Carry on with your own part.' : 'That goal is already on the board.', goals: goals() };
+            }
+            if (action === 'done' || action === 'drop') {
+                const t = board.findTask(goal);
+                if (!t) return { success: false, error: `no goal "${goal}" on the board`, goals: goals() };
+                if (action === 'done') board.completeTask(t.id, { by: me, result: String((args && args.result) || '') });
+                else board.dropTask(t.id, { by: me, why: String((args && args.result) || 'not needed') });
+                return { success: true, goal: { id: t.id, title: t.title, status: t.status }, goals: goals() };
+            }
+            return { success: true, goals: goals() };
         },
     });
 

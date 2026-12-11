@@ -333,7 +333,7 @@ function HandoffTimeline({ rows }) {
     </ol>
     );
 }
-function HandoffRows({ rows, board }) {
+function HandoffRows({ rows, board, goals }) {
     const [open, setOpen] = useState(true);
     if (!rows.length) return null;
     const label = teamLabel(rows.map(r => r.model), true);
@@ -352,7 +352,7 @@ function HandoffRows({ rows, board }) {
                 {summary.length > 0 && <span className="msg-turn-totals">{summary.join(' \u00b7 ')}</span>}
             </button>
             {open && <HandoffTimeline rows={rows} />}
-            {open && <TeamBoard entries={board} />}
+            {open && <TeamBoard entries={board} goals={goals} />}
         </div>
     );
 }
@@ -568,15 +568,56 @@ function teamBoardOf(toolCalls, handoff) {
     }
     return best;
 }
-function TeamBoard({ entries }) {
-    const [open, setOpen] = useState(false);
-    const list = Array.isArray(entries) ? entries.filter(e => e && e.from) : [];
+function teamGoalsOf(toolCalls, handoff) {
+    const live = handoff && Array.isArray(handoff.teamGoals) ? handoff.teamGoals : null;
+    if (live && live.length) return live;
+    let best = [];
+    for (const tc of (Array.isArray(toolCalls) ? toolCalls : [])) {
+        if (tc && Array.isArray(tc.teamGoals) && tc.teamGoals.length > best.length) best = tc.teamGoals;
+    }
+    return best;
+}
+function TeamGoals({ goals }) {
+    const list = (Array.isArray(goals) ? goals : []).filter(g => g && g.title);
     if (!list.length) return null;
+    const done = list.filter(g => g.status === 'done').length;
+    const shown = list.filter(g => g.status !== 'dropped' || g.result);
+    return (
+        <div className="msg-team-goals">
+            <div className="msg-team-goals-head">
+                <span className="msg-team-board-title">Team goals</span>
+                <span className="msg-turn-muted">{done}/{list.filter(g => g.status !== 'dropped').length} done</span>
+                <span className="msg-team-goals-bar" aria-hidden="true"><i style={{ width: `${Math.round((done / Math.max(1, list.filter(g => g.status !== 'dropped').length)) * 100)}%` }} /></span>
+            </div>
+            <ul className="msg-team-goals-list">
+                {shown.map(g => (
+                    <li key={g.id} className="msg-team-goal" data-status={g.status}>
+                        <span className="msg-team-goal-box" aria-label={g.status}>{g.status === 'done' ? '\u2713' : g.status === 'claimed' ? '' : g.status === 'dropped' ? '\u2013' : ''}</span>
+                        <span className="msg-team-goal-title">{g.title}</span>
+                        <span className="msg-team-goal-meta">
+                            {g.status === 'claimed' ? (g.owner && !String(g.title).startsWith(g.owner) && !String(g.owner).startsWith(g.title) ? `${g.owner} is on it` : 'an agent is on it') : ''}
+                            {g.status === 'open' ? 'waiting for a free agent' : ''}
+                            {g.status === 'done' && g.result ? g.result : ''}
+                            {g.status === 'dropped' && g.result ? `dropped: ${g.result}` : ''}
+                            {g.by && g.by !== 'lead' && g.status !== 'done' && g.by !== g.owner ? ` \u00b7 added by ${g.by}` : ''}
+                        </span>
+                    </li>
+                ))}
+            </ul>
+        </div>
+    );
+}
+function TeamBoard({ entries, goals }) {
+    const [open, setOpen] = useState(false);
+    const list = Array.isArray(entries) ? entries.filter(e => e && e.from && e.kind !== 'task') : [];
+    if (!list.length) return <TeamGoals goals={goals} />;
     const disc = list.filter(e => e.kind === 'discovery');
     const agents = new Set(list.map(e => e.from));
     const shown = open ? list : [...disc, ...list.filter(e => e.kind !== 'discovery').slice(-4)];
     const who = (f) => (f === 'lead' ? 'Lead' : f);
     return (
+        <>
+        <TeamGoals goals={goals} />
         <div className="msg-team-board">
             <button type="button" className="msg-team-board-head" onClick={() => setOpen(v => !v)} aria-expanded={open}>
                 <span className="msg-team-board-title">Team board</span>
@@ -599,10 +640,11 @@ function TeamBoard({ entries }) {
                 ))}
             </ul>
         </div>
+        </>
     );
 }
 
-function ExchangePanel({ steps, board }) {
+function ExchangePanel({ steps, board, goals }) {
     const [open, setOpen] = useState(true);
     if (!steps.length) return null;
     const { lead, assistant, totals, label } = exchangeSummary(steps);
@@ -621,7 +663,7 @@ function ExchangePanel({ steps, board }) {
                 {totals.length > 0 && <span className="msg-turn-totals">{totals.join(' \u00b7 ')}</span>}
             </button>
             {open && <ExchangeTimeline steps={steps} lead={lead} assistant={assistant} />}
-            {open && <TeamBoard entries={board} />}
+            {open && <TeamBoard entries={board} goals={goals} />}
         </section>
     );
 }
@@ -889,7 +931,7 @@ export default React.memo(function ChatMessage({
         if (isStreaming) {
             if (!liveRows.length) return null;
             const a = handoffActors(handoff) || {};
-            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), label: teamLabel([a.lead, a.assistant, ...liveRows.map(r => r.model)], true), body: <><HandoffTimeline rows={liveRows} /><TeamBoard entries={teamBoardOf(toolCalls, handoff)} /></> };
+            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), label: teamLabel([a.lead, a.assistant, ...liveRows.map(r => r.model)], true), body: <><HandoffTimeline rows={liveRows} /><TeamBoard entries={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} /></> };
         }
         const steps = exchangeSteps(toolCalls, review);
         if (!steps.length) return null;
@@ -898,7 +940,7 @@ export default React.memo(function ChatMessage({
         // count is new information (the full totals stay on the timeline).
         const jobs = steps.reduce((n, st) => n + (st.jobs || []).length, 0);
         const totals = jobs ? [`${jobs} task${jobs === 1 ? '' : 's'} delegated`] : [];
-        return { lead, assistant, totals, label, body: <><ExchangeTimeline steps={steps} lead={lead} assistant={assistant} /><TeamBoard entries={teamBoardOf(toolCalls, null)} /></> };
+        return { lead, assistant, totals, label, body: <><ExchangeTimeline steps={steps} lead={lead} assistant={assistant} /><TeamBoard entries={teamBoardOf(toolCalls, null)} goals={teamGoalsOf(toolCalls, null)} /></> };
     })();
     const answerText = notesLayout ? split.answer : displayContent;
 
@@ -1129,7 +1171,7 @@ export default React.memo(function ChatMessage({
                         the primary runs two background jobs" is visible
                         instead of reading as a single silent model. */}
                     {isStreaming && handoffActive && !notesLayout && liveRows.length > 0 && (
-                        <HandoffRows rows={liveRows} board={teamBoardOf(toolCalls, handoff)} />
+                        <HandoffRows rows={liveRows} board={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} />
                     )}
 
                     {/* Working notes → divider → answer. On a two-model turn the
@@ -1376,7 +1418,7 @@ export default React.memo(function ChatMessage({
                         main body above (see ChartBlock pass) — this strip
                         is the transparency footer. */}
                     {!isUser && !bodyCollapsed && !isStreaming && !notesLayout && (
-                        <ExchangePanel steps={exchangeSteps(toolCalls, review)} board={teamBoardOf(toolCalls, null)} />
+                        <ExchangePanel steps={exchangeSteps(toolCalls, review)} board={teamBoardOf(toolCalls, null)} goals={teamGoalsOf(toolCalls, null)} />
                     )}
 
                     {!isUser && !bodyCollapsed && !notesLayout && Array.isArray(toolCalls) && toolCalls.length > 0 && (() => {

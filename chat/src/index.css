@@ -6101,3 +6101,22 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 .msg-team-board-row[data-kind="discovery"] .msg-team-board-text { color: var(--accent, var(--accent-primary)); }
 .msg-team-board-row[data-kind="report"] .msg-team-board-text { color: var(--ink, var(--text-primary)); }
 @media (max-width: 640px) { .msg-team-board-row { grid-template-columns: 1fr; gap: 0; } }
+
+/* Team goals: the shared to-do list, crossed off as agents finish */
+.msg-team-goals { margin: 6px 0 2px; padding: 8px 10px; border-radius: 10px; background: var(--bg-2, var(--bg-secondary)); border: 1px solid var(--rule, var(--border-primary)); }
+.msg-team-goals-head { display: flex; align-items: center; gap: 8px; --fs: 12px; }
+.msg-team-goals-bar { flex: 1; max-width: 140px; height: 4px; border-radius: 4px; background: var(--rule, var(--border-primary)); overflow: hidden; margin-left: auto; }
+.msg-team-goals-bar i { display: block; height: 100%; background: var(--accent, var(--accent-primary)); transition: width .4s ease; }
+.msg-team-goals-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.msg-team-goal { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 8px; align-items: start; --fs: 12.5px; line-height: 1.4; }
+.msg-team-goal-box { width: 14px; height: 14px; margin-top: 2px; border-radius: 4px; border: 1.5px solid var(--text-tertiary); display: inline-flex; align-items: center; justify-content: center; --fs: 10px; font-weight: 700; color: var(--bg-primary); }
+.msg-team-goal[data-status="done"] .msg-team-goal-box { background: var(--accent, var(--accent-primary)); border-color: var(--accent, var(--accent-primary)); }
+.msg-team-goal[data-status="claimed"] .msg-team-goal-box { border-color: var(--accent, var(--accent-primary)); border-style: dashed; animation: mm-goal-pulse 1.6s ease-in-out infinite; }
+.msg-team-goal[data-status="dropped"] .msg-team-goal-box { color: var(--text-tertiary); }
+.msg-team-goal-title { color: var(--ink, var(--text-primary)); word-break: break-word; }
+.msg-team-goal[data-status="done"] .msg-team-goal-title,
+.msg-team-goal[data-status="dropped"] .msg-team-goal-title { text-decoration: line-through; color: var(--text-tertiary); }
+.msg-team-goal-meta { grid-column: 2; color: var(--text-tertiary); --fs: 11.5px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.msg-team-goal-meta:empty { display: none; }
+@keyframes mm-goal-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .msg-team-goal[data-status="claimed"] .msg-team-goal-box { animation: none; } .msg-team-goals-bar i { transition: none; } }

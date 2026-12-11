@@ -162,6 +162,78 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
         return { promise: entry.promise, hit: null };
     }
 
+    // ── Goals: the team's shared task list ───────────────────────────────
+    // open (nobody on it) → claimed (an agent is working on it) → done
+    // (crossed off, with a one-line result) | dropped. Any agent may add,
+    // finish or drop a goal; an open goal is picked up by the next free agent.
+    const tasks = new Map();
+    let taskSeq = 0;
+    let taskRev = 0;
+    const taskListeners = [];
+    const norm = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    function findTask(ref) {
+        if (!ref) return null;
+        if (tasks.has(ref)) return tasks.get(ref);
+        const n = norm(ref);
+        for (const t of tasks.values()) if (norm(t.title) === n) return t;
+        for (const t of tasks.values()) if (n.length >= 6 && norm(t.title).includes(n)) return t;
+        return null;
+    }
+    function touch(t, what, by) {
+        taskRev += 1;
+        post({ from: by || t.by || 'team', kind: 'task', text: `${what}: ${t.title}${t.result && what === 'completed goal' ? ` — ${t.result}` : ''}` });
+        for (const fn of taskListeners) { try { fn(t, what); } catch (_) { /* listener errors never break the board */ } }
+    }
+    function addTask({ title, detail = '', by = 'team', owner = null, jobId = null } = {}) {
+        const ttl = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (ttl.length < 3) return null;
+        const dup = findTask(ttl);
+        if (dup && dup.status !== 'dropped') return dup;
+        const t = { id: `g${++taskSeq}`, title: ttl, detail: String(detail || '').trim().slice(0, 1500), by: String(by).slice(0, 60),
+            owner: owner ? String(owner).slice(0, 60) : null, jobId, status: owner ? 'claimed' : 'open', result: '', attempts: owner ? 1 : 0, createdAt: Date.now(), doneAt: null };
+        tasks.set(t.id, t);
+        touch(t, 'added goal', by);
+        return t;
+    }
+    function claimTask(ref, owner, jobId = null) {
+        const t = findTask(ref);
+        if (!t || t.status === 'done' || t.status === 'dropped') return null;
+        t.owner = String(owner || '').slice(0, 60); t.jobId = jobId; t.status = 'claimed'; t.attempts += 1;
+        touch(t, 'took goal', owner);
+        return t;
+    }
+    function completeTask(ref, { by = null, result = '' } = {}) {
+        const t = findTask(ref);
+        if (!t || t.status === 'done') return t || null;
+        t.status = 'done'; t.doneAt = Date.now();
+        t.result = String(result || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+        if (by && !t.owner) t.owner = String(by).slice(0, 60);
+        touch(t, 'completed goal', by || t.owner);
+        return t;
+    }
+    function reopenTask(ref, why = '') {
+        const t = findTask(ref);
+        if (!t || t.status === 'done' || t.status === 'dropped') return t || null;
+        t.status = 'open'; t.owner = null; t.jobId = null;
+        if (why) t.result = String(why).slice(0, 200);
+        touch(t, 'reopened goal');
+        return t;
+    }
+    function dropTask(ref, { by = null, why = '' } = {}) {
+        const t = findTask(ref);
+        if (!t || t.status === 'done' || t.status === 'dropped') return t || null;
+        t.status = 'dropped'; t.doneAt = Date.now(); t.result = String(why || 'dropped').slice(0, 200);
+        touch(t, 'dropped goal', by);
+        return t;
+    }
+    function taskList({ since = 0 } = {}) {
+        return [...tasks.values()].filter(t => t.createdAt >= since || t.status === 'open' || t.status === 'claimed')
+            .map(t => ({ id: t.id, title: t.title, status: t.status, by: t.by, owner: t.owner, result: t.result }));
+    }
+    function openTasks() { return [...tasks.values()].filter(t => t.status === 'open'); }
+    function activeTasks() { return [...tasks.values()].filter(t => t.status === 'open' || t.status === 'claimed'); }
+    function onTask(fn) { taskListeners.push(fn); return () => { const i = taskListeners.indexOf(fn); if (i >= 0) taskListeners.splice(i, 1); }; }
+
     function invalidate(kind = 'file') {
         for (const [k, v] of cache) if (v.kind === kind) cache.delete(k);
     }
@@ -170,13 +242,18 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
         return {
             id, posts: stats.posts, sharedHits: stats.sharedHits, sharedJoins: stats.sharedJoins, discoveries: stats.discoveries,
             agents: [...stats.agents], cached: cache.size, lastAt: entries.length ? entries[entries.length - 1].at : null,
+            goals: { total: tasks.size, done: [...tasks.values()].filter(t => t.status === 'done').length, open: [...tasks.values()].filter(t => t.status === 'open' || t.status === 'claimed').length },
         };
     }
 
-    return { id, post, since, takeFor, shared, invalidate, snapshot, entries: () => entries.slice(), get seq() { return seq; } };
+    return {
+        id, post, since, takeFor, shared, invalidate, snapshot, entries: () => entries.slice(), get seq() { return seq; },
+        addTask, claimTask, completeTask, reopenTask, dropTask, findTask, taskList, openTasks, activeTasks, onTask, get taskRev() { return taskRev; },
+    };
 }
 
 function entryLine(e) {
+    if (e.kind === 'task') return `- ${e.from} ${e.text}`;
     if (e.kind === 'discovery') return `- ‼ ${e.from} FOUND (team priority): ${e.text}`;
     if (e.kind === 'report') return `- ${e.from} FINISHED: ${e.text}`;
     if (e.kind === 'note') return `- ${e.from}: ${e.text}`;
@@ -201,28 +278,42 @@ function fitLines(list, maxChars) {
     return { lines: [...top, ...kept], dropped };
 }
 
+// The goal list as a checklist ([x] done, [~] someone on it, [ ] open).
+function renderGoals(list, { max = 14, me = null } = {}) {
+    const items = (list || []).filter(t => t.status !== 'dropped');
+    if (!items.length) return '';
+    const mark = (t) => (t.status === 'done' ? '[x]' : t.status === 'claimed' ? '[~]' : '[ ]');
+    const lines = items.slice(-max).map(t => `${mark(t)} ${t.id} ${t.title}${t.status === 'claimed' && t.owner ? ` — ${t.owner === me ? 'YOU' : t.owner}` : ''}${t.status === 'done' && t.result ? ` — ${t.result}` : ''}`);
+    const left = items.filter(t => t.status !== 'done').length;
+    return `TEAM GOALS (${items.length - left}/${items.length} done${left ? `, ${left} left` : ''}):\n${lines.join('\n')}`;
+}
+
 // For a background job, before its next round.
-function renderForAgent(list, { maxChars = 1800 } = {}) {
+function renderForAgent(list, { maxChars = 1800, goals = null, me = null } = {}) {
     if (!list || !list.length) return '';
-    const { lines, dropped } = fitLines(list, maxChars);
+    const { lines, dropped } = fitLines(list.filter(e => e.kind !== 'task'), maxChars);
+    const g = goals ? renderGoals(goals, { me }) : '';
     return [
+        ...(g ? [g, ''] : []),
         '[TEAM BOARD — your teammates are working on the same request at the same time. What they found since your last step:',
         ...lines,
         ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
-        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered, and keep to YOUR part — unless a ‼ FOUND entry changes what matters: then follow it where it touches your part. When YOU find something the whole team should act on, call share_finding.]',
+        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered, and keep to YOUR part — unless a ‼ FOUND entry changes what matters: then follow it where it touches your part. When YOU find something the whole team should act on, call share_finding. When you spot work that still needs doing and nobody has it, add it with team_board (action "add") — a free agent will take it.]',
     ].join('\n');
 }
 
 // For the lead, while jobs are still running.
-function renderForLead(list, { maxChars = 2400, running = 0 } = {}) {
+function renderForLead(list, { maxChars = 2400, running = 0, goals = null } = {}) {
     if (!list || !list.length) return '';
-    const { lines, dropped } = fitLines(list.filter(e => e.kind !== 'report'), maxChars);
-    if (!lines.length) return '';
+    const { lines, dropped } = fitLines(list.filter(e => e.kind !== 'report' && e.kind !== 'task'), maxChars);
+    const g = goals ? renderGoals(goals) : '';
+    if (!lines.length && !g) return '';
     return [
+        ...(g ? [g, ''] : []),
         `[LIVE FROM YOUR AGENTS — ${running ? `${running} still working; ` : ''}what they have found so far (their full reports arrive when they finish):`,
         ...lines,
         ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
-        'Use these now — keep working and writing, do not wait for them, and do not re-read pages or files listed here. A ‼ FOUND entry is a lead worth the team\'s attention: if it changes the picture, point jobs at it with ask_assistant.]',
+        'Use these now — keep working and writing, do not wait for them, and do not re-read pages or files listed here. A ‼ FOUND entry is a lead worth the team\'s attention: if it changes the picture, add it as a goal with team_board. Open goals are picked up by free agents; your answer is final once the goals are done.]',
     ].join('\n');
 }
 
@@ -275,5 +366,5 @@ function buildSplitTask({ ask, target, lanes, context = '' }) {
 
 module.exports = {
     createBoard, cacheKey, cacheKind, isMutating, targetOf, summarizeResult, stableStringify,
-    renderForAgent, renderForLead, wantsSplit, fileShards, buildShardJobs, buildSplitTask,
+    renderForAgent, renderForLead, renderGoals, wantsSplit, fileShards, buildShardJobs, buildSplitTask,
 };
