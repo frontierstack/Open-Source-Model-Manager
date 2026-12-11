@@ -56,10 +56,23 @@ function cacheKind(name, args) {
     return null;
 }
 
+// Arguments that do not change what a read returns are dropped from the key:
+// `mode:"read"` next to a url, `mode:"search"` next to a query (a follow-up
+// re-read the same page with mode:"read" added and missed the cache).
+function normalizeForKey(name, a) {
+    const o = { ...a };
+    if (name === 'web') {
+        const m = String(o.mode || '').toLowerCase();
+        if (!m || m === 'auto' || (m === 'read' && (o.url || o.urls)) || (m === 'search' && o.query)) delete o.mode;
+        if (typeof o.url === 'string') o.url = o.url.trim().replace(/#.*$/, '').replace(/\/$/, '');
+        if (o.want === 'text') delete o.want;
+    }
+    return o;
+}
 function cacheKey(name, args) {
     const kind = cacheKind(name, args);
     if (!kind) return null;
-    return `${name} ${stableStringify(parseArgs(args))}`;
+    return `${name} ${stableStringify(normalizeForKey(name, parseArgs(args)))}`;
 }
 
 function isMutating(name) { return MUTATING_RE.test(String(name || '')); }
@@ -96,16 +109,18 @@ function summarizeResult(content, max = ENTRY_CHARS) {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-function createBoard({ id = null } = {}) {
+function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
     const entries = [];
     let seq = 0;
     const cache = new Map(); // key -> { kind, promise, by, at, done }
-    const stats = { posts: 0, sharedHits: 0, sharedJoins: 0, agents: new Set() };
+    const stats = { posts: 0, sharedHits: 0, sharedJoins: 0, discoveries: 0, agents: new Set() };
     const cursors = new Map(); // agent -> last seq shown
 
-    function post({ from, kind = 'finding', tool = '', target = '', text = '' }) {
+    function post({ from, kind = 'finding', tool = '', target = '', text = '', detail = '' }) {
         if (!from) return null;
-        const e = { seq: ++seq, at: Date.now(), from: String(from).slice(0, 60), kind, tool: String(tool || ''), target: String(target || '').slice(0, 160), text: String(text || '').replace(/\s+/g, ' ').trim().slice(0, kind === 'report' ? 900 : ENTRY_CHARS) };
+        const flat = String(text || '').replace(/\s+/g, ' ').trim();
+        const e = { seq: ++seq, at: Date.now(), from: String(from).slice(0, 60), kind, tool: String(tool || ''), target: String(target || '').slice(0, 160), text: flat.slice(0, kind === 'report' ? 900 : kind === 'discovery' ? 600 : ENTRY_CHARS), detail: String(detail || flat).slice(0, 2500) };
+        if (kind === 'discovery') stats.discoveries += 1;
         entries.push(e);
         if (entries.length > MAX_ENTRIES) entries.splice(0, entries.length - MAX_ENTRIES);
         stats.posts += 1;
@@ -132,7 +147,7 @@ function createBoard({ id = null } = {}) {
         if (!key) return { promise: fn(), hit: null };
         const now = Date.now();
         const hit = cache.get(key);
-        if (hit && now - hit.at < CACHE_TTL_MS) {
+        if (hit && now - hit.at < ttlMs) {
             if (hit.done) stats.sharedHits += 1; else stats.sharedJoins += 1;
             return { promise: hit.promise, hit: { by: hit.by, done: hit.done, ageMs: now - hit.at } };
         }
@@ -153,7 +168,7 @@ function createBoard({ id = null } = {}) {
 
     function snapshot() {
         return {
-            id, posts: stats.posts, sharedHits: stats.sharedHits, sharedJoins: stats.sharedJoins,
+            id, posts: stats.posts, sharedHits: stats.sharedHits, sharedJoins: stats.sharedJoins, discoveries: stats.discoveries,
             agents: [...stats.agents], cached: cache.size, lastAt: entries.length ? entries[entries.length - 1].at : null,
         };
     }
@@ -162,24 +177,28 @@ function createBoard({ id = null } = {}) {
 }
 
 function entryLine(e) {
+    if (e.kind === 'discovery') return `- ‼ ${e.from} FOUND (team priority): ${e.text}`;
     if (e.kind === 'report') return `- ${e.from} FINISHED: ${e.text}`;
     if (e.kind === 'note') return `- ${e.from}: ${e.text}`;
     return `- ${e.from} ran ${e.tool}${e.target ? ` on ${e.target}` : ''} → ${e.text || '(no output)'}`;
 }
 
 function fitLines(list, maxChars) {
-    const lines = [];
-    let used = 0;
-    // Newest first when over budget: keep the latest findings, say how many were left out.
-    const ordered = list.slice().reverse();
+    // Discoveries always make it in, first; the other entries fill the rest
+    // of the budget newest-first and are shown in time order.
+    const disc = list.filter(e => e.kind === 'discovery');
+    const rest = list.filter(e => e.kind !== 'discovery');
+    const top = disc.map(entryLine);
+    let used = top.reduce((a, l) => a + l.length + 1, 0);
+    const kept = [];
     let dropped = 0;
-    for (const e of ordered) {
-        const l = entryLine(e);
+    for (let i = rest.length - 1; i >= 0; i--) {
+        const l = entryLine(rest[i]);
         if (used + l.length + 1 > maxChars) { dropped += 1; continue; }
-        lines.unshift(l);
+        kept.unshift(l);
         used += l.length + 1;
     }
-    return { lines, dropped };
+    return { lines: [...top, ...kept], dropped };
 }
 
 // For a background job, before its next round.
@@ -190,7 +209,7 @@ function renderForAgent(list, { maxChars = 1800 } = {}) {
         '[TEAM BOARD — your teammates are working on the same request at the same time. What they found since your last step:',
         ...lines,
         ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
-        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered, and keep to YOUR part.]',
+        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered, and keep to YOUR part — unless a ‼ FOUND entry changes what matters: then follow it where it touches your part. When YOU find something the whole team should act on, call share_finding.]',
     ].join('\n');
 }
 
@@ -203,7 +222,7 @@ function renderForLead(list, { maxChars = 2400, running = 0 } = {}) {
         `[LIVE FROM YOUR AGENTS — ${running ? `${running} still working; ` : ''}what they have found so far (their full reports arrive when they finish):`,
         ...lines,
         ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
-        'Use these now — keep working and writing, do not wait for them, and do not re-read pages or files listed here.]',
+        'Use these now — keep working and writing, do not wait for them, and do not re-read pages or files listed here. A ‼ FOUND entry is a lead worth the team\'s attention: if it changes the picture, point jobs at it with ask_assistant.]',
     ].join('\n');
 }
 

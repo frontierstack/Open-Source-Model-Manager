@@ -32,7 +32,8 @@ function createAssistantQueue({ maxParallel = 3, maxJobs = 12, run, onChange, jo
     const notify = () => { try { if (typeof onChange === 'function') onChange(jobs); } catch (_) { /* observer */ } };
 
     function runningCount() { let n = 0; for (const j of jobs.values()) if (j.status === 'running') n++; return n; }
-    function queuedList() { return [...jobs.values()].filter(j => j.status === 'queued'); }
+    // Higher `priority` first (a rally on a teammate's discovery jumps the queue), then FIFO.
+    function queuedList() { return [...jobs.values()].filter(j => j.status === 'queued').sort((a, b) => (b.priority || 0) - (a.priority || 0)); }
     function pending() { return [...jobs.values()].filter(isPending); }
     function freeSlots() { return Math.max(0, parallel - runningCount()); }
 

@@ -6848,6 +6848,20 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 .bagent-file { --fs: 12px; display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border-primary); background: var(--bg-primary); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: anywhere; }
 .bagent-file-size { --fs: 11px; color: var(--text-tertiary, var(--text-secondary)); }
 .bagent-file.is-skipped { opacity: .6; text-decoration: line-through; }
+
+/* Two-model card: team board (who found what, shared discoveries) */
+.msg-team-board { margin: 6px 0 2px; padding: 8px 10px; border-radius: 10px; background: var(--bg-2, var(--bg-secondary)); border: 1px solid var(--rule, var(--border-primary)); }
+.msg-team-board-head { display: flex; align-items: baseline; gap: 8px; width: 100%; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; color: inherit; --fs: 12px; }
+.msg-team-board-title { font-weight: 600; color: var(--ink, var(--text-primary)); }
+.msg-team-board-head .msg-turn-muted:last-child { margin-left: auto; }
+.msg-team-board-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.msg-team-board-row { display: grid; grid-template-columns: minmax(70px, 160px) minmax(0, 1fr); gap: 8px; --fs: 12px; line-height: 1.45; }
+.msg-team-board-from { color: var(--text-secondary); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg-team-board-text { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; word-break: break-word; }
+.msg-team-board-row[data-kind="discovery"] .msg-team-board-from,
+.msg-team-board-row[data-kind="discovery"] .msg-team-board-text { color: var(--accent, var(--accent-primary)); }
+.msg-team-board-row[data-kind="report"] .msg-team-board-text { color: var(--ink, var(--text-primary)); }
+@media (max-width: 640px) { .msg-team-board-row { grid-template-columns: 1fr; gap: 0; } }
 .hover\:underline:hover{
   text-decoration-line: underline;
 }

@@ -84,6 +84,7 @@ const CORE = [
     // dispatches legwork EARLY and keeps writing, which it cannot do if the
     // router hid the tool behind the embedding of "find me the canvas docs".
     'ask_assistant',
+    'share_finding',
     'await_assistant',
 ];
 // Diffusion runs on a tiny budget — a leaner core (drop record_learning/make_downloadable).

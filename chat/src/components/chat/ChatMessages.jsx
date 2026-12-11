@@ -25,7 +25,11 @@ function StreamingMessage() {
         if (tc.chip && typeof tc.chip === 'object') {
             // A job list patched onto the record after the reconnect (by chipId)
             // sits on the wrapper, not inside the chip — carry it through.
-            return Array.isArray(tc.assistantJobs) && tc.assistantJobs.length ? { ...tc.chip, assistantJobs: tc.assistantJobs } : { ...tc.chip };
+            return {
+                ...tc.chip,
+                ...(Array.isArray(tc.assistantJobs) && tc.assistantJobs.length ? { assistantJobs: tc.assistantJobs } : {}),
+                ...(Array.isArray(tc.teamBoard) && tc.teamBoard.length ? { teamBoard: tc.teamBoard } : {}),
+            };
         }
         let argPreview = '';
         // Parsed args mid-flight too, so the chip's args table renders the
@@ -119,6 +123,8 @@ function StreamingMessage() {
             contentOffset: Number.isFinite(tc.contentOffset) ? tc.contentOffset : undefined,
             // ask_assistant: the jobs THIS chip dispatched (patched per chipId).
             assistantJobs: Array.isArray(tc.assistantJobs) && tc.assistantJobs.length ? tc.assistantJobs : undefined,
+            // The team board (who found what), on the turn's dispatch chip.
+            teamBoard: Array.isArray(tc.teamBoard) && tc.teamBoard.length ? tc.teamBoard : undefined,
             // delegate: live worker-agent progress (delegate_progress frames)
             // and, once the result is in, each agent's compact outcome.
             agents: Array.isArray(tc.agents) && tc.agents.length ? tc.agents : undefined,

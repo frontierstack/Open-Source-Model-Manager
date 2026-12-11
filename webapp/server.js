@@ -352,15 +352,36 @@ const swarmBoard = require('./services/swarmBoard');
 // the Agents & routing card. Pruned by age; a board is only referenced here
 // and from its turn's job Map.
 const activeSwarms = new Map();
-function registerSwarm(meta) {
+const workLog = require('./services/workLog');
+function registerSwarm(meta, opts = {}) {
     const id = `sw${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const board = swarmBoard.createBoard({ id });
+    const board = swarmBoard.createBoard({ id, ...opts });
     activeSwarms.set(id, { board, startedAt: Date.now(), ...meta });
     const cutoff = Date.now() - 30 * 60 * 1000;
-    for (const [k, v] of activeSwarms) if (v.startedAt < cutoff) activeSwarms.delete(k);
+    for (const [k, v] of activeSwarms) if (Math.max(v.startedAt, v.board.snapshot().lastAt || 0) < cutoff) activeSwarms.delete(k);
     while (activeSwarms.size > 40) activeSwarms.delete(activeSwarms.keys().next().value);
     return board;
 }
+// One board per CONVERSATION: its shared-read cache spans turns, so a
+// follow-up that repeats an earlier read gets the earlier result instantly.
+// Web reads live SWARM_CONV_CACHE_MS; file reads are dropped at each turn start
+// (an upload between turns can change a file without a tool call).
+const SWARM_CONV_CACHE_MS = Math.max(60000, parseInt(process.env.SWARM_CONV_CACHE_MS || String(45 * 60 * 1000), 10) || 45 * 60 * 1000);
+const convBoards = new Map();
+function conversationBoard(owner, conversationId, meta = {}) {
+    const key = `${owner || ''}|${conversationId}`;
+    const now = Date.now();
+    for (const [k, v] of convBoards) if (now - v.lastAt > SWARM_CONV_CACHE_MS) convBoards.delete(k);
+    let hit = convBoards.get(key);
+    if (!hit) {
+        hit = { board: registerSwarm({ userId: owner || null, conversationId, ...meta }, { ttlMs: SWARM_CONV_CACHE_MS }), lastAt: now };
+        convBoards.set(key, hit);
+        while (convBoards.size > 200) convBoards.delete(convBoards.keys().next().value);
+    }
+    hit.lastAt = now;
+    return hit.board;
+}
+function workLogOwner(req) { return (req && (req.userId || (req.apiKeyData && req.apiKeyData.id))) || 'anon'; }
 
 // Model-download integrity: `downloadState` reads the .download-state.json
 // manifest scripts/download_model.py writes into each model dir (and applies
@@ -1580,6 +1601,7 @@ function buildChatRuntimePrelude({ delegate = true } = {}) {
         `ANSWER OR LOOK UP: answer directly when you reliably know the answer — general knowledge, explanations, reasoning, arithmetic, writing or editing text and code. Use a tool only when it adds something you cannot produce: current or external facts (\`web\`: search, or read a URL), exact data to look up or compute, a file to read, or a file to produce. When the user explicitly asks you to search, open a URL, run code or create a file, do it with the matching tool even if you know the answer. When unsure whether your knowledge is current, look it up rather than guess.`,
         `HOW TO WORK WITH TOOLS: first decide what the finished answer needs (which facts, files or outputs) and the most direct source for each. Make the call that gets the most of it in one step — gather broadly (every file or record at once, as a compact summary) and put independent calls in the same response. After each result ask: can I answer now? If yes, stop calling tools and answer. If not, name the ONE thing still missing and get only that. A result you already have stays in your context: never repeat a call that succeeded — re-reading the same page, re-downloading the same URL or re-running the same check returns the same thing.`,
         `WHEN A CALL FAILS OR COMES BACK EMPTY: read the error and any \`hint\`, \`obstacle\` or \`note\` in the result — they usually name the next step; do that. Never re-send a call that failed with the same arguments, and do not try a third variation of an approach that failed twice: change the route — a different tool, a different source (the official site or docs, the project's GitHub, a package registry or API, an archived copy), or a different way to get the same fact. A page that is missing, blocked or empty is a finding, not a dead end: say so in one line and answer from what you could get, marking anything you could not confirm. When the user asked about one SPECIFIC page, file, article or item and it does not exist or cannot be reached, say that FIRST and never pass a different one off as it — a closest match may be offered only when clearly labelled as a different item. A skill that timed out is not broken: every skill accepts \`timeoutSeconds\`, so call it again with a higher value (up to ${Math.round(skillTimeout.MAX_MS / 1000)}), or set it from the start when you expect a long job such as a large download.`,
+        `FOLLOW-UPS: a follow-up continues the earlier work — it does not start over. Your earlier answers are above and a [WORK ALREADY DONE] note lists what earlier turns (and their agents) read, searched and found. Answer from that when it covers the question; call a tool only for what is genuinely missing (a new page, a detail the summary cut off, something newer). Never redo an earlier search, read or analysis to "refresh" it unless the user asks for fresh data.`,
         `WEB RESEARCH: a search query is 2–6 plain keywords — the exact name plus what you want ("Kubernetes release notes", "pandas latest version PyPI", "Steam Deck OLED battery life"). No OR chains, no stacked quotes, no past years; add the current year only when the ask is about recent events. Then READ the best one to three results (\`read:N\`, or \`url\`) — snippets are leads, not sources. For versions, releases, prices and specs go to the primary source (the official site, the registry, GitHub releases). Generic or off-topic results mean the QUERY was weak (\`relevance\`/\`hint\` say so): quote the exact name, add one distinguishing detail or a site:. When a search returns pages you already saw (noNewResults), stop searching: read one of them, or use find:"<name or number>" on an index page you already have. Try three genuinely different queries before calling something unavailable. Never guess or retype a URL — copy it from the user or a result.`,
         `EVIDENCE: copy identifiers, URLs, hashes, keys, paths, IPs, quoted strings and code exactly and in full — never "…" or "etc." inside a value; if a value is too long for a table cell, give it in full below the table. Never invent file contents, URLs, numbers or data you did not get from a tool, and say plainly when a tool failed. A result marked truncated means: ask for a narrower slice, do not guess the rest. When sources disagree, say which says what.`,
         `RUNNING CODE (run_python / run_node) is a last resort, for what no tool does: parsing a format no tool reads (pcap, binary, dataset), numeric work, transforming data you already have. Never script what a tool does — web pages, searches and JSON APIs (\`web\`), DNS (dns_lookup), reputation (virustotal_lookup), custom HTTP (http_request), downloads (download_file), reading or searching files (read_file / grep_code), hashing, hex and base64, charts (render_chart), archives (extract_archive); hand-rolled HTTP/DNS scripts are refused. The sandbox has no web browser and cannot install one: test or preview a page you wrote with preview_html. When you do run code: one focused script, well under 80 lines, that prints a structured result — never one statement per keyword, never the same script again with one more regex. If it fails, read the traceback and fix that line; do not start over. Pass data between scripts through FILES: a script's large output is saved for you (stdoutFile in its result, e.g. /workspace/outputs/run-1.json) — the next script loads that file, or the script saves its own results with json.dump. Never paste a previous tool output back into code (retyping a large JSON costs minutes of generation and breaks on quoting). COUNTING the entries on a page (posts per month, releases per year, items per category) is never done by eye: call count_entries with the listing page's url — it counts the page's own data exactly and returns chartData for render_chart; for data already in /workspace, count with one run_python script. When a script you wrote WORKED and the same capability is likely to be needed again (a converter, a parser, a scraper for a site, an API client), offer it to the user or save it yourself with save_tool when that tool is available.`,
@@ -1602,7 +1624,7 @@ function buildChatRuntimePrelude({ delegate = true } = {}) {
 // and siblings are in its brief), so jobs share one prompt prefix, and ONE
 // report spec — the worker prelude's "150-300 words + a data table" contradicted
 // the brief's bullet format.
-const LEGWORK_PRELUDE = 'You are a BACKGROUND JOB for the main model, which is writing the answer to the user while you work. Do the ONE job in your brief with your tools — no questions, no waiting, never address the user, never attempt the whole request. Look things up rather than answering from memory. Your FINAL message is the only thing the main model sees: write it in the report format your brief gives, with every URL, path, identifier and number written out in full. Do not create documents or deliverables and never use make_downloadable. To COUNT or tally the entries on a page (posts per month, items per category), never count by eye: call count_entries with the page url and report its counts as a table.';
+const LEGWORK_PRELUDE = 'You are one AGENT of a team working on the user\'s request at the same time; the main model leads and writes the answer. Do the ONE job in your brief with your tools — no questions, no waiting, never address the user, never attempt the whole request. Your teammates\' findings reach you as [TEAM BOARD] notes between your steps: build on them and never redo their reads. The moment you find something that changes or focuses the others\' work (the real cause, the key file/line/URL, a dead end), call share_finding (important=true when the whole team should converge on it), then carry on with your own job. Look things up rather than answering from memory. Your FINAL message is the only thing the main model sees: write it in the report format your brief gives, with every URL, path, identifier and number written out in full. Do not create documents or deliverables and never use make_downloadable. To COUNT or tally the entries on a page (posts per month, items per category), never count by eye: call count_entries with the page url and report its counts as a table.';
 
 function buildDelegatePrelude(delegate) {
     const label = String((delegate && delegate.label) || 'worker').slice(0, 80);
@@ -18476,6 +18498,7 @@ app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
         const workspaceUserId = req.userId ?? null;
         try {
             const sbRunner = require('./services/sandboxRunner');
+            workLog.remove(workLogOwner(req), id).catch(() => {});
             const wipe = await sbRunner.deleteConversationWorkspace(workspaceUserId, id);
             if (wipe && wipe.deleted) {
                 const kb = Math.round((wipe.byteCount || 0) / 1024);
@@ -23121,11 +23144,32 @@ const chatStreamHandlerInner = async (req, res) => {
         const swarmOf = (create = true) => {
             if (process.env.SWARM_BOARD === '0') return null;
             if (req.delegate) return req.delegate.board || null;
+            if (req.sidecar) return null;
             const jobs = toolCtx._assistantJobs;
+            if (toolCtx._convBoard) {
+                if (jobs && !jobs._board) { jobs._board = toolCtx._convBoard; jobs._boardFrom = toolCtx._turnStartSeq || 0; }
+                return toolCtx._convBoard;
+            }
             if (!jobs) return null;
             if (!jobs._board && create) jobs._board = registerSwarm({ userId: req.userId || null, conversationId: streamingConversationId || null, lead: targetModel });
             return jobs._board || null;
         };
+        Object.defineProperty(toolCtx, '_swarmOf', { value: swarmOf, enumerable: false });
+        Object.defineProperty(toolCtx, '_swarmAgentName', { value: swarmAgentName, enumerable: false });
+        if (req.delegate && typeof req.delegate.onDiscovery === 'function') toolCtx._onDiscovery = req.delegate.onDiscovery;
+        // A saved conversation keeps one board across turns (shared reads,
+        // the work log); its cursor for the lead starts at "now".
+        if (!req.delegate && !req.sidecar && streamingConversationId && process.env.SWARM_BOARD !== '0') {
+            try {
+                toolCtx._convBoard = conversationBoard(workLogOwner(req), streamingConversationId, { lead: targetModel });
+                toolCtx._convBoard.invalidate('file');
+                toolCtx._convBoard.takeFor('lead');
+                toolCtx._turnStartSeq = toolCtx._convBoard.seq;
+                if (toolCtx._assistantJobs && !toolCtx._assistantJobs._board) { toolCtx._assistantJobs._board = toolCtx._convBoard; toolCtx._assistantJobs._boardFrom = toolCtx._turnStartSeq || 0; }
+                // "check again", "refresh", "latest" — the user wants fresh reads.
+                if (/\b(again|refresh|re-?check|re-?run|re-?fetch|re-?try|latest|up[- ]to[- ]date|right now|currently|fresh)\b/i.test(String(latestUserText || ''))) toolCtx._convBoard.invalidate('web');
+            } catch (e) { console.warn('[Swarm] conversation board:', e.message); }
+        }
         toolCtx.emitEvent = (ev) => {
             if (!ev || typeof ev !== 'object') return;
             if ((ev.type === 'delegate_progress' || ev.type === 'browser_agent_progress') && streamingConversationId && ev.tool_call_id) {
@@ -23533,6 +23577,33 @@ const chatStreamHandlerInner = async (req, res) => {
             } catch (e) {
                 console.warn('[Chat Stream] workspace pre-flight failed:', e.message);
             }
+        }
+
+        // --- Work already done in earlier turns -------------------------------
+        // The client re-sends only message TEXT; every page, file and result an
+        // earlier turn's tools (and agents) got is gone from the model's view,
+        // so follow-ups redid the work. Put the work log in the latest user
+        // message (the slot these models follow; prefix-cache safe).
+        let priorWorkDone = [];
+        if (!req.delegate && !req.sidecar && conversationId && latestUserMsgIdx >= 0
+            && Array.isArray(chatMessages) && chatMessages.some(m => m && m.role === 'assistant') && process.env.WORK_LOG !== '0') {
+            try {
+                const log = await workLog.load(workLogOwner(req), conversationId);
+                const budget = Math.max(1500, Math.min(9000, Math.floor((contextSize || 32768) * 0.05 * 3)));
+                const note = workLog.renderNote(log, { maxChars: budget });
+                if (note) {
+                    priorWorkDone = workLog.doneList(log);
+                    const um = chatMessages[latestUserMsgIdx];
+                    const block = note + '\n\n';
+                    if (typeof um.content === 'string') um.content = block + um.content;
+                    else if (Array.isArray(um.content)) {
+                        const tIdx = um.content.findIndex(p => p?.type === 'text' && typeof p.text === 'string');
+                        if (tIdx >= 0) um.content[tIdx].text = block + um.content[tIdx].text;
+                        else um.content.unshift({ type: 'text', text: block });
+                    }
+                    console.log(`[Chat Stream] Work log: ${log.turns.length} earlier turn(s), ${note.length} chars handed to the model`);
+                }
+            } catch (e) { console.warn('[Chat Stream] work log note failed:', e.message); }
         }
 
         // --- Image attachments on a text-only model ---------------------------
@@ -23962,7 +24033,11 @@ const chatStreamHandlerInner = async (req, res) => {
             try {
                 const collabTurn = toolCtx.assistantPlacement === 'pool';
                 const followUpMax = collabTurn ? Math.max(HANDOFF_FOLLOWUP_MAX, COLLAB_FOLLOWUP_MAX) : HANDOFF_FOLLOWUP_MAX;
-                if (turnEnded || assistantDraining || assistantRevising || followUpMax <= 0 || followUpInFlight || followUpBatches >= followUpMax) return;
+                // A rally on an important discovery is allowed one batch past
+                // the follow-up cap and does not wait for a free lane: its jobs
+                // jump the queue (priority) instead.
+                const rally = pendingDiscoveries.some(d => d.important && !d.rallied);
+                if (turnEnded || assistantDraining || assistantRevising || followUpMax <= 0 || followUpInFlight || followUpBatches >= followUpMax + (rally ? 1 : 0)) return;
                 if (req.delegate || !toolCtx || !toolCtx._assistantJobs || !toolCtx.assistantModel) return;
                 if (streamAbortController.signal.aborted) return;
                 const all = [...toolCtx._assistantJobs.values()];
@@ -23971,12 +24046,14 @@ const chatStreamHandlerInner = async (req, res) => {
                 // follow-up behind running jobs just waits (measured 22-34 s),
                 // and its proposal call itself would take a job's slot.
                 const fq = toolCtx._assistantJobs._queue;
-                if (fq ? (fq.freeSlots() <= 0 || all.some(j => j.status === 'queued')) : all.filter(j => j.status === 'running').length >= effectiveAssistantParallel(toolCtx.assistantModel, undefined, toolCtx)) return;
+                if (!rally && (fq ? (fq.freeSlots() <= 0 || all.some(j => j.status === 'queued')) : all.filter(j => j.status === 'running').length >= effectiveAssistantParallel(toolCtx.assistantModel, undefined, toolCtx))) return;
                 const assistant = toolCtx.assistantModel;
                 const lead = targetModel;
                 // Collab: propose as many jobs as there are free lanes, so no
                 // slot sits idle while the work still has gaps.
-                const followUpJobs = collabTurn
+                const followUpJobs = rally
+                    ? Math.max(2, Math.min(COLLAB_AUTO_JOBS, effectiveAssistantParallel(assistant, undefined, toolCtx)))
+                    : collabTurn
                     ? Math.max(1, Math.min(COLLAB_AUTO_JOBS, fq ? fq.freeSlots() : effectiveAssistantParallel(assistant, undefined, toolCtx)))
                     : HANDOFF_FOLLOWUP_JOBS;
                 followUpInFlight = true;
@@ -23989,13 +24066,31 @@ const chatStreamHandlerInner = async (req, res) => {
                 const t0 = Date.now();
                 Promise.race([
                     requestModelCompletion({
-                        messages: [{ role: 'user', content: leadHandoff.buildFollowUpLegworkTask({ userText: latestUserText, leadModel: lead, jobs: jobsForPrompt, leadSteps, plan: (toolCtx._handoffGoal && toolCtx._handoffGoal.plan) || [], maxJobs: followUpJobs, context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '' }) }],
-                        model: assistant, temperature: 0.3, maxTokens: 450, disableThinking: true,
+                        messages: [{ role: 'user', content: leadHandoff.buildFollowUpLegworkTask({ userText: latestUserText, leadModel: lead, jobs: jobsForPrompt, leadSteps, plan: (toolCtx._handoffGoal && toolCtx._handoffGoal.plan) || [], maxJobs: followUpJobs, context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '', discoveries: pendingDiscoveries.filter(d => d.important && !d.rallied).slice(-3), swarm: !!(modelRoles && modelRoles.mode === 'always'), finished: ((String(reason).match(/^"(.+)" finished$/) || [])[1]) || '' }) }],
+                        model: assistant, temperature: 0.3, maxTokens: 520, disableThinking: true,
                     }),
                     new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_LEGWORK_RETRY_MS)),
                 ]).then((r) => {
                     followUpInFlight = false;
                     if (turnEnded || streamAbortController.signal.aborted || assistantRevising || assistantDraining) return;
+                    // The proposer names the one new lead the latest report
+                    // surfaced: it goes on the board as a discovery, so every
+                    // running agent and the lead see it at their next step.
+                    let foundLead = null;
+                    try {
+                        const found = leadHandoff.parseFoundLine(r && r.content);
+                        foundLead = found;
+                        const board = toolCtx._assistantJobs._board;
+                        if (found && board) {
+                            const who = ((String(reason).match(/^"(.+)" finished$/) || [])[1]) || 'team';
+                            const dup = board.since(toolCtx._turnStartSeq || 0).some(e => e.kind === 'discovery' && leadHandoff.isDuplicateJob({ name: '', task: found }, [{ name: '', task: e.text }], 0.45));
+                            if (!dup) {
+                                board.post({ from: who, kind: 'discovery', text: found, detail: found });
+                                console.log(`[Swarm] discovery from ${who} (from its report): ${found.slice(0, 140)}`);
+                                logChatActivity(`Agents: ${who} found something the team should know — shared with the other agents`);
+                            }
+                        }
+                    } catch (_) { /* best-effort */ }
                     const existing = [...toolCtx._assistantJobs.values()];
                     const proposed = leadHandoff.parseLegwork(r && r.content)
                         .filter(j => !leadHandoff.isDuplicateJob(j, existing))
@@ -24007,6 +24102,7 @@ const chatStreamHandlerInner = async (req, res) => {
                         return;
                     }
                     followUpBatches += 1;
+                    for (const d of pendingDiscoveries) if (d.important) d.rallied = true;
                     const chip = openHandoffChip({
                         type: 'native_tool_call',
                         label: 'ask_assistant',
@@ -24019,7 +24115,9 @@ const chatStreamHandlerInner = async (req, res) => {
                     });
                     const view = Object.create(toolCtx);
                     view._assistantChipId = chip.toolCallId;
-                    const started = startAssistantJobs(view, proposed, assistant, { origin: 'followup' });
+                    const rallyBatch = rally || /discovery/.test(String(reason)) || !!(foundLead && modelRoles && modelRoles.mode === 'always');
+                    const started = startAssistantJobs(view, proposed, assistant, { origin: rallyBatch ? 'rally' : 'followup' });
+                    if (rallyBatch) console.log(`[Swarm] rally: ${started.length} agent(s) pointed at the discovery — ${started.map(d => d.name).join(' | ')}`);
                     // Tell the lead which parts are now covered — without it the
                     // lead started the same work itself (measured: it began
                     // decompiling an installer 9 s after a follow-up job took it).
@@ -24061,6 +24159,9 @@ const chatStreamHandlerInner = async (req, res) => {
         let artifactInFlight = false;
         let leadFileWorkCalls = 0;
         let pendingJobsNote = null;
+        // Discoveries agents shared this turn (share_finding), for the
+        // follow-up proposer: an important one turns into a rally.
+        const pendingDiscoveries = [];
         let silentRoundReminders = 0;
         let failureReminders = 0;
         // Time the turn spent waiting on tools (wall clock per round, so
@@ -24227,6 +24328,19 @@ const chatStreamHandlerInner = async (req, res) => {
             if (turnEnded || !job || job.status === 'cancelled' || job.status === 'failed') return;
             scheduleFollowUpLegwork(`"${job.name}" finished`);
         };
+        // An agent shared a discovery with the team: the board shows it to
+        // every running agent and to the lead at their next step; when it is
+        // marked important, the assistant also proposes jobs that converge
+        // on it (a "rally") as soon as a lane is free.
+        if (!req.delegate) {
+            toolCtx._onDiscovery = (text, from, important) => {
+                if (turnEnded || !text) return;
+                pendingDiscoveries.push({ from, text: String(text).slice(0, 600), important: !!important });
+                console.log(`[Swarm] discovery from ${from}${important ? ' (important — rallying the team)' : ''}: ${String(text).replace(/\s+/g, ' ').slice(0, 140)}`);
+                logChatActivity(`Agents: ${from} shared a finding with the team${important ? ' — rallying the other agents on it' : ''}`);
+                if (important) scheduleFollowUpLegwork(`a discovery by ${from}`);
+            };
+        }
         // What every job is told about the shared work (goal + the lead's plan,
         // filled in once the brief exists; the goal alone for a solo turn).
         // A delegated turn's own "ask" is its job brief; the real goal is the
@@ -24234,7 +24348,10 @@ const chatStreamHandlerInner = async (req, res) => {
         // The conversation the ask belongs to — a follow-up ("is it free?")
         // means nothing without it, and the brief, every job and every
         // follow-up proposal used to see only the latest message.
-        const handoffContext = req.delegate ? '' : leadHandoff.buildConversationContext(inputMessages);
+        const handoffContext = req.delegate ? '' : [
+            leadHandoff.buildConversationContext(inputMessages),
+            priorWorkDone.length ? `ALREADY DONE IN EARLIER TURNS (never propose these again — their results are available to the main model):\n${priorWorkDone.map(x => `- ${String(x).slice(0, 160)}`).join('\n')}` : '',
+        ].filter(Boolean).join('\n\n');
         toolCtx._handoffGoal = req.delegate
             ? (req.delegate.handoffGoal || null)
             : { userText: redoInfo
@@ -24492,6 +24609,7 @@ const chatStreamHandlerInner = async (req, res) => {
                                         ...(j.error ? { error: j.error } : {}),
                                     }));
                                 queueChip.assistantJobs = rows;
+                                { const tb = teamBoardFeed(toolCtx._assistantJobs, 24); if (tb.length) queueChip.teamBoard = tb; }
                                 const okCount = rows.filter(r => r.status === 'done').length;
                                 closeHandoffChip(queueChip, {
                                     purpose: `${handoff.primary} ran ${okCount}/${rows.length} background job${rows.length === 1 ? '' : 's'} for ${handoff.secondary}`,
@@ -27608,7 +27726,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             const swarmPost = swarmOf(false);
                             if (swarmPost && resultMsg && !resultMsg._refusal && !resultMsg._swarmShared && call && call.function
                                 && !/^(ask_assistant|await_assistant|delegate|find_tools|record_learning)$/.test(call.function.name)) {
-                                swarmPost.post({ from: swarmAgentName, tool: call.function.name, target: swarmBoard.targetOf(call.function.name, call.function.arguments), text: swarmBoard.summarizeResult(resultMsg.content) });
+                                swarmPost.post({ from: swarmAgentName, tool: call.function.name, target: swarmBoard.targetOf(call.function.name, call.function.arguments), text: swarmBoard.summarizeResult(resultMsg.content), detail: swarmBoard.summarizeResult(resultMsg.content, 1500) });
                             }
                         } catch (_) { /* board is best-effort */ }
                         // Garbled-URL recovery pool: every URL the model has SEEN in a
@@ -28892,14 +29010,18 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // ...and any job that never started: it costs nothing to
                         // drop, while waiting for it means waiting for a slot AND
                         // the whole job.
-                        const drop = (j) => assistantQueue.isPending(j) && (j.origin === 'followup' || j.status === 'queued');
+                        // A rally (agents converging on a teammate's discovery) is
+                        // kept on a Swarm turn — the user asked for that — and
+                        // dropped like a follow-up otherwise.
+                        const swarmTurn = !!(modelRoles && modelRoles.mode === 'always');
+                        const drop = (j) => assistantQueue.isPending(j) && (j.origin === 'followup' || (j.origin === 'rally' && !swarmTurn) || j.status === 'queued');
                         const unrequested = [...toolCtx._assistantJobs.values()].filter(drop);
                         if (q && unrequested.length) {
                             q.cancelPending('the answer was already written', drop);
                             console.log(`[Chat Stream] Hand-off: lead finished — cancelled ${unrequested.length} unrequested or not-yet-started job(s): ${unrequested.map(j => `"${j.name}"`).join(', ')}`);
                         }
                     }
-                    const pending = [...toolCtx._assistantJobs.values()].filter(j => assistantQueue.isPending(j) && j.origin !== 'followup');
+                    const pending = [...toolCtx._assistantJobs.values()].filter(j => assistantQueue.isPending(j) && j.origin !== 'followup' && !(j.origin === 'rally' && !(modelRoles && modelRoles.mode === 'always')));
                     // Results are folded in at the top of a TOOL round, so a job
                     // that finished after the last delivery and before this
                     // final text has landed nowhere — and the old drain only
@@ -29734,6 +29856,13 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     conversationMsgs.push(assistantMessage);
                     await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId });
                     console.log(`[Chat Stream] Response saved to ${streamingConversationId} (clientConnected=${clientConnected})`);
+                    try {
+                        const b = toolCtx && toolCtx._convBoard;
+                        if (b && !req.delegate) {
+                            const entries = b.since(toolCtx._turnStartSeq || 0);
+                            if (entries.length) workLog.recordTurn(workLogOwner(req), streamingConversationId, { ask: leadHandoff.cleanAsk(latestUserText || ''), entries }).catch(() => {});
+                        }
+                    } catch (_) { /* best-effort */ }
                     if (hiddenReasoningChars) console.log(`[Chat Stream] Thinking-off model still produced ${hiddenReasoningChars} chars of reasoning this turn (hidden)`);
                 }
             } catch (saveErr) {
@@ -30127,7 +30256,7 @@ const LEGWORK_SALVAGE_EVIDENCE_CHARS = Math.max(2000, parseInt(process.env.LEGWO
 // own file-analysis calls (see scheduleArtifactLegwork).
 const ARTIFACT_PRODUCER_RE = /^(?:extract_archive|tar_extract|unzip_file|git_clone_shallow|download_file)$/;
 const ARTIFACT_FILE_WORK_RE = /^(?:run_python|run_node|run_bash|grep_code|read_file|list_directory|extract_strings|hex_dump|outline_file|scan_source_files|search_files|extract_archive|tar_extract|unzip_file|read_pdf)$/;
-const LEGWORK_TOOLS = ['web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_upx'];
+const LEGWORK_TOOLS = ['share_finding', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_upx'];
 // Output cap for a background job's report round.
 const JOB_REPORT_MAX_TOKENS = Math.max(256, parseInt(process.env.JOB_REPORT_MAX_TOKENS || '900', 10) || 900);
 const ASSISTANT_AWAIT_AFTER_DELIVERY_MS = Math.max(0, parseInt(process.env.ASSISTANT_AWAIT_AFTER_DELIVERY_MS || '20000', 10) || 0);
@@ -30195,10 +30324,25 @@ const CHECKER_TIMEOUT_MS = Math.max(15000, parseInt(process.env.CHECKER_TIMEOUT_
 // Shared by the `ask_assistant` tool and by the server's own auto-dispatch of
 // the jobs the first pass proposed. Never awaited: the caller keeps working and
 // `deliverAssistantResults` folds each result into a later round.
+// This turn's team board, compact, for the chat card ("who found what").
+function teamBoardFeed(jobs, max = 14) {
+    try {
+        const b = jobs && jobs._board;
+        if (!b) return [];
+        return b.since(jobs._boardFrom || 0).slice(-max).map(e => ({
+            from: e.from, kind: e.kind, at: e.at,
+            ...(e.tool ? { tool: e.tool } : {}),
+            ...(e.target ? { target: String(e.target).slice(0, 90) } : {}),
+            text: String(e.text || '').slice(0, e.kind === 'discovery' ? 300 : 160),
+        }));
+    } catch (_) { return []; }
+}
 function assistantProgressFrame(jobs, model, toolCallId) {
+    const board = teamBoardFeed(jobs);
     return {
         type: 'assistant_progress',
         model,
+        ...(board.length ? { board } : {}),
         // Who handed the work over — with three directions the client cannot
         // assume the dispatcher is the secondary.
         ...(jobs.size && [...jobs.values()][0].from ? { from: [...jobs.values()][0].from } : {}),
@@ -30440,6 +30584,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     siblings: [...jobs.values()].filter(j => j.status !== 'failed' && j.status !== 'cancelled').map(j => j.name),
                     handoffGoal: ctx._handoffGoal || null,
                     board: jobs._board || null,
+                    onDiscovery: (text, from, important) => { try { if (typeof ctx._onDiscovery === 'function') ctx._onDiscovery(text, from || job.name, important); } catch (_) { /* best-effort */ } },
                     model: job.model || model,
                     // Legwork runs with thinking off (a lookup plan does not need
                     // a reasoning pass before every call) unless the user asked
@@ -30503,7 +30648,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     // chipId so each chip shows ITS batch — patching the whole list onto
     // whichever chip was current showed only the first batch ("just 3 tasks").
     jobs._batchSeq = (jobs._batchSeq || 0) + 1;
-    const { accepted, rejected } = q.add(items, { batch: jobs._batchSeq, model, from: ctx.model || null, dispatchCallId: ctx._toolCallId || null, chipId: ctx._assistantChipId || ctx._toolCallId || null, origin: origin || (ctx._toolCallId ? 'lead' : 'brief') });
+    const { accepted, rejected } = q.add(items, { batch: jobs._batchSeq, model, from: ctx.model || null, dispatchCallId: ctx._toolCallId || null, chipId: ctx._assistantChipId || ctx._toolCallId || null, origin: origin || (ctx._toolCallId ? 'lead' : 'brief'), priority: origin === 'rally' ? 1 : 0 });
     if (rejected.length) console.warn(`[Chat Stream] Hand-off: ${rejected.length} job(s) refused — per-turn budget of ${ASSISTANT_MAX_JOBS} reached`);
     const dispatched = accepted.map(a => ({ id: a.id, name: a.name, status: a.status }));
     dispatched.rejected = rejected;
@@ -30518,7 +30663,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     return dispatched;
 }
 
-async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null }) {
+async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null, onDiscovery = null }) {
     const controller = new AbortController();
     const forwardAbort = () => controller.abort();
     if (signal) {
@@ -30554,6 +30699,7 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
             handoffGoal: handoffGoal || null,
             userInstructions: userInstructions || (handoffGoal && handoffGoal.instructions) || null,
             board: board || null,
+            onDiscovery: typeof onDiscovery === 'function' ? onDiscovery : null,
             // With an explicit time limit (background jobs), stop tools early
             // enough to write the report before the hard cutoff.
             softDeadlineAt: Number(timeoutMs) > 0 ? startedAt + Math.max(15000, Number(timeoutMs) - ASSISTANT_JOB_SYNTH_RESERVE_MS) : null,
@@ -39066,6 +39212,49 @@ app.use((req, res) => {
                     : 'Started. These are running NOW in the background — do not wait for them. ')
                     + 'Carry on with your own work; each result is delivered to you as soon as it lands. Hand over more only for a gap the answer cannot do without — not for extra depth. Only call await_assistant if you truly cannot continue without one.',
             };
+        },
+    });
+
+    // ── share_finding ─────────────────────────────────────────────────────────
+    // An agent tells the whole team something it found, at once: every other
+    // agent (and the lead) gets it at the top of its next step as a ‼ entry,
+    // and an `important` one makes the assistant point more agents at it.
+    tools.registerTool({
+        name: 'share_finding',
+        build(ctx) {
+            if (!ctx || typeof ctx._swarmOf !== 'function') return null;
+            const depth = ctx.delegateDepth || 0;
+            // Background agents always (they have a board); the lead only on a
+            // team turn (it has assistant jobs to steer).
+            if (depth === 0 && !ctx.assistantModel) return null;
+            if (!ctx._swarmOf(false) && depth > 0) return null;
+            return {
+                type: 'function',
+                function: {
+                    name: 'share_finding',
+                    description: 'Tell every other agent on this task something you just found that changes or focuses their work (a key fact, the real cause, the important file/line/URL, a dead end to avoid); set important=true to have more agents work on it.',
+                    parameters: {
+                        type: 'object',
+                        properties: {
+                            finding: { type: 'string', description: 'The finding in one or two sentences, with the exact URL, path, line or value.' },
+                            important: { type: 'boolean', description: 'True when the team should converge on this (more agents will be pointed at it).' },
+                        },
+                        required: ['finding'],
+                    },
+                },
+            };
+        },
+        async execute(args, ctx) {
+            const text = String((args && (args.finding || args.text || args.note)) || '').trim();
+            if (text.length < 8) return { success: false, error: 'finding is empty — say what you found, with the exact URL, path, line or value' };
+            const board = ctx && typeof ctx._swarmOf === 'function' ? ctx._swarmOf() : null;
+            if (!board) return { success: false, error: 'no team is working on this task right now — just carry on' };
+            const from = ctx._swarmAgentName || 'agent';
+            const important = args && (args.important === true || args.important === 'true');
+            board.post({ from, kind: 'discovery', text, detail: text });
+            try { if (typeof ctx._onDiscovery === 'function') ctx._onDiscovery(text, from, important); } catch (_) { /* best-effort */ }
+            const snap = board.snapshot();
+            return { success: true, shared: true, teammates: Math.max(0, snap.agents.length - 1), note: important ? 'Shared with the team; more agents will be pointed at it. Carry on with your own part.' : 'Shared with the team. Carry on with your own part.' };
         },
     });
 

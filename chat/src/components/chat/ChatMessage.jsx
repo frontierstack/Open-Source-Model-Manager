@@ -333,7 +333,7 @@ function HandoffTimeline({ rows }) {
     </ol>
     );
 }
-function HandoffRows({ rows }) {
+function HandoffRows({ rows, board }) {
     const [open, setOpen] = useState(true);
     if (!rows.length) return null;
     const label = teamLabel(rows.map(r => r.model), true);
@@ -352,6 +352,7 @@ function HandoffRows({ rows }) {
                 {summary.length > 0 && <span className="msg-turn-totals">{summary.join(' \u00b7 ')}</span>}
             </button>
             {open && <HandoffTimeline rows={rows} />}
+            {open && <TeamBoard entries={board} />}
         </div>
     );
 }
@@ -555,7 +556,53 @@ function ExchangeTimeline({ steps, lead, assistant }) {
     </ol>
     );
 }
-function ExchangePanel({ steps }) {
+// The team board: what each agent found, as it found it, and ‼ discoveries
+// one agent shared with the others. Live from the hand-off state, then from
+// the dispatch chip it was stamped on.
+function teamBoardOf(toolCalls, handoff) {
+    const live = handoff && Array.isArray(handoff.teamBoard) ? handoff.teamBoard : null;
+    if (live && live.length) return live;
+    let best = [];
+    for (const tc of (Array.isArray(toolCalls) ? toolCalls : [])) {
+        if (tc && Array.isArray(tc.teamBoard) && tc.teamBoard.length > best.length) best = tc.teamBoard;
+    }
+    return best;
+}
+function TeamBoard({ entries }) {
+    const [open, setOpen] = useState(false);
+    const list = Array.isArray(entries) ? entries.filter(e => e && e.from) : [];
+    if (!list.length) return null;
+    const disc = list.filter(e => e.kind === 'discovery');
+    const agents = new Set(list.map(e => e.from));
+    const shown = open ? list : [...disc, ...list.filter(e => e.kind !== 'discovery').slice(-4)];
+    const who = (f) => (f === 'lead' ? 'Lead' : f);
+    return (
+        <div className="msg-team-board">
+            <button type="button" className="msg-team-board-head" onClick={() => setOpen(v => !v)} aria-expanded={open}>
+                <span className="msg-team-board-title">Team board</span>
+                <span className="msg-turn-muted">
+                    {list.length} update{list.length === 1 ? '' : 's'} shared between {agents.size} agent{agents.size === 1 ? '' : 's'}
+                    {disc.length ? ` \u00b7 ${disc.length} discover${disc.length === 1 ? 'y' : 'ies'}` : ''}
+                </span>
+                {list.length > shown.length && <span className="msg-turn-muted">{open ? 'show less' : `show all ${list.length}`}</span>}
+            </button>
+            <ul className="msg-team-board-list">
+                {shown.map((e, i) => (
+                    <li key={`${e.at || 0}-${i}`} className="msg-team-board-row" data-kind={e.kind}>
+                        <span className="msg-team-board-from">{e.kind === 'discovery' ? '\u203c ' : ''}{who(e.from)}</span>
+                        <span className="msg-team-board-text">
+                            {e.kind === 'discovery' ? `found: ${e.text}`
+                                : e.kind === 'report' ? `finished: ${e.text}`
+                                    : `${e.tool || 'tool'}${e.target ? ` ${e.target}` : ''} \u2192 ${e.text || 'no output'}`}
+                        </span>
+                    </li>
+                ))}
+            </ul>
+        </div>
+    );
+}
+
+function ExchangePanel({ steps, board }) {
     const [open, setOpen] = useState(true);
     if (!steps.length) return null;
     const { lead, assistant, totals, label } = exchangeSummary(steps);
@@ -574,6 +621,7 @@ function ExchangePanel({ steps }) {
                 {totals.length > 0 && <span className="msg-turn-totals">{totals.join(' \u00b7 ')}</span>}
             </button>
             {open && <ExchangeTimeline steps={steps} lead={lead} assistant={assistant} />}
+            {open && <TeamBoard entries={board} />}
         </section>
     );
 }
@@ -841,7 +889,7 @@ export default React.memo(function ChatMessage({
         if (isStreaming) {
             if (!liveRows.length) return null;
             const a = handoffActors(handoff) || {};
-            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), label: teamLabel([a.lead, a.assistant, ...liveRows.map(r => r.model)], true), body: <HandoffTimeline rows={liveRows} /> };
+            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), label: teamLabel([a.lead, a.assistant, ...liveRows.map(r => r.model)], true), body: <><HandoffTimeline rows={liveRows} /><TeamBoard entries={teamBoardOf(toolCalls, handoff)} /></> };
         }
         const steps = exchangeSteps(toolCalls, review);
         if (!steps.length) return null;
@@ -850,7 +898,7 @@ export default React.memo(function ChatMessage({
         // count is new information (the full totals stay on the timeline).
         const jobs = steps.reduce((n, st) => n + (st.jobs || []).length, 0);
         const totals = jobs ? [`${jobs} task${jobs === 1 ? '' : 's'} delegated`] : [];
-        return { lead, assistant, totals, label, body: <ExchangeTimeline steps={steps} lead={lead} assistant={assistant} /> };
+        return { lead, assistant, totals, label, body: <><ExchangeTimeline steps={steps} lead={lead} assistant={assistant} /><TeamBoard entries={teamBoardOf(toolCalls, null)} /></> };
     })();
     const answerText = notesLayout ? split.answer : displayContent;
 
@@ -1081,7 +1129,7 @@ export default React.memo(function ChatMessage({
                         the primary runs two background jobs" is visible
                         instead of reading as a single silent model. */}
                     {isStreaming && handoffActive && !notesLayout && liveRows.length > 0 && (
-                        <HandoffRows rows={liveRows} />
+                        <HandoffRows rows={liveRows} board={teamBoardOf(toolCalls, handoff)} />
                     )}
 
                     {/* Working notes → divider → answer. On a two-model turn the
@@ -1328,7 +1376,7 @@ export default React.memo(function ChatMessage({
                         main body above (see ChartBlock pass) — this strip
                         is the transparency footer. */}
                     {!isUser && !bodyCollapsed && !isStreaming && !notesLayout && (
-                        <ExchangePanel steps={exchangeSteps(toolCalls, review)} />
+                        <ExchangePanel steps={exchangeSteps(toolCalls, review)} board={teamBoardOf(toolCalls, null)} />
                     )}
 
                     {!isUser && !bodyCollapsed && !notesLayout && Array.isArray(toolCalls) && toolCalls.length > 0 && (() => {

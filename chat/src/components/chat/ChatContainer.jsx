@@ -334,6 +334,7 @@ function buildNativeChipEntries(streamingToolCalls) {
             // ask_assistant only: the background jobs this call dispatched,
             // each with the model that ran it, its tool calls and duration.
             assistantJobs: Array.isArray(tc.assistantJobs) && tc.assistantJobs.length ? tc.assistantJobs : undefined,
+            teamBoard: Array.isArray(tc.teamBoard) && tc.teamBoard.length ? tc.teamBoard : undefined,
             // delegate: the worker agents' live progress (tool calls, draft
             // preview) and their compact final results, so the chip can show
             // what each agent did after the message commits.
@@ -994,8 +995,16 @@ export default function ChatContainer({
             byChip.get(id).push(j);
         }
         for (const [id, list] of byChip) patchStreamingToolCall(id, { assistantJobs: list });
+        // The team board (who found what) rides on the turn's first dispatch
+        // chip so it survives the commit, and on the live hand-off rows.
+        const board = Array.isArray(parsed.board) ? parsed.board : null;
+        if (board) {
+            const boardChip = parsed.toolCallId || parsed.tool_call_id || (byChip.size ? [...byChip.keys()][0] : null);
+            if (boardChip) patchStreamingToolCall(boardChip, { teamBoard: board });
+        }
         patchStreamingHandoff({
             jobs,
+            ...(board ? { teamBoard: board } : {}),
             ...(parsed.model ? { assistant: parsed.model } : {}),
             ...(parsed.from ? { lead: parsed.from } : {}),
         });

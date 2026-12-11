@@ -881,7 +881,7 @@ function buildReportSalvageTask({ task, evidence, partial = '' }) {
 // called ask_assistant again (it even blocked on await_assistant for 188 s),
 // so "delegation is continuous" was only ever true in the prompt. Each time a
 // batch lands, the ASSISTANT reads what came back and proposes the next jobs.
-function buildFollowUpLegworkTask({ userText, leadModel, jobs = [], leadSteps = [], plan = [], maxJobs = 3, context = '' }) {
+function buildFollowUpLegworkTask({ userText, leadModel, jobs = [], leadSteps = [], plan = [], maxJobs = 3, context = '', discoveries = [], swarm = false, finished = '' }) {
     const done = jobs.slice(-12).map((j) => {
         const head = String(j.answer || '').replace(/\s+/g, ' ').trim().slice(0, 420);
         return `- ${j.name}: ${String(j.task || '').slice(0, 200)} → ${j.status}${head ? ` — result: ${head}` : ''}`;
@@ -891,7 +891,12 @@ function buildFollowUpLegworkTask({ userText, leadModel, jobs = [], leadSteps = 
     return [
         `${leadModel || 'The main model'} is still working on the request below. You have been running background jobs for it; their results are summarised underneath.`,
         `Propose the NEXT background jobs (at most ${maxJobs}) ONLY if the answer to the user's question still has a gap: a fact the results left open, or two results that contradict each other and need a third source. Each job must answer part of THE USER'S question — never a side topic the results happened to mention (a tool, a library or a product one report named in passing), never a check of code or text the main model is writing, and never a repeat of a job already done or a step the main model already took.`,
-        'Most of the time the answer is `- none`: say so rather than inventing work.',
+        ...(discoveries.length
+            ? ['A TEAMMATE FOUND SOMETHING THE TEAM SHOULD CONVERGE ON:', ...discoveries.map(d => `- ${d.from}: ${String(d.text).slice(0, 500)}`),
+                `Propose jobs that dig into THIS from different angles (confirm it, trace its cause or source, find what else it affects, check related places) — up to ${maxJobs}, each a different angle, each naming the exact URL/path/line from the finding.`]
+            : swarm
+                ? [`SWARM MODE: the agents work as one team. If the reports surfaced a LEAD the answer would be stronger for following — a specific name, cause, file, line, URL, version or claim — propose jobs that dig into it from different angles (up to ${maxJobs}). Otherwise \`- none\`.`]
+                : ['Most of the time the answer is `- none`: say so rather than inventing work.']),
         LEGWORK_RULE,
         JOB_RULE,
         ...(context ? ['', 'THE CONVERSATION SO FAR (context only):', context] : []),
@@ -906,11 +911,22 @@ function buildFollowUpLegworkTask({ userText, leadModel, jobs = [], leadSteps = 
         'STEPS THE MAIN MODEL ALREADY TOOK:',
         ...(steps.length ? steps : ['- none recorded']),
         '',
-        'Reply with ONLY this section, nothing else:',
+        `First, one line telling the OTHER agents the most important NEW thing ${finished ? `"${finished}" just found` : 'the latest report found'} that changes or focuses their work — exact name, URL, path, line or value — or "none":`,
+        'FOUND: <one sentence> (or FOUND: none)',
+        'Then this section:',
         'LEGWORK',
         '- <short name>: <one-line brief saying exactly what to find or do and what to report back>',
         'If nothing would help, reply exactly: LEGWORK\n- none',
     ].join('\n');
+}
+
+// The FOUND line of a follow-up proposal (null for "none" / missing).
+function parseFoundLine(text) {
+    const m = String(text || '').replace(/\*\*/g, '').match(/^\s*FOUND\s*:\s*(.+)$/mi);
+    if (!m) return null;
+    const t = m[1].trim().replace(/^["'`]|["'`]$/g, '');
+    if (!t || /^(none|n\/a|nothing|no(?:thing)? new)\b/i.test(t) || t.length < 12) return null;
+    return t.slice(0, 500);
 }
 
 const JOB_STOP = new Set('the a an and or of to for in on at by with from is are be it its this that what which find report back current latest check verify get look up'.split(' '));
@@ -1153,7 +1169,7 @@ function buildJobBrief({ job, goal, plan = [], siblings = [], findings = [], lea
     if (others.length) L.push('', 'OTHER JOBS COVER THESE (do not repeat them):', ...others.map(sb => `- ${sb.name}${sb.task ? `: ${String(sb.task).slice(0, 140)}` : ''}${sb.status === 'done' ? ' (done)' : ' (in progress)'}`));
     const found = findings.filter(f => f && f.text).slice(-4);
     if (found.length) L.push('', 'ALREADY FOUND (build on it, do not re-find it):', ...found.map(f => `- ${f.name ? `${f.name}: ` : ''}${String(f.text).replace(/\s+/g, ' ').trim().slice(0, 300)}`));
-    L.push('', 'TEAMWORK: the other jobs run AT THE SAME TIME as you. Between your steps you get [TEAM BOARD] notes with what they just found — use them, never redo a read or search listed there (an identical call returns the shared result anyway), and keep to your own part.');
+    L.push('', `TEAMWORK: you are the "${job.name}" agent; the other jobs run AT THE SAME TIME as you toward the same goal. Between your steps you get [TEAM BOARD] notes with what they just found — use them, never redo a read or search listed there (an identical call returns the shared result anyway), and keep to your own part unless a ‼ FOUND entry changes what matters. When you find something the others should act on, call share_finding at once (important=true if the team should converge on it).`);
     L.push('', 'YOUR JOB:', String(job.task || '').trim().slice(0, 1500));
     L.push('', 'Report format: 3-10 bullets of facts with a source for each (URL or file path), then one line on anything you could not confirm. Only what THIS job asked for — no introduction, no advice on the rest of the request.');
     return L.join('\n');
@@ -1408,6 +1424,7 @@ function buildLeadPrelude({ assistantModel, maxParallel, artifact = false, userA
         ...(artifact ? ['THIS TURN ANALYSES SUPPLIED FILES: once they are extracted or listed, keep the overall picture and the write-up for yourself and hand the independent parts (each named by its /workspace path) to the assistant in ONE ask_assistant call, then carry on with your own part.'] : []),
         'DO NOT hand off: the answer, the design or the code (that is your job); anything that needs output you have not written yet (it cannot read a file you have not created); or a single step — one page, one file, one command is faster done yourself than as a background job.',
         'GOOD JOBS: one subject each, written as a complete brief — what to find or do, where to look (URLs, paths), and what to report (the facts, with their URLs). The assistant sees only the brief, never this conversation. Dispatch everything you will need at the START in one ask_assistant call, then carry on with your own part. Do not search for what a running job is already finding, and call `await_assistant` only when you have nothing left to write without its result.',
+        'YOUR TEAM WORKS IN PARALLEL WITH YOU: give every agent its own ROLE toward the goal — a different part of the same file, page or repo, a different question, or a different angle (find, verify, analyse) — and dispatch them together. Their findings stream into your context as [LIVE FROM YOUR AGENTS] notes while they work: use them at once and keep going, never re-read what they read, never wait idle. When one posts ‼ FOUND, decide whether the team should converge on it; if so, hand out the follow-up angles with ask_assistant. Use share_finding yourself to tell the running agents something that changes their work (a correction, the real target, a part already done).',
         'WHEN A REPORT LANDS, use it as it stands — do not re-fetch or re-check what it already covers unless two reports conflict or it says it could not find something. Delegation continues only while it is needed: if a report leaves a gap the answer cannot do without, hand that gap over and carry on; do not dispatch jobs just to add depth or detail nobody asked for, and never invent work to keep the assistant busy.',
     ].join(' ');
 }
@@ -1435,6 +1452,7 @@ function buildJobPartnerLine({ partnerModel, maxJobs }) {
 }
 
 module.exports = {
+    parseFoundLine,
     alreadyExtractedArchive,
     isDegenerateTask,
     coveredByLeadStep,
