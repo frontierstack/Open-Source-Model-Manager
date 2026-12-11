@@ -30362,8 +30362,8 @@ function teamBoardFeed(jobs, max = 14) {
         return b.since(jobs._boardFrom || 0).filter(e => e.kind !== 'task').slice(-max).map(e => ({
             from: e.from, kind: e.kind, at: e.at,
             ...(e.tool ? { tool: e.tool } : {}),
-            ...(e.target ? { target: String(e.target).slice(0, 90) } : {}),
-            text: String(e.text || '').slice(0, e.kind === 'discovery' ? 300 : 160),
+            ...(e.target ? { target: String(e.target).slice(0, 240) } : {}),
+            text: String(e.text || '').slice(0, e.kind === 'discovery' ? 600 : e.kind === 'report' ? 700 : 400),
         }));
     } catch (_) { return []; }
 }
@@ -30372,7 +30372,12 @@ function teamGoals(jobs) {
         const b = jobs && jobs._board;
         if (!b) return [];
         const since = (jobs._boardCtx && jobs._boardCtx._turnStartAt) || 0;
-        return b.taskList({ since }).filter(t => t.status !== 'dropped' || t.result).slice(-20);
+        // Each goal carries its agent's model and timing, so the chat can say
+        // who is on it and for how long.
+        return b.taskList({ since }).filter(t => t.status !== 'dropped' || t.result).slice(-20).map((t) => {
+            const job = t.jobId ? jobs.get(t.jobId) : null;
+            return { ...t, ...(job && job.model ? { model: job.model } : {}), ...(job && typeof job.calls === 'number' ? { calls: job.calls } : {}) };
+        });
     } catch (_) { return []; }
 }
 function assistantProgressFrame(jobs, model, toolCallId) {

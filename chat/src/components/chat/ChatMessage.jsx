@@ -352,7 +352,7 @@ function HandoffRows({ rows, board, goals }) {
                 {summary.length > 0 && <span className="msg-turn-totals">{summary.join(' \u00b7 ')}</span>}
             </button>
             {open && <HandoffTimeline rows={rows} />}
-            {open && <TeamBoard entries={board} goals={goals} />}
+            {open && <TeamBoard entries={board} goals={goals} live />}
         </div>
     );
 }
@@ -577,69 +577,161 @@ function teamGoalsOf(toolCalls, handoff) {
     }
     return best;
 }
-function TeamGoals({ goals }) {
+// "Qwen4-35B-A3B-2" → "Qwen4-35B-A3B · copy 2"
+function agentModelLabel(name) {
+    const n = String(name || '');
+    if (!n) return '';
+    const copy = (n.match(/-(\d+)$/) || [])[1];
+    return `${shortModel(copy ? n.slice(0, -copy.length - 1) : n)}${copy ? ` · copy ${copy}` : ''}`;
+}
+function fmtClock(ms) {
+    if (!(ms > 0)) return '';
+    const s = Math.round(ms / 1000);
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
+}
+// The team's goal list: what is being worked on, by which agent, what is
+// waiting for a free agent, and what got done (with its result). `compact`
+// is the live strip shown above the folded notes while a turn runs.
+function TeamGoals({ goals, live = false, compact = false }) {
     const list = (Array.isArray(goals) ? goals : []).filter(g => g && g.title);
+    const [showDone, setShowDone] = useState(!compact);
+    const [showDropped, setShowDropped] = useState(false);
+    const [, setTick] = useState(0);
+    const working = list.filter(g => g.status === 'claimed');
+    React.useEffect(() => {
+        if (!live || !working.length) return undefined;
+        const t = setInterval(() => setTick(x => x + 1), 1000);
+        return () => clearInterval(t);
+    }, [live, working.length]);
     if (!list.length) return null;
-    const done = list.filter(g => g.status === 'done').length;
-    const shown = list.filter(g => g.status !== 'dropped' || g.result);
+    const waiting = list.filter(g => g.status === 'open');
+    const done = list.filter(g => g.status === 'done');
+    const dropped = list.filter(g => g.status === 'dropped');
+    const total = list.length - dropped.length;
+    const pct = Math.round((done.length / Math.max(1, total)) * 100);
+    const now = Date.now();
+    const addedBy = (g) => (g.by && g.by !== 'lead' && g.by !== g.owner ? `added by ${g.by}` : '');
+    const row = (g) => {
+        const agent = agentModelLabel(g.model);
+        let meta = [];
+        if (g.status === 'claimed') meta = [agent ? `${agent} is on it` : 'an agent is on it', live && g.claimedAt ? `working ${fmtClock(now - g.claimedAt)}` : '', addedBy(g)];
+        else if (g.status === 'open') meta = ['waiting for a free agent', addedBy(g)];
+        else if (g.status === 'done') meta = [agent ? `done by ${agent}` : 'done', g.claimedAt && g.doneAt ? `in ${fmtClock(g.doneAt - g.claimedAt)}` : '', addedBy(g)];
+        else meta = [addedBy(g)];
+        return (
+            <li key={g.id} className="team-goal" data-status={g.status}>
+                <span className="team-goal-mark" aria-hidden="true">{g.status === 'done' ? '✓' : g.status === 'dropped' ? '–' : ''}</span>
+                <div className="team-goal-body">
+                    <div className="team-goal-title">{g.title}</div>
+                    {g.status === 'done' && g.result && <div className="team-goal-result">{g.result}</div>}
+                    {g.status === 'dropped' && g.result && <div className="team-goal-result">{g.result}</div>}
+                    {meta.filter(Boolean).length > 0 && <div className="team-goal-meta">{meta.filter(Boolean).join(' · ')}</div>}
+                </div>
+            </li>
+        );
+    };
+    const section = (label, items, key) => items.length > 0 && (
+        <div className="team-goal-section" key={key}>
+            <div className="team-goal-section-label">{label} <span>{items.length}</span></div>
+            <ul className="team-goal-list">{items.map(row)}</ul>
+        </div>
+    );
     return (
-        <div className="msg-team-goals">
-            <div className="msg-team-goals-head">
-                <span className="msg-team-board-title">Team goals</span>
-                <span className="msg-turn-muted">{done}/{list.filter(g => g.status !== 'dropped').length} done</span>
-                <span className="msg-team-goals-bar" aria-hidden="true"><i style={{ width: `${Math.round((done / Math.max(1, list.filter(g => g.status !== 'dropped').length)) * 100)}%` }} /></span>
+        <div className={`team-goals${compact ? ' team-goals--compact' : ''}`}>
+            <div className="team-goals-head">
+                <span className="team-goals-title">{live && <i className="team-live-dot" aria-hidden="true" />}Team goals</span>
+                <span className="team-goals-count">{done.length} of {total} done</span>
+                <span className="team-goals-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} /></span>
             </div>
-            <ul className="msg-team-goals-list">
-                {shown.map(g => (
-                    <li key={g.id} className="msg-team-goal" data-status={g.status}>
-                        <span className="msg-team-goal-box" aria-label={g.status}>{g.status === 'done' ? '\u2713' : g.status === 'claimed' ? '' : g.status === 'dropped' ? '\u2013' : ''}</span>
-                        <span className="msg-team-goal-title">{g.title}</span>
-                        <span className="msg-team-goal-meta">
-                            {g.status === 'claimed' ? (g.owner && !String(g.title).startsWith(g.owner) && !String(g.owner).startsWith(g.title) ? `${g.owner} is on it` : 'an agent is on it') : ''}
-                            {g.status === 'open' ? 'waiting for a free agent' : ''}
-                            {g.status === 'done' && g.result ? g.result : ''}
-                            {g.status === 'dropped' && g.result ? `dropped: ${g.result}` : ''}
-                            {g.by && g.by !== 'lead' && g.status !== 'done' && g.by !== g.owner ? ` \u00b7 added by ${g.by}` : ''}
-                        </span>
-                    </li>
-                ))}
-            </ul>
+            {section('In progress', working, 'w')}
+            {section('Waiting for a free agent', waiting, 'q')}
+            {done.length > 0 && (showDone ? section('Done', done, 'd') : (
+                <button type="button" className="team-goal-more" onClick={() => setShowDone(true)}>{'✓'} {done.length} done — show</button>
+            ))}
+            {dropped.length > 0 && (showDropped ? section('Dropped', dropped, 'x') : (
+                <button type="button" className="team-goal-more" onClick={() => setShowDropped(true)}>{dropped.length} dropped — show</button>
+            ))}
         </div>
     );
 }
-function TeamBoard({ entries, goals }) {
+
+// One readable label for what a board entry did.
+function hostPath(u) {
+    try { const x = new URL(u); const p = x.pathname.replace(/\/$/, ''); return `${x.hostname.replace(/^www\./, '')}${p.length > 32 ? `${p.slice(0, 30)}…` : p}`; } catch (_) { return String(u || ''); }
+}
+function boardAction(e) {
+    if (e.kind === 'discovery') return 'Found';
+    if (e.kind === 'report') return 'Finished';
+    const t = String(e.target || '');
+    const isUrl = /^https?:\/\//i.test(t);
+    const clip = (v, n = 60) => (v.length > n ? `${v.slice(0, n - 1)}…` : v);
+    switch (e.tool) {
+        case 'web': case 'fetch_url': return isUrl ? `Read ${hostPath(t)}` : `Searched “${clip(t)}”`;
+        case 'web_search': return `Searched “${clip(t)}”`;
+        case 'read_file': case 'head_file': case 'tail_file': return `Read ${clip(t.split('/').pop() || t, 50)}`;
+        case 'grep_code': return `Searched code for ${clip(t)}`;
+        case 'list_directory': return `Listed ${clip(t.split('/').filter(Boolean).pop() || t, 40)}`;
+        default: return `${String(e.tool || 'Tool').replace(/_/g, ' ')}${t ? ` ${clip(isUrl ? hostPath(t) : t, 50)}` : ''}`;
+    }
+}
+function BoardEntry({ e }) {
+    const [open, setOpen] = useState(false);
+    const text = String(e.text || '').replace(/\s+/g, ' ').trim();
+    const long = text.length > 220;
+    return (
+        <li className="team-feed-item" data-kind={e.kind}>
+            <div className="team-feed-line">
+                <span className="team-feed-agent">{e.from === 'lead' ? 'Lead' : e.from}</span>
+                <span className="team-feed-action">{boardAction(e)}</span>
+            </div>
+            {text && (
+                <div className={`team-feed-text${long && !open ? ' is-clamped' : ''}`}>{text}</div>
+            )}
+            {long && <button type="button" className="team-feed-toggle" onClick={() => setOpen(v => !v)}>{open ? 'less' : 'more'}</button>}
+        </li>
+    );
+}
+function TeamBoard({ entries, goals, live = false }) {
     const [open, setOpen] = useState(false);
     const list = Array.isArray(entries) ? entries.filter(e => e && e.from && e.kind !== 'task') : [];
-    if (!list.length) return <TeamGoals goals={goals} />;
     const disc = list.filter(e => e.kind === 'discovery');
+    const feed = list.filter(e => e.kind !== 'discovery');
     const agents = new Set(list.map(e => e.from));
-    const shown = open ? list : [...disc, ...list.filter(e => e.kind !== 'discovery').slice(-4)];
-    const who = (f) => (f === 'lead' ? 'Lead' : f);
+    const shownFeed = open ? feed : feed.slice(-4);
     return (
         <>
-        <TeamGoals goals={goals} />
-        <div className="msg-team-board">
-            <button type="button" className="msg-team-board-head" onClick={() => setOpen(v => !v)} aria-expanded={open}>
-                <span className="msg-team-board-title">Team board</span>
-                <span className="msg-turn-muted">
-                    {list.length} update{list.length === 1 ? '' : 's'} shared between {agents.size} agent{agents.size === 1 ? '' : 's'}
-                    {disc.length ? ` \u00b7 ${disc.length} discover${disc.length === 1 ? 'y' : 'ies'}` : ''}
-                </span>
-                {list.length > shown.length && <span className="msg-turn-muted">{open ? 'show less' : `show all ${list.length}`}</span>}
-            </button>
-            <ul className="msg-team-board-list">
-                {shown.map((e, i) => (
-                    <li key={`${e.at || 0}-${i}`} className="msg-team-board-row" data-kind={e.kind}>
-                        <span className="msg-team-board-from">{e.kind === 'discovery' ? '\u203c ' : ''}{who(e.from)}</span>
-                        <span className="msg-team-board-text">
-                            {e.kind === 'discovery' ? `found: ${e.text}`
-                                : e.kind === 'report' ? `finished: ${e.text}`
-                                    : `${e.tool || 'tool'}${e.target ? ` ${e.target}` : ''} \u2192 ${e.text || 'no output'}`}
-                        </span>
-                    </li>
-                ))}
-            </ul>
-        </div>
+            <TeamGoals goals={goals} live={live} />
+            {list.length > 0 && (
+                <div className="team-board">
+                    <div className="team-board-head">
+                        <span className="team-goals-title">Shared findings</span>
+                        <span className="team-goals-count">{list.length} from {agents.size} agent{agents.size === 1 ? '' : 's'}{disc.length ? ` · ${disc.length} key finding${disc.length === 1 ? '' : 's'}` : ''}</span>
+                    </div>
+                    {disc.length > 0 && (
+                        <ul className="team-discoveries">
+                            {disc.map((e, i) => (
+                                <li key={`d${e.at || 0}-${i}`} className="team-discovery">
+                                    <div className="team-discovery-label">Key finding · shared by {e.from === 'lead' ? 'the lead' : e.from}</div>
+                                    <div className="team-discovery-text">{e.text}</div>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                    {feed.length > 0 && (
+                        <>
+                            <ul className="team-feed">
+                                {shownFeed.map((e, i) => <BoardEntry key={`${e.at || 0}-${i}`} e={e} />)}
+                            </ul>
+                            {feed.length > shownFeed.length && (
+                                <button type="button" className="team-goal-more" onClick={() => setOpen(true)}>Show all {feed.length} updates</button>
+                            )}
+                            {open && feed.length > 4 && (
+                                <button type="button" className="team-goal-more" onClick={() => setOpen(false)}>Show fewer</button>
+                            )}
+                        </>
+                    )}
+                </div>
+            )}
         </>
     );
 }
@@ -931,7 +1023,7 @@ export default React.memo(function ChatMessage({
         if (isStreaming) {
             if (!liveRows.length) return null;
             const a = handoffActors(handoff) || {};
-            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), label: teamLabel([a.lead, a.assistant, ...liveRows.map(r => r.model)], true), body: <><HandoffTimeline rows={liveRows} /><TeamBoard entries={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} /></> };
+            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), label: teamLabel([a.lead, a.assistant, ...liveRows.map(r => r.model)], true), body: <><HandoffTimeline rows={liveRows} /><TeamBoard entries={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} live /></> };
         }
         const steps = exchangeSteps(toolCalls, review);
         if (!steps.length) return null;
@@ -1177,6 +1269,12 @@ export default React.memo(function ChatMessage({
                     {/* Working notes → divider → answer. On a two-model turn the
                         exchange lives INSIDE the notes card (user: "combine the
                         two models working and the working notes into one"). */}
+                    {/* Live team goals stay visible while the notes are folded, so
+                        goals being claimed, ticked off and picked up by the next
+                        free agent can be watched as it happens. */}
+                    {isStreaming && notesLayout && !bodyCollapsed && !notesOpen && teamGoalsOf(toolCalls, handoff).length > 0 && (
+                        <TeamGoals goals={teamGoalsOf(toolCalls, handoff)} live compact />
+                    )}
                     {notesLayout && !bodyCollapsed && (
                         <WorkingNotes
                             segments={split.segments}

@@ -190,7 +190,7 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
         const dup = findTask(ttl);
         if (dup && dup.status !== 'dropped') return dup;
         const t = { id: `g${++taskSeq}`, title: ttl, detail: String(detail || '').trim().slice(0, 1500), by: String(by).slice(0, 60),
-            owner: owner ? String(owner).slice(0, 60) : null, jobId, status: owner ? 'claimed' : 'open', result: '', attempts: owner ? 1 : 0, createdAt: Date.now(), doneAt: null };
+            owner: owner ? String(owner).slice(0, 60) : null, jobId, status: owner ? 'claimed' : 'open', result: '', attempts: owner ? 1 : 0, createdAt: Date.now(), claimedAt: owner ? Date.now() : null, doneAt: null };
         tasks.set(t.id, t);
         touch(t, 'added goal', by);
         return t;
@@ -198,7 +198,7 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
     function claimTask(ref, owner, jobId = null) {
         const t = findTask(ref);
         if (!t || t.status === 'done' || t.status === 'dropped') return null;
-        t.owner = String(owner || '').slice(0, 60); t.jobId = jobId; t.status = 'claimed'; t.attempts += 1;
+        t.owner = String(owner || '').slice(0, 60); t.jobId = jobId; t.status = 'claimed'; t.attempts += 1; t.claimedAt = Date.now();
         touch(t, 'took goal', owner);
         return t;
     }
@@ -228,7 +228,7 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
     }
     function taskList({ since = 0 } = {}) {
         return [...tasks.values()].filter(t => t.createdAt >= since || t.status === 'open' || t.status === 'claimed')
-            .map(t => ({ id: t.id, title: t.title, status: t.status, by: t.by, owner: t.owner, result: t.result }));
+            .map(t => ({ id: t.id, title: t.title, status: t.status, by: t.by, owner: t.owner, result: t.result, jobId: t.jobId || null, createdAt: t.createdAt, claimedAt: t.claimedAt || null, doneAt: t.doneAt || null }));
     }
     function openTasks() { return [...tasks.values()].filter(t => t.status === 'open'); }
     function activeTasks() { return [...tasks.values()].filter(t => t.status === 'open' || t.status === 'claimed'); }
