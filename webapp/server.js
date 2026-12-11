@@ -20760,7 +20760,12 @@ async function ensureTemplateInfo(inst, ms = 1500) {
     if (c) return c;
     return Promise.race([fetchTemplateInfo(inst), new Promise((r) => setTimeout(() => r(null), ms))]);
 }
-function templateEffortsFor(inst) { const i = cachedTemplateInfo(inst); return i ? i.efforts : null; }
+function templateEffortsFor(inst) {
+    const i = cachedTemplateInfo(inst);
+    if (i && i.efforts) return i.efforts;
+    // Engines with no /props (Strata): the family's known template levels.
+    return reasoningEffort.knownTemplateEfforts(inst && (inst.modelName || inst.name || inst.containerName));
+}
 // Did this instance's chat template opt into preserving past reasoning only
 // when `preserve_thinking` is explicitly true (the 14B's Unsloth template)?
 // Only those need the flag; a template that already defaults to preserving

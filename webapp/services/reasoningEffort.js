@@ -49,7 +49,8 @@ const HINTS = {
 
 const NATIVE_RE = /gpt[-_ ]?oss/i;
 const TOGGLE_RE = new RegExp([
-    'qwen\\s?3', 'qwen-?3', 'qwq',
+    // Qwen3 and every later generation (Qwen4 …) — not Qwen2.
+    'qwen\\s?-?(?:[3-9]|[1-9]\\d)', 'qwq',
     'glm[-_ ]?(?:4|5)', 'glm4', 'glm5',
     'deepseek[-_ ]?v3\\.[1-9]', 'deepseek[-_ ]?v3\\.\\d', 'deepseek[-_ ]?r1', 'deepseek[-_ ]?v3(?:$|[-_ ])',
     'nemotron', 'granite', 'minimax[-_ ]?m2', 'kimi[-_ ]?k2', 'smollm3', 'exaone[-_ ]?4',
@@ -148,7 +149,19 @@ function reconcileThinkingKwargs(kw, levels) {
  * @param {boolean} [o.loadedThinkingOff]  instance loaded with reasoning off (LLAMA_REASONING=off)
  * @param {function} [o.supportsNoThinkPrefix]  server.js modelSupportsNoThinkPrefix (default: local copy)
  */
+// Efforts a model family's chat template is known to accept, for engines that
+// do not expose their template (Strata has no /props): Qwen4's template takes
+// reasoning_effort xhigh/high/low/off and RAISES on medium.
+const KNOWN_TEMPLATE_EFFORTS = [
+    { re: /qwen\s?-?4/i, levels: ['off', 'low', 'high', 'xhigh'] },
+];
+function knownTemplateEfforts(modelName) {
+    const hit = KNOWN_TEMPLATE_EFFORTS.find(k => k.re.test(String(modelName || '')));
+    return hit ? hit.levels.slice() : null;
+}
+
 function buildEffortDirectives({ effort, modelName, backend, loadedThinkingOff = false, supportsNoThinkPrefix, templateEfforts = null } = {}) {
+    if (!(Array.isArray(templateEfforts) && templateEfforts.length)) templateEfforts = knownTemplateEfforts(modelName);
     const requested = normalizeEffort(effort);
     const levels = Array.isArray(templateEfforts) && templateEfforts.length ? templateEfforts : null;
     const support = levels ? 'template' : detectEffortSupport(modelName);
@@ -230,6 +243,7 @@ function describeDirectives(d) {
 }
 
 module.exports = {
+    knownTemplateEfforts,
     normalizeEffort,
     detectEffortSupport,
     parseTemplateEfforts,
