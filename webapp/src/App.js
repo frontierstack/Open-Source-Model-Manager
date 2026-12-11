@@ -1311,6 +1311,28 @@ const App = () => {
             .catch(error => showSnackbar(`Failed to fetch models: ${error.message}`, 'error'));
     };
 
+    // Library card: start another copy of a running single-card Strata model
+    // on the next free GPU (POST /api/engines/strata/load {copyOf}).
+    const [copyStarting, setCopyStarting] = useState(null);
+    const handleRunCopy = async (name) => {
+        setCopyStarting(name);
+        try {
+            const r = await fetch('/api/engines/strata/load', {
+                method: 'POST', credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ copyOf: name }),
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+            showSnackbar(`Starting ${d.name} on another GPU — it is ready in about 2 minutes`, 'success');
+            fetchInstances();
+        } catch (e) {
+            showSnackbar(`Could not start another copy: ${e.message}`, 'error');
+        } finally {
+            setCopyStarting(null);
+        }
+    };
+
     const fetchInstances = async () => {
         try {
             const [llamacppRes, sglangRes, enginesRes] = await Promise.allSettled([
@@ -9496,6 +9518,9 @@ console.log(chip);`
                                                         // Qwen3.8-Flash-Next-Q2_0 runs as Qwen3.8-Flash-Next).
                                                         const engineInstance = liveInstances.find(i => (i.backend === 'strata' || i.backend === 'vllm') && model.name.startsWith(i.name));
                                                         const isRunning = !isCrashed && (model.loadedIn === 'sglang' || model.loadedIn === 'llamacpp' || !!engineInstance);
+                                                        // Copies of a single-card Strata model (one per GPU).
+                                                        const engineCopies = engineInstance ? liveInstances.filter(i => i.backend === engineInstance.backend && (i.name === engineInstance.name || new RegExp(`^${engineInstance.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d+$`).test(i.name))).length : 0;
+                                                        const canCopy = !!(engineInstance && engineInstance.backend === 'strata' && engineInstance.config && engineInstance.config.singleCard && !isCrashed);
                                                         const isLoading = model.status.includes('Starting') || model.status.includes('Loading');
                                                         // Interrupted / truncated download: never let it look healthy.
                                                         const ds = model.downloadState || {};
@@ -9576,6 +9601,21 @@ console.log(chip);`
                                                                                         </span>
                                                                                     </Tooltip>
                                                                                 )}
+                                                                                {canCopy && (
+                                                                                    <Tooltip title="Run another copy on the next free GPU (4 more agent slots)">
+                                                                                        <span>
+                                                                                            <IconButton
+                                                                                                size="small"
+                                                                                                onClick={() => handleRunCopy(engineInstance.name)}
+                                                                                                disabled={copyStarting === engineInstance.name}
+                                                                                                sx={{ color: 'primary.main' }}
+                                                                                                aria-label="Run another copy"
+                                                                                            >
+                                                                                                {copyStarting === engineInstance.name ? <CircularProgress size={16} /> : <AddIcon fontSize="small" />}
+                                                                                            </IconButton>
+                                                                                        </span>
+                                                                                    </Tooltip>
+                                                                                )}
                                                                                 <Tooltip title="Delete Model">
                                                                                     <IconButton
                                                                                         size="small"
@@ -9624,7 +9664,7 @@ console.log(chip);`
                                                                                 </Tooltip>
                                                                             ) : (
                                                                                 <Chip
-                                                                                    label={engineInstance && !isCrashed ? `Running in ${engineInstance.backend === 'strata' ? 'Strata' : 'vLLM'}` : model.status}
+                                                                                    label={engineInstance && !isCrashed ? `Running in ${engineInstance.backend === 'strata' ? 'Strata' : 'vLLM'}${engineCopies > 1 ? ` ×${engineCopies}` : ''}` : model.status}
                                                                                     size="small"
                                                                                     color={
                                                                                         isRunning ? 'success' :

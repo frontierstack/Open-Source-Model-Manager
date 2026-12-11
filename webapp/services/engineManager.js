@@ -331,7 +331,24 @@ function create(deps) {
         }
     }
 
+    // The size key of a running instance (its config keeps the size LABEL).
+    function sizeKeyForLabel(label) {
+        const l = String(label || '').toLowerCase();
+        return Object.keys(router.FLASH_NEXT_SIZES).find(k => String(router.FLASH_NEXT_SIZES[k].label || '').toLowerCase() === l
+            || String(router.FLASH_NEXT_SIZES[k].model || '').toLowerCase() === l) || null;
+    }
+
     async function createStrataInstance(opts = {}) {
+        // "Run another copy" of a running single-card instance: same settings,
+        // next free card.
+        if (opts.copyOf) {
+            const src = modelInstances.get(String(opts.copyOf));
+            if (!src || src.backend !== 'strata') { const e = new Error(`No running Strata instance named ${opts.copyOf}`); e.statusCode = 404; throw e; }
+            const c = src.config || {};
+            const key = sizeKeyForLabel(c.strataSize);
+            if (!key || !router.FLASH_NEXT_SIZES[key].singleCard) { const e = new Error(`${opts.copyOf} uses every GPU, so a second copy cannot run beside it.`); e.statusCode = 400; throw e; }
+            opts = { size: key, context: c.contextSize, parallel: c.parallelSlots, kv: c.kv, contextShift: c.contextShift !== false, compressMemory: c.compressMemory === true };
+        }
         const sizeKey = String(opts.size || 'q2_0').toLowerCase();
         const size = router.FLASH_NEXT_SIZES[sizeKey];
         if (!size) { const e = new Error(`Unknown size: ${opts.size}`); e.statusCode = 400; throw e; }
@@ -449,7 +466,7 @@ function create(deps) {
             },
         });
         await container.start();
-        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataFamily: family, kv, tune, engineSettings: settings, contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
+        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, singleCard: !!size.singleCard, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataFamily: family, kv, tune, engineSettings: settings, contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
         setKey(instanceNetAlias(containerName), port, apiKey);
         await registerInstance(name, container, { containerName, port, config, backend: 'strata' });
         broadcast({ type: 'log', message: `[Strata] starting ${name} (${size.label}, ${context} context) on port ${port}. The first start downloads about ${size.downloadGiB} GB and prepares the model, which can take a long time.` });
@@ -547,7 +564,7 @@ function create(deps) {
             const port = parseInt(get('STRATA_PORT') || get('PORT') || '8080', 10);
             const key = get('API_KEY');
             if (key) setKey(instanceNetAlias(containerName), port, key);
-            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataPreset: get('PRESET') || 'docker', strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
+            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataPreset: get('PRESET') || 'docker', singleCard: !!((router.FLASH_NEXT_SIZES[sizeKeyForLabel(get('MODELSERVER_STRATA_SIZE') || get('MODEL'))] || {}).singleCard), strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
         }
         const port = parseInt(get('VLLM_PORT') || '8000', 10);
         const len = parseInt(get('VLLM_MAX_LEN'), 10) || 16384;
