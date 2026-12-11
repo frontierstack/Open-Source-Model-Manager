@@ -33514,6 +33514,39 @@ app.all('/v1/*', requireAuth, async (req, res) => {
             let switching = false;
             let lastChunkMeta = null;
 
+            // Content-loop guard: the VISIBLE reply repeating itself verbatim
+            // (same detector as the web chat, which can rewind; a /v1 client
+            // already has what was streamed, so here the reply is ENDED at the
+            // first hit with a one-line note and a normal stop, and the
+            // upstream generation is cancelled instead of running on to
+            // max_tokens). V1_CONTENT_LOOP_GUARD=0 disables.
+            const contentDetect = (req.path === '/v1/chat/completions' && process.env.V1_CONTENT_LOOP_GUARD !== '0')
+                ? makeContentLoopDetector() : null;
+            let contentSoFar = '';
+            const endForContentLoop = (hit) => {
+                switching = true;
+                upstreamDone = true;
+                try { currentAbort.abort(); } catch (_) { /* ignore */ }
+                try { currentStream.destroy(); } catch (_) { /* ignore */ }
+                console.log(`[Proxy] Content loop on ${firstInstance && firstInstance.modelName} for ${authName} after ${contentSoFar.length} chars (${hit.reason}) — reply ended`);
+                try {
+                    broadcast({ type: 'log', message: `[omp/Loop] The reply was repeating itself (${hit.reason}) — ended it`, level: 'warning', targetUserId: req.userId });
+                } catch (_) { /* ignore */ }
+                const base = {
+                    id: (lastChunkMeta && lastChunkMeta.id) || 'chatcmpl-loopguard',
+                    object: 'chat.completion.chunk',
+                    created: Math.floor(Date.now() / 1000),
+                    model: (lastChunkMeta && lastChunkMeta.model) || upstreamBody.model,
+                };
+                try {
+                    // End the event the cut may have landed inside first.
+                    res.write(`\ndata: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: '\n\n[model server: stopped this reply — it was repeating the same text]' }, finish_reason: null }] })}\n\n`);
+                    res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+                    res.write('data: [DONE]\n\n');
+                } catch (_) { /* ignore */ }
+                if (!res.writableEnded) res.end();
+            };
+
             const switchToNoThinking = async (reason) => {
                 switching = true;
                 loopSwitched = true;
@@ -33588,6 +33621,11 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                             const d = obj && obj.choices && obj.choices[0] && obj.choices[0].delta;
                             if (d) {
                                 if ((typeof d.content === 'string' && d.content.trim()) || (Array.isArray(d.tool_calls) && d.tool_calls.length)) sawAnswer = true;
+                                if (typeof d.content === 'string' && d.content && contentDetect) {
+                                    contentSoFar += d.content;
+                                    const hit = contentDetect(contentSoFar);
+                                    if (hit) { endForContentLoop(hit); return; }
+                                }
                                 const rc = typeof d.reasoning_content === 'string' ? d.reasoning_content : (typeof d.reasoning === 'string' ? d.reasoning : '');
                                 if (rc) {
                                     reasoningSoFar += rc;
