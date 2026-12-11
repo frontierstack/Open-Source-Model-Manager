@@ -26,6 +26,7 @@ const DEFAULTS = {
     autoPair: true,
     selfAgents: true,
     spread: true,
+    placement: 'assistant',
 };
 
 const ROLES_CARD_OPEN_KEY = 'modelRolesCardOpen';
@@ -42,6 +43,13 @@ const fmtSpeed = (v) => `${v >= 10 ? Math.round(v) : Math.round(v * 10) / 10} to
 
 // One sentence per setup — what happens on a turn with real work in it.
 function headline(setup, roles) {
+    const h = headlineBase(setup, roles);
+    if (setup && setup.collab && setup.kind !== 'solo' && setup.kind !== 'none') {
+        return { ...h, text: `${h.text} Collab is on: each job starts on whichever slot is freest and fastest at that moment, across every card.` };
+    }
+    return h;
+}
+function headlineBase(setup, roles) {
     if (!setup || setup.kind === 'none') return { title: 'No model is loaded', text: 'Load a model, and the roles here apply as soon as it is running.' };
     const lead = shortName(setup.lead);
     const asst = shortName(setup.assistant);
@@ -160,19 +168,25 @@ const PRESETS = [
         id: 'solo', name: 'Simple',
         text: 'One model answers every message on its own. No agents, nothing in the background.',
         cost: 'Fastest replies · least thorough on research',
-        patch: { mode: 'off', firstPass: true, legwork: true, review: 'off', checkWorkers: false, autoPair: true, selfAgents: true, spread: true },
+        patch: { mode: 'off', firstPass: true, legwork: true, review: 'off', checkWorkers: false, autoPair: true, selfAgents: true, spread: true, placement: 'assistant' },
     },
     {
         id: 'balanced', name: 'Balanced', recommended: true,
         text: 'Quick questions get a quick answer. Big jobs — research, builds, file analysis — get a lead model plus agents working in parallel.',
         cost: 'Fast for chat · parallel help when it pays off',
-        patch: { mode: 'auto', firstPass: true, legwork: true, review: 'off', checkWorkers: false, autoPair: true, selfAgents: true, spread: true },
+        patch: { mode: 'auto', firstPass: true, legwork: true, review: 'off', checkWorkers: false, autoPair: true, selfAgents: true, spread: true, placement: 'assistant' },
+    },
+    {
+        id: 'collab', name: 'Collab',
+        text: 'Every card and every free slot works as one team. Each new job goes to whichever agent is freest and fastest right now, and new jobs keep starting as slots free up.',
+        cost: 'Best with two or more cards · uses every slot',
+        patch: { mode: 'always', firstPass: true, legwork: true, review: 'off', checkWorkers: false, autoPair: true, selfAgents: true, spread: true, placement: 'pool' },
     },
     {
         id: 'thorough', name: 'Thorough',
         text: 'Agents on every message with real work, and the strong model double-checks answers and worker reports.',
         cost: 'Most careful · slower replies',
-        patch: { mode: 'always', firstPass: true, legwork: true, review: 'edit', checkWorkers: true, autoPair: true, selfAgents: true, spread: true },
+        patch: { mode: 'always', firstPass: true, legwork: true, review: 'edit', checkWorkers: true, autoPair: true, selfAgents: true, spread: true, placement: 'assistant' },
     },
 ];
 function presetOf(roles) {
@@ -455,6 +469,13 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
                                         off="Jobs only run on the assistant model and queue when it is busy."
                                         value={roles.spread !== false} disabled={disabled} dim={roles.mode === 'off'}
                                         onChange={(v) => save({ spread: v })}
+                                    />
+                                    <Toggle
+                                        title="Hand each job to the freest, fastest agent"
+                                        on="All loaded models and cards share one pool: each new job starts wherever it will run fastest right now, the lead's spare slots included, and batches grow to fill the free slots."
+                                        off="Jobs go to the assistant model first, then spill onto other models when it is full."
+                                        value={roles.placement === 'pool'} disabled={disabled} dim={roles.mode === 'off'}
+                                        onChange={(v) => save({ placement: v ? 'pool' : 'assistant' })}
                                     />
                                     <Toggle
                                         title="Choose the models automatically"

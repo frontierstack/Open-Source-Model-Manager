@@ -39,7 +39,7 @@
 //
 // Pure helpers only — server.js owns the wiring.
 
-const ROLE_KEYS = ['rolePrimaryModel', 'roleSecondaryModel', 'roleMode', 'roleFirstPass', 'roleLegwork', 'roleReview', 'roleCheckWorkers', 'roleAutoPair', 'roleSelfAgents', 'roleSpread'];
+const ROLE_KEYS = ['rolePrimaryModel', 'roleSecondaryModel', 'roleMode', 'roleFirstPass', 'roleLegwork', 'roleReview', 'roleCheckWorkers', 'roleAutoPair', 'roleSelfAgents', 'roleSpread', 'rolePlacement'];
 const REVIEW_MODES = ['off', 'note', 'edit'];
 const CHECK_MODES = REVIEW_MODES;          // back-compat alias
 const MODES = ['off', 'auto', 'always'];
@@ -105,6 +105,7 @@ function sanitizeSystemRoles(input) {
         autoPair: bool(o.autoPair, true),
         selfAgents: bool(o.selfAgents, true),
         spread: bool(o.spread, true),
+        placement: o.placement === 'pool' ? 'pool' : 'assistant',
     };
 }
 
@@ -153,6 +154,9 @@ function resolveModelRoles({ body, prefs, system, running, runningInfo, targetMo
     const autoPair = bool(pick('autoPair', 'roleAutoPair', 'autoPair'), true);
     const selfAgents = bool(pick('selfAgents', 'roleSelfAgents', 'selfAgents'), true);
     const spread = bool(pick('spread', 'roleSpread', 'spread'), true);
+    // 'pool' (the Collab preset): every free slot on every loaded model is one
+    // shared pool, and each job goes to whichever is freest and fastest.
+    const placement = pick('placement', 'rolePlacement', 'placement') === 'pool' ? 'pool' : 'assistant';
     if (runningSet) {
         if (primary && !runningSet.has(primary)) primary = '';
         if (secondary && !runningSet.has(secondary)) secondary = '';
@@ -165,6 +169,12 @@ function resolveModelRoles({ body, prefs, system, running, runningInfo, targetMo
     if (!primary && !secondary && autoPair && mode !== 'off' && Array.isArray(runningInfo)) {
         const pair = suggestPair(runningInfo);
         if (pair) { primary = pair.primary; secondary = pair.secondary; auto = true; }
+    }
+    // Collab with two copies of the same model (one per card): the less busy
+    // copy leads this turn, the other assists.
+    if (placement === 'pool' && primary && secondary && primary !== secondary && sameBaseModel(primary, secondary) && Array.isArray(runningInfo)) {
+        const b = (n) => { const m = runningInfo.find(x => x.name === n); return m ? (m.busy || 0) / Math.max(1, m.slots || 1) : 1; };
+        if (b(primary) < b(secondary)) { const t = primary; primary = secondary; secondary = t; }
     }
     const effectivePrimary = primary || clean(targetModel) || '';
     let sameModel = false;
@@ -183,6 +193,7 @@ function resolveModelRoles({ body, prefs, system, running, runningInfo, targetMo
         autoPair,
         selfAgents,
         spread,
+        placement,
         source: auto ? 'auto' : source,
         sameModel,
     };
@@ -226,12 +237,47 @@ function suggestPair(models) {
  * spare slots of every other loaded model, the lead's own last. The lead keeps
  * one slot for itself. `models` = [{name, slots, tokensPerSecond, ctx?}].
  */
-function assistantPool({ assistant, lead, models, spread = true, minContext = 0 } = {}) {
+// Two instances of one model ("Qwen4-35B-A3B" and "Qwen4-35B-A3B-2").
+function sameBaseModel(a, b) {
+    const base = (n) => String(n || '').replace(/-\d+$/, '');
+    return !!a && !!b && base(a) === base(b);
+}
+
+/**
+ * Collab placement: the model a new job should start on — of the pool models
+ * with a free lane, the one where it runs fastest right now. A model's speed is
+ * shared by the jobs already on it (continuous batching: the k-th job costs
+ * about 1 + 0.45·(k−1) of one, measured on llama.cpp), and an unmeasured model
+ * counts as the median speed. `used(name)` = slots in use (incl. the lead's).
+ */
+function pickFreestFastest({ pool, models, used }) {
+    const list = (Array.isArray(models) ? models : []);
+    const speeds = list.map(m => Number(m.tokensPerSecond) || 0).filter(v => v > 0).sort((a, b) => a - b);
+    const median = speeds.length ? speeds[Math.floor(speeds.length / 2)] : 1;
+    let best = null;
+    for (const p of (Array.isArray(pool) ? pool : [])) {
+        const m = list.find(x => x.name === p.name);
+        if (!m) continue;
+        const u = Math.max(0, Number(used(p.name)) || 0);
+        if (u >= (m.slots || 1)) continue;
+        const speed = Number(m.tokensPerSecond) || median;
+        const score = speed / (1 + CONTENTION * u);
+        if (!best || score > best.score + 1e-9) best = { name: p.name, score };
+    }
+    return best ? best.name : null;
+}
+
+function assistantPool({ assistant, lead, models, spread = true, minContext = 0, placement = 'assistant' } = {}) {
     const list = (Array.isArray(models) ? models : []).filter(m => m && m.name);
     const by = new Map(list.map(m => [m.name, m]));
     const lanesOf = (m) => Math.max(0, (m.slots || 1) - (m.name === lead ? 1 : 0));
     const okCtx = (m) => !minContext || !m.ctx || m.ctx >= minContext;
     const out = [];
+    if (placement === 'pool') {
+        // One shared pool: every model with a spare lane, the lead's included.
+        for (const m of list) if (okCtx(m) && lanesOf(m) > 0) out.push({ name: m.name, lanes: lanesOf(m) });
+        return out;
+    }
     const a = by.get(assistant);
     if (a && lanesOf(a) > 0) out.push({ name: a.name, lanes: lanesOf(a) });
     if (spread) {
@@ -264,10 +310,10 @@ function describeAgentSetup({ roles, models } = {}) {
     }
     const pairOn = !!(primary && secondary && primary !== secondary && r.mode !== 'off');
     if (pairOn) {
-        const pool = assistantPool({ assistant: primary, lead: secondary, models: list, spread: r.spread !== false });
+        const pool = assistantPool({ assistant: primary, lead: secondary, models: list, spread: r.spread !== false, placement: r.placement });
         const jobLanes = pool.reduce((a, p) => a + p.lanes, 0);
         return {
-            kind: list.length > 2 ? 'multi' : 'pair', auto, models: list, totalSlots, workerLanes,
+            kind: list.length > 2 ? 'multi' : 'pair', auto, models: list, totalSlots, workerLanes, collab: r.placement === 'pool',
             lead: secondary, assistant: primary, everyday: primary, pool, jobLanes,
         };
     }
@@ -276,8 +322,8 @@ function describeAgentSetup({ roles, models } = {}) {
     const m = list.find(x => x.name === solo) || list[0];
     const selfOn = r.selfAgents !== false && r.mode !== 'off' && (m.slots || 1) >= 2;
     if (selfOn) {
-        const pool = assistantPool({ assistant: m.name, lead: m.name, models: list, spread: r.spread !== false });
-        return { kind: 'self', auto: false, models: list, totalSlots, workerLanes, lead: m.name, assistant: m.name, everyday: m.name, pool, jobLanes: pool.reduce((a, p) => a + p.lanes, 0) };
+        const pool = assistantPool({ assistant: m.name, lead: m.name, models: list, spread: r.spread !== false, placement: r.placement });
+        return { kind: 'self', collab: r.placement === 'pool', auto: false, models: list, totalSlots, workerLanes, lead: m.name, assistant: m.name, everyday: m.name, pool, jobLanes: pool.reduce((a, p) => a + p.lanes, 0) };
     }
     return { kind: 'solo', auto: false, models: list, totalSlots, workerLanes, lead: m.name, assistant: null, everyday: m.name, pool: [], jobLanes: 0,
         why: r.mode === 'off' ? 'off' : (m.slots || 1) < 2 ? 'one_slot' : 'self_off' };
@@ -521,4 +567,6 @@ module.exports = {
     suggestPair,
     assistantPool,
     describeAgentSetup,
+    pickFreestFastest,
+    sameBaseModel,
 };

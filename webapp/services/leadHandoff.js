@@ -837,7 +837,7 @@ const LEGWORK_RULE = [
 // brief with a LEGWORK section it wrote "- none" under a plan full of searches
 // on every ask tried — and the lead no longer reads a brief, so the only thing
 // this call has to produce is the jobs.
-function buildLegworkTask({ userText, leadModel, context = '', hostNote = '', instructions = '' }) {
+function buildLegworkTask({ userText, leadModel, context = '', hostNote = '', instructions = '', maxJobs = 3 }) {
     return [
         `${leadModel || 'The main model'} is about to answer the request below. You are the faster model of the pair and will run background LOOKUPS for it while it writes.`,
         'You have NO tools in this step and must not answer the request.',
@@ -848,7 +848,7 @@ function buildLegworkTask({ userText, leadModel, context = '', hostNote = '', in
         '',
         ...(instructions && String(instructions).trim() ? ['', 'THE USER\'S STANDING INSTRUCTIONS (jobs must respect their limits on tools, sources and scope):', String(instructions).trim().slice(0, 1500)] : []),
         '',
-        'List one background job for each DISTINCT question in the request that needs LOOKING UP on the web now (current facts, versions, releases, prices, news, what several sources say) — at most 3. A request for ONE fact is ONE job; a request naming three products is up to three jobs, one per product. Never add a job for something the user did not ask about (a changelog, specs, benchmarks, alternatives, background) and never split one fact into several jobs. Each job is a web search plus reading the pages that answer it — not the writing, not code the main model will write.',
+        `List one background job for each DISTINCT question in the request that needs LOOKING UP on the web now (current facts, versions, releases, prices, news, what several sources say) — at most ${Math.max(1, maxJobs)}. A request for ONE fact is ONE job; a request naming three products is up to three jobs, one per product. Never add a job for something the user did not ask about (a changelog, specs, benchmarks, alternatives, background) and never split one fact into several jobs. Each job is a web search plus reading the pages that answer it — not the writing, not code the main model will write.`,
         JOB_RULE,
         ...(hostNote ? [hostNote] : []),
         'Reply with ONLY this section, nothing else:',

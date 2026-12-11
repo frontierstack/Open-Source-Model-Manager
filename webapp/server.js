@@ -1252,6 +1252,14 @@ function continuationHintFor(toolName, field, shown) {
 // model now takes a 70k-char repo scan whole instead of losing two thirds of it
 // — the truncation that opened a real audit turn with "The scan was truncated."
 // and then sent the model flailing (2026-08-12).
+// A background job needs the gist of each result, not a 50K-char dump that
+// every later round re-reads (measured: three jobs of 108-141 s, each fed
+// 50,560-char extract_strings results). The lead keeps the full cap.
+const LEGWORK_RESULT_CHAR_CAP = Math.max(4000, parseInt(process.env.LEGWORK_RESULT_CHAR_CAP || '16000', 10) || 16000);
+function turnResultCap(contextSize, req) {
+    const cap = modelFacingResultCap(contextSize);
+    return (req && req.delegate && req.delegate.kind === 'legwork') ? Math.min(cap, LEGWORK_RESULT_CHAR_CAP) : cap;
+}
 function modelFacingResultCap(contextSize) {
     return Math.max(24_000, Math.min(
         parseInt(process.env.TOOL_RESULT_CHAR_CAP_MAX || '64000', 10),
@@ -20905,6 +20913,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     slotsOf: (n) => { try { return modelSlotCount(modelInstances.get(n)); } catch (_) { return 1; } },
                 });
                 handoff.spread = pairRoles.spread !== false;
+                handoff.placement = pairRoles.placement || 'assistant';
                 if (pairRoles.source === 'auto' && handoff.engaged && !handoff.self) console.log(`[Chat Stream] Roles: no pair configured — picked ${pairRoles.secondary} to lead and ${pairRoles.primary} to assist from the loaded models`);
                 // What the pair should do beyond web lookups: an analysis of
                 // supplied files (an upload, or files extracted in an earlier
@@ -21415,8 +21424,8 @@ const chatStreamHandlerInner = async (req, res) => {
             // Lead framing goes after the shared prelude for the same
             // prompt-cache reason the worker framing does.
             if (handoff.engaged && handoff.legwork) {
-                const poolCtx = { model: targetModel, assistantSpread: handoff.spread !== false };
-                prelude = `${prelude}\n\n${leadHandoff.buildLeadPrelude({ assistantModel: handoff.primary, maxParallel: effectiveAssistantParallel(handoff.primary, undefined, poolCtx), artifact: !!handoff.artifact, userAsked: !!handoff.userAskedDelegation, researchDemanded: !!handoff.researchDemanded, self: !!handoff.self, poolModels: assistantPoolFor(handoff.primary, targetModel, handoff.spread !== false).map(p => p.name) })}`;
+                const poolCtx = { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement };
+                prelude = `${prelude}\n\n${leadHandoff.buildLeadPrelude({ assistantModel: handoff.primary, maxParallel: effectiveAssistantParallel(handoff.primary, undefined, poolCtx), artifact: !!handoff.artifact, userAsked: !!handoff.userAskedDelegation, researchDemanded: !!handoff.researchDemanded, self: !!handoff.self, poolModels: assistantPoolFor(handoff.primary, targetModel, handoff.spread !== false, handoff.placement).map(p => p.name) })}`;
             } else if (assistantModelForTurn && req.delegate) {
                 prelude = `${prelude}\n${leadHandoff.buildJobPartnerLine({ partnerModel: assistantModelForTurn, maxJobs: req.delegate.assistantMaxJobs || ASSISTANT_JOB_MAX_JOBS })}`;
             } else if (assistantModelForTurn) {
@@ -22894,7 +22903,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // to throw away — the model saw "[TRUNCATED …]" on every scan and
             // reported it to the user as a failure (2026-08-12). 15% headroom
             // for the metadata the skill wraps around its page.
-            resultBudgetChars: Math.round(modelFacingResultCap(contextSize) * 0.85),
+            resultBudgetChars: Math.round(turnResultCap(contextSize, req) * 0.85),
             // ── delegation (parallel worker agents) ──────────────────────
             // The model this turn runs on + effort, so a worker inherits them;
             // the sandbox bucket workers share; the nesting depth (a worker
@@ -22932,6 +22941,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // Hybrid job pool (top-level turns only): jobs may also take spare
             // slots on the other loaded models and the lead's own.
             assistantSpread: (!req.delegate && assistantModelForTurn) ? (handoff.spread !== false) : undefined,
+            assistantPlacement: handoff.placement || 'assistant',
             _assistantJobs: assistantModelForTurn ? new Map() : null,
             assistantMaxJobs: (req.delegate && req.delegate.assistantMaxJobs) || null,
             assistantMaxParallel: (req.delegate && req.delegate.assistantMaxParallel) || null,
@@ -23781,7 +23791,9 @@ const chatStreamHandlerInner = async (req, res) => {
         let followUpInFlight = false;
         const scheduleFollowUpLegwork = (reason) => {
             try {
-                if (turnEnded || assistantDraining || assistantRevising || HANDOFF_FOLLOWUP_MAX <= 0 || followUpInFlight || followUpBatches >= HANDOFF_FOLLOWUP_MAX) return;
+                const collabTurn = toolCtx.assistantPlacement === 'pool';
+                const followUpMax = collabTurn ? Math.max(HANDOFF_FOLLOWUP_MAX, COLLAB_FOLLOWUP_MAX) : HANDOFF_FOLLOWUP_MAX;
+                if (turnEnded || assistantDraining || assistantRevising || followUpMax <= 0 || followUpInFlight || followUpBatches >= followUpMax) return;
                 if (req.delegate || !toolCtx || !toolCtx._assistantJobs || !toolCtx.assistantModel) return;
                 if (streamAbortController.signal.aborted) return;
                 const all = [...toolCtx._assistantJobs.values()];
@@ -23793,6 +23805,11 @@ const chatStreamHandlerInner = async (req, res) => {
                 if (fq ? (fq.freeSlots() <= 0 || all.some(j => j.status === 'queued')) : all.filter(j => j.status === 'running').length >= effectiveAssistantParallel(toolCtx.assistantModel, undefined, toolCtx)) return;
                 const assistant = toolCtx.assistantModel;
                 const lead = targetModel;
+                // Collab: propose as many jobs as there are free lanes, so no
+                // slot sits idle while the work still has gaps.
+                const followUpJobs = collabTurn
+                    ? Math.max(1, Math.min(COLLAB_AUTO_JOBS, fq ? fq.freeSlots() : effectiveAssistantParallel(assistant, undefined, toolCtx)))
+                    : HANDOFF_FOLLOWUP_JOBS;
                 followUpInFlight = true;
                 const leadSteps = leadStepLog.length
                     ? leadStepLog.map(st => `${st.tool}(${st.target})${st.purpose ? `: ${st.purpose}` : ''}`)
@@ -23803,7 +23820,7 @@ const chatStreamHandlerInner = async (req, res) => {
                 const t0 = Date.now();
                 Promise.race([
                     requestModelCompletion({
-                        messages: [{ role: 'user', content: leadHandoff.buildFollowUpLegworkTask({ userText: latestUserText, leadModel: lead, jobs: jobsForPrompt, leadSteps, plan: (toolCtx._handoffGoal && toolCtx._handoffGoal.plan) || [], maxJobs: HANDOFF_FOLLOWUP_JOBS, context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '' }) }],
+                        messages: [{ role: 'user', content: leadHandoff.buildFollowUpLegworkTask({ userText: latestUserText, leadModel: lead, jobs: jobsForPrompt, leadSteps, plan: (toolCtx._handoffGoal && toolCtx._handoffGoal.plan) || [], maxJobs: followUpJobs, context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '' }) }],
                         model: assistant, temperature: 0.3, maxTokens: 450, disableThinking: true,
                     }),
                     new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_LEGWORK_RETRY_MS)),
@@ -23814,7 +23831,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     const proposed = leadHandoff.parseLegwork(r && r.content)
                         .filter(j => !leadHandoff.isDuplicateJob(j, existing))
                         .filter(j => !leadHandoff.isDuplicateJob(j, leadSteps.map(x => ({ name: '', task: x }))))
-                        .slice(0, HANDOFF_FOLLOWUP_JOBS);
+                        .slice(0, followUpJobs);
                     const secs = Math.round((Date.now() - t0) / 100) / 10;
                     if (!proposed.length) {
                         console.log(`[Chat Stream] Hand-off: follow-up legwork after ${reason} — ${assistant} proposed nothing new (${secs}s)`);
@@ -24123,7 +24140,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     try {
                         const r = await Promise.race([
                             requestModelCompletion({
-                                messages: [{ role: 'user', content: leadHandoff.buildLegworkTask({ userText: redoInfo ? `${redoInfo.original}\n\nThe user says the previous attempt was wrong or unfinished: ${leadHandoff.cleanAsk(latestUserText)}` : latestUserText, leadModel: handoff.secondary, context: handoffContext , instructions: userInstructionText }) }],
+                                messages: [{ role: 'user', content: leadHandoff.buildLegworkTask({ userText: redoInfo ? `${redoInfo.original}\n\nThe user says the previous attempt was wrong or unfinished: ${leadHandoff.cleanAsk(latestUserText)}` : latestUserText, leadModel: handoff.secondary, context: handoffContext , instructions: userInstructionText, maxJobs: handoff.placement === 'pool' ? Math.max(3, Math.min(COLLAB_AUTO_JOBS, effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }))) : 3 }) }],
                                 model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
                             }),
                             new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_QUICK_BRIEF_MS)),
@@ -24180,9 +24197,10 @@ const chatStreamHandlerInner = async (req, res) => {
                         // free slots QUEUES instead of being dropped — a dropped
                         // lookup is one the lead then does itself, against the
                         // user's explicit rule.
+                        const autoCap = handoff.placement === 'pool' ? COLLAB_AUTO_JOBS : HANDOFF_AUTO_JOBS;
                         const items = proposed.slice(0, handoff.userAskedDelegation
-                            ? HANDOFF_AUTO_JOBS
-                            : Math.min(HANDOFF_AUTO_JOBS, effectiveAssistantParallel(handoff.primary, undefined, toolCtx)));
+                            ? autoCap
+                            : Math.min(autoCap, effectiveAssistantParallel(handoff.primary, undefined, toolCtx)));
                         try {
                             // Open the queue chip FIRST so the jobs' own
                             // `assistant_progress` frames can patch it live —
@@ -27282,7 +27300,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     // Per-call post-processing (sequential, order-preserved):
                     // skill-prompt injection, size cap, history append,
                     // toolResultMessages push, tool_result SSE emit.
-                    const TOOL_RESULT_CHAR_CAP = modelFacingResultCap(contextSize);
+                    const TOOL_RESULT_CHAR_CAP = turnResultCap(contextSize, req);
                     for (let idx = 0; idx < perCall.length; idx++) {
                         const { call, policy, fp, nudge: guardNudge } = perCall[idx];
                         let resultMsg = dispatched[idx];
@@ -29791,6 +29809,9 @@ const ASSISTANT_MAX_PARALLEL = Math.max(1, parseInt(process.env.ASSISTANT_MAX_PA
 // 3); the queue below holds the ones past the parallel limit. The old default
 // of 2 silently dropped the third proposed job on every turn.
 const HANDOFF_AUTO_JOBS = Math.max(0, parseInt(process.env.HANDOFF_AUTO_JOBS || '3', 10) || 0);
+// Collab: jobs started at once and follow-up rounds, bounded by the free lanes.
+const COLLAB_AUTO_JOBS = Math.max(1, parseInt(process.env.COLLAB_AUTO_JOBS || '6', 10) || 6);
+const COLLAB_FOLLOWUP_MAX = Math.max(0, parseInt(process.env.COLLAB_FOLLOWUP_MAX || '4', 10) || 4);
 const PERSONA_RESTATE_MAX_CHARS = Math.max(200, parseInt(process.env.PERSONA_RESTATE_MAX_CHARS || '2500', 10) || 2500);
 // Analysis-job proposals per turn over supplied files (scheduleArtifactLegwork);
 // 0 disables. After an extraction the proposal needs at least
@@ -29928,7 +29949,7 @@ function effectiveAssistantParallel(model, want = ASSISTANT_MAX_PARALLEL, ctx = 
     // Hybrid pool (a turn ctx that says how jobs may spread): the assistant's
     // slots, then spare slots on the other loaded models, the lead keeping one.
     if (ctx && ctx.assistantSpread !== undefined && !(ctx.assistantMaxParallel > 0)) {
-        const pool = assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false);
+        const pool = assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false, ctx.assistantPlacement);
         const lanes = pool.reduce((a, p) => a + p.lanes, 0);
         return Math.max(1, Math.min(Math.max(want, ASSISTANT_POOL_MAX_PARALLEL), lanes || 1));
     }
@@ -29942,15 +29963,24 @@ const ASSISTANT_POOL_MAX_PARALLEL = Math.max(1, parseInt(process.env.ASSISTANT_P
 function agentModelsInfo() {
     return chatCapacity().models.map(m => ({ name: m.name, slots: m.slots, busy: m.busy, tokensPerSecond: m.tokensPerSecond || null, ctx: modelContextFor(m.name) }));
 }
-function assistantPoolFor(assistant, lead, spread = true) {
+function assistantPoolFor(assistant, lead, spread = true, placement = 'assistant') {
     try {
-        return modelRolesSvc.assistantPool({ assistant, lead, models: agentModelsInfo(), spread, minContext: WORKER_MIN_CONTEXT });
+        return modelRolesSvc.assistantPool({ assistant, lead, models: agentModelsInfo(), spread, minContext: WORKER_MIN_CONTEXT, placement });
     } catch (_) { return assistant ? [{ name: assistant, lanes: 1 }] : []; }
 }
 // The pool model to start the next job on: the first with a lane free, counting
 // this turn's own jobs that have not reached the backend's busy count yet.
-function pickPoolModel(pool, jobs, lead, self = null) {
+function pickPoolModel(pool, jobs, lead, self = null, placement = 'assistant') {
     const cap = new Map(chatCapacity().models.map(m => [m.name, m]));
+    const usedOf = (name) => {
+        const row = cap.get(name) || {};
+        const ours = [...jobs.values()].filter(j => j !== self && j.status === 'running' && j.model === name).length + (name === lead ? 1 : 0);
+        return Math.max(row.busy || 0, ours);
+    };
+    if (placement === 'pool') {
+        // Collab: the freest, fastest lane anywhere.
+        return modelRolesSvc.pickFreestFastest({ pool, models: agentModelsInfo(), used: usedOf });
+    }
     for (const p of pool) {
         const row = cap.get(p.name);
         if (!row) continue;
@@ -29983,7 +30013,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
             // Other turns' jobs (a second conversation, a Pi task) use the same
             // slots: start a queued job only when a pool model really has one free.
             canStart: () => (ctx.assistantSpread !== undefined && !(ctx.assistantMaxParallel > 0))
-                ? !!pickPoolModel(assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false), jobs, ctx.model)
+                ? !!pickPoolModel(assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false, ctx.assistantPlacement), jobs, ctx.model, null, ctx.assistantPlacement)
                 : ((chatCapacity().models.find(m => m.name === model) || {}).free || 0) > 0,
             maxJobs: ctx.assistantMaxJobs || ASSISTANT_MAX_JOBS,
             jobs,
@@ -29992,10 +30022,11 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                 // Hybrid placement: the assistant first, then spare slots on the
                 // other loaded models (and the lead's own).
                 if ((!job.model || job.model === model) && ctx.assistantSpread !== undefined && !(ctx.assistantMaxParallel > 0)) {
-                    const pick = pickPoolModel(assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false), jobs, ctx.model, job);
+                    const collab = ctx.assistantPlacement === 'pool';
+                    const pick = pickPoolModel(assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false, ctx.assistantPlacement), jobs, ctx.model, job, ctx.assistantPlacement);
                     if (pick && pick !== model) {
                         job.model = pick;
-                        console.log(`[Assistant] "${job.name}" runs on ${pick} (${model} has no free slot)`);
+                        console.log(`[Assistant] "${job.name}" runs on ${pick} (${collab ? 'freest, fastest slot' : `${model} has no free slot`})`);
                     }
                 }
                 return screenDuplicateJob(jobs, job, model, ctx).then((dup) => {
