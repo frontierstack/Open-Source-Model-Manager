@@ -617,17 +617,17 @@ export default function ChatSettings({
                                 {(() => {
                                     const sr = serverRoles || {};
                                     const mode = typeof settings?.roleMode === 'string' ? settings.roleMode : '';
-                                    const NAMES = { off: 'Fast', auto: 'Balanced', always: 'Max parallel' };
+                                    const NAMES = { off: 'Direct', auto: 'Smart', always: 'Swarm' };
                                     const HELP = {
                                         '': `Follow the server profile${sr.mode ? ` (${NAMES[sr.mode] || sr.mode})` : ''}, set on the Models page.`,
-                                        off: 'One direct answer per message — lowest latency, nothing in the background.',
-                                        auto: 'Direct answers for quick questions; research, builds and file analysis split across parallel agents.',
-                                        always: 'Every message with real work split across all free agents on every card.',
+                                        off: 'One model answers each message. Nothing runs in the background.',
+                                        auto: 'Quick questions get a direct answer; research and big files or pages get a team of agents.',
+                                        always: 'Every task with real work becomes a team: split across every free slot, findings shared live, identical reads fetched once.',
                                     };
                                     return (
                                         <>
                                             <div className="set-seg" role="radiogroup" aria-label="How the models work">
-                                                {[['', 'Server default'], ['off', 'Fast'], ['auto', 'Balanced'], ['always', 'Max parallel']].map(([v, label]) => (
+                                                {[['', 'Server default'], ['off', 'Direct'], ['auto', 'Smart'], ['always', 'Swarm']].map(([v, label]) => (
                                                     <button
                                                         key={v || 'default'}
                                                         type="button"

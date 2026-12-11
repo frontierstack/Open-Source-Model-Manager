@@ -848,7 +848,7 @@ function buildLegworkTask({ userText, leadModel, context = '', hostNote = '', in
         '',
         ...(instructions && String(instructions).trim() ? ['', 'THE USER\'S STANDING INSTRUCTIONS (jobs must respect their limits on tools, sources and scope):', String(instructions).trim().slice(0, 1500)] : []),
         '',
-        `List one background job for each DISTINCT question in the request that needs LOOKING UP on the web now (current facts, versions, releases, prices, news, what several sources say) — at most ${Math.max(1, maxJobs)}. A request for ONE fact is ONE job; a request naming three products is up to three jobs, one per product. Never add a job for something the user did not ask about (a changelog, specs, benchmarks, alternatives, background) and never split one fact into several jobs. Each job is a web search plus reading the pages that answer it — not the writing, not code the main model will write.`,
+        `List one background job for each DISTINCT question in the request that needs LOOKING UP on the web now (current facts, versions, releases, prices, news, what several sources say) — at most ${Math.max(1, maxJobs)}. A request for ONE fact is ONE job; a request naming three products is up to three jobs, one per product. Never add a job for something the user did not ask about (a changelog, specs, benchmarks, alternatives, background) and never split one fact into several jobs. Each job is a web search plus reading the pages that answer it — not the writing, not code the main model will write. When the request is about ONE big thing (one long page, one repository, one document), split it: each job takes a DIFFERENT part or angle, never two jobs doing the same reading and reporting.`,
         JOB_RULE,
         ...(hostNote ? [hostNote] : []),
         'Reply with ONLY this section, nothing else:',
@@ -1153,6 +1153,7 @@ function buildJobBrief({ job, goal, plan = [], siblings = [], findings = [], lea
     if (others.length) L.push('', 'OTHER JOBS COVER THESE (do not repeat them):', ...others.map(sb => `- ${sb.name}${sb.task ? `: ${String(sb.task).slice(0, 140)}` : ''}${sb.status === 'done' ? ' (done)' : ' (in progress)'}`));
     const found = findings.filter(f => f && f.text).slice(-4);
     if (found.length) L.push('', 'ALREADY FOUND (build on it, do not re-find it):', ...found.map(f => `- ${f.name ? `${f.name}: ` : ''}${String(f.text).replace(/\s+/g, ' ').trim().slice(0, 300)}`));
+    L.push('', 'TEAMWORK: the other jobs run AT THE SAME TIME as you. Between your steps you get [TEAM BOARD] notes with what they just found — use them, never redo a read or search listed there (an identical call returns the shared result anyway), and keep to your own part.');
     L.push('', 'YOUR JOB:', String(job.task || '').trim().slice(0, 1500));
     L.push('', 'Report format: 3-10 bullets of facts with a source for each (URL or file path), then one line on anything you could not confirm. Only what THIS job asked for — no introduction, no advice on the rest of the request.');
     return L.join('\n');

@@ -4763,3 +4763,14 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 .mm-engine-opt__name { font-weight: 600; }
 .mm-engine-opt__badge { font-size: 0.62rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; color: var(--accent-primary); background: var(--accent-muted); }
 .mm-engine-opt__why { font-size: 0.66rem; color: var(--text-tertiary); }
+
+/* Agents & routing: condensed profile picker */
+.mm-ag-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 12px; background: var(--bg-secondary); border: 1px solid var(--border-primary); }
+.mm-ag-seg__btn { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 8px 6px; border-radius: 9px; border: 1px solid transparent; background: transparent; cursor: pointer; transition: background .15s ease, border-color .15s ease; min-width: 0; }
+.mm-ag-seg__btn:hover:not(:disabled) { background: var(--bg-hover); }
+.mm-ag-seg__btn.is-on { background: var(--accent-muted); border-color: var(--accent-primary); }
+.mm-ag-seg__btn:disabled { cursor: default; }
+.mm-ag-seg__name { font-size: 0.86rem; font-weight: 650; color: var(--text-primary); }
+.mm-ag-seg__btn.is-on .mm-ag-seg__name { color: var(--accent-primary); }
+.mm-ag-seg__best { font-size: 0.66rem; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.mm-ag-seg__line { margin: 8px 2px 0; font-size: 0.76rem; line-height: 1.5; color: var(--text-secondary); }

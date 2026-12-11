@@ -22,7 +22,9 @@
  *   different articles    0.488 – 0.656
  */
 
-const URL_RE = /\bhttps?:\/\/[^\s<>"'`\])}]+/gi;
+// Balanced parentheses stay in the URL (Wikipedia's "Deno_(software)"); a
+// closing one with no opener inside the URL ends it ("(see https://x.com/a)").
+const URL_RE = /\bhttps?:\/\/(?:[^\s<>"'`\[\]{}()]|\([^\s<>"'`()]*\))+/gi;
 
 // Trailing punctuation that belongs to the sentence, not the URL.
 function trimUrlPunctuation(u) {

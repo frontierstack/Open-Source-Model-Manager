@@ -14,21 +14,21 @@ import ModelsSection from './ModelsSection';
 const BASE = { primary: '', secondary: '', review: 'off', checkWorkers: false, firstPass: true, legwork: true, autoPair: true, selfAgents: true, spread: true, placement: 'pool' };
 const PROFILES = [
     {
-        id: 'fast', name: 'Fast',
-        text: 'Every message is one direct answer, sent to whichever model and slot answers it soonest. Nothing runs in the background.',
-        cost: 'Lowest latency · best for chat and quick questions',
+        id: 'fast', name: 'Direct',
+        line: 'One model answers each message. Nothing runs in the background.',
+        best: 'Chat, quick questions',
         patch: { ...BASE, mode: 'off' },
     },
     {
-        id: 'balanced', name: 'Balanced', recommended: true,
-        text: 'Quick questions get a direct answer. Research, builds and file analysis are split across parallel agents on every free slot.',
-        cost: 'Fast replies · parallel help only when it pays off',
+        id: 'balanced', name: 'Smart', recommended: true,
+        line: 'Quick questions get a direct answer; research and big files or pages get a team of agents.',
+        best: 'Everyday use',
         patch: { ...BASE, mode: 'auto' },
     },
     {
-        id: 'parallel', name: 'Max parallel',
-        text: 'Every message with real work is split across all free agents on every card. New agents start the moment a slot frees up.',
-        cost: 'Most throughput · uses every slot',
+        id: 'parallel', name: 'Swarm',
+        line: 'Every task with real work becomes a team: split across every free slot, findings shared live, identical reads fetched once.',
+        best: 'Research, reviews, audits',
         patch: { ...BASE, mode: 'always' },
     },
 ];
@@ -104,7 +104,7 @@ function headline(running, roles, setup) {
     for (const m of running) fams.set(baseOf(m.name), [...(fams.get(baseOf(m.name)) || []), m]);
     const slots = running.reduce((a, m) => a + (m.slots || 1), 0);
     const mode = roles.mode || 'auto';
-    const agents = mode === 'off' ? 'No background agents (Fast profile).'
+    const agents = mode === 'off' ? 'No background agents (Direct profile).'
         : setup && setup.kind !== 'solo' ? `Up to ${setup.jobLanes} agents run in parallel ${mode === 'always' ? 'on every message with real work' : 'on big jobs'}.`
             : 'Agents need a second slot: load a model with more requests at once, or another copy.';
     if (fams.size === 1) {
@@ -135,24 +135,37 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
     });
     const alive = useRef(true);
 
+    // Polls every 5 s while visible; on an error (a 429, a restart) it keeps
+    // the last good view, waits longer, and only shows an error when there
+    // has never been any data.
+    const failures = useRef(0);
+    const hasData = useRef(false);
     const load = () => Promise.all([
         fetch('/api/model-roles', { credentials: 'include' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
         fetch('/api/router', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     ]).then(([d, rt]) => {
         if (!alive.current) return;
+        failures.current = 0;
+        hasData.current = true;
+        setError(null);
         setRoles(d.roles || { mode: 'auto' });
         setRunning(Array.isArray(d.running) ? d.running : []);
         setSetup(d.setup || null);
-        setRouter(rt);
-    }).catch((e) => alive.current && setError(e.message))
-        .finally(() => alive.current && setLoading(false));
+        if (rt) setRouter(rt);
+    }).catch((e) => {
+        failures.current += 1;
+        if (alive.current && !hasData.current) setError(e.message);
+    }).finally(() => alive.current && setLoading(false));
 
     useEffect(() => {
         alive.current = true;
-        load();
-        // Load moves with every turn: a light poll keeps the view honest.
-        const t = setInterval(() => { if (!document.hidden) load(); }, 5000);
-        return () => { alive.current = false; clearInterval(t); };
+        let timer = null;
+        const tick = () => {
+            const wait = Math.min(60000, 5000 * 2 ** Math.min(failures.current, 4));
+            timer = setTimeout(() => { (document.hidden ? Promise.resolve() : load()).finally(() => alive.current && tick()); }, wait);
+        };
+        load().finally(() => alive.current && tick());
+        return () => { alive.current = false; clearTimeout(timer); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     useEffect(() => { if (!loading) load(); /* eslint-disable-next-line */ }, [instances.length]);
@@ -185,6 +198,7 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
     const totalSlots = running.reduce((a, m) => a + (m.slots || 1), 0);
     const busyNow = running.reduce((a, m) => a + ((liveByName.get(m.name) || m).busy || 0), 0);
     const decisions = ((router && router.decisions) || []).slice(0, 6);
+    const swarms = ((router && router.swarms) || []).slice(0, 4);
 
     return (
         <ModelsSection
@@ -223,6 +237,21 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
                             {running.map((m) => <InstanceTile key={m.name} m={m} live={liveByName.get(m.name)} />)}
                         </div>
                     )}
+                    {swarms.length > 0 && (
+                        <div className="mm-ag-log">
+                            <div className="mm-eyebrow mb-1">Agent teams (last 30 min)</div>
+                            {swarms.map((w) => (
+                                <div key={w.id} className="mm-ag-log__row mm-ag-swarm">
+                                    <span className="mm-ag-log__kind">{w.kind === 'delegate' ? 'workers' : 'team'}</span>
+                                    <span className="mm-ag-log__to">{w.agents.length} agent{w.agents.length === 1 ? '' : 's'}</span>
+                                    <span className="mm-ag-log__why" title={w.agents.join(', ')}>
+                                        {w.posts} finding{w.posts === 1 ? '' : 's'} shared{(w.sharedHits + w.sharedJoins) ? ` · ${w.sharedHits + w.sharedJoins} read${w.sharedHits + w.sharedJoins === 1 ? '' : 's'} reused` : ''}{w.lead ? ` · led by ${shortName(w.lead)}` : ''}
+                                    </span>
+                                    <span className="mm-ag-log__at">{w.lastAt ? fmtAgo(w.lastAt) : ''}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
                     {decisions.length > 0 && (
                         <div className="mm-ag-log">
                             <div className="mm-eyebrow mb-1">Recent routing</div>
@@ -243,6 +272,7 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
                         <ul className="mm-help">
                             <li><strong>Every request is routed.</strong> Chat messages, API calls, agent jobs and background work each go to the instance where they will finish soonest: it weighs free slots, each instance&apos;s measured speed under its current load, how long the queue is, and how much of the prompt has to be read.</li>
                             <li><strong>Conversations stay where their cache is.</strong> A follow-up goes back to the copy that already holds the conversation, unless another copy is idle enough to be faster even after re-reading it.</li>
+                            <li><strong>Agents work as one team.</strong> Every agent&apos;s findings go on a shared board that the others (and the model writing the answer) read between steps, and an identical page, search or file read is fetched once and shared — nobody waits for anyone&apos;s full report. A big file is split into line ranges; a page or repository by part or angle.</li>
                             <li><strong>Failing instances are skipped</strong> for 30 seconds after three errors in a row, then tried again.</li>
                             <li><strong>Background work never takes the last free slot</strong>, so your next message does not wait behind it.</li>
                             <li><strong>More copies = more agents.</strong> Use “Run another copy” on a running model in the Library to add one on another GPU.</li>
@@ -253,31 +283,28 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
 
                 <div>
                     <div className="mm-eyebrow mb-2">How should the models work?</div>
-                    <div className="mm-ag-presets" role="radiogroup">
+                    <div className="mm-ag-seg" role="radiogroup" aria-label="How should the models work?">
                         {PROFILES.map((p) => (
                             <button
                                 key={p.id}
                                 type="button"
                                 role="radio"
                                 aria-checked={profile === p.id}
-                                className={`mm-ag-preset${profile === p.id ? ' is-on' : ''}`}
+                                className={`mm-ag-seg__btn${profile === p.id ? ' is-on' : ''}`}
                                 disabled={disabled}
                                 onClick={() => choose(p.patch)}
+                                title={p.line}
                             >
-                                <span className="mm-ag-preset__top">
-                                    <span className="mm-ag-preset__name">{p.name}</span>
-                                    {p.recommended && <span className="mm-ag-role mm-ag-role--lead">Recommended</span>}
-                                </span>
-                                <span className="mm-ag-preset__text">{p.text}</span>
-                                <span className="mm-ag-preset__cost">{p.cost}</span>
+                                <span className="mm-ag-seg__name">{p.name}</span>
+                                <span className="mm-ag-seg__best">{p.recommended ? 'Recommended' : p.best}</span>
                             </button>
                         ))}
                     </div>
-                    {profile === 'custom' && (
-                        <p className="m-0 mt-2 text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                            Older custom settings are active (fixed models or quality checks). Pick a profile to switch to smart routing.
-                        </p>
-                    )}
+                    <p className="mm-ag-seg__line">
+                        {profile === 'custom'
+                            ? 'Older custom settings are active (fixed models or quality checks). Pick a profile to switch to smart routing.'
+                            : (PROFILES.find((p) => p.id === profile) || {}).line}
+                    </p>
                 </div>
             </div>
         </ModelsSection>

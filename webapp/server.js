@@ -347,6 +347,20 @@ const { webSourcesFromResult } = require('./services/webSources');
 const selfCorrect = require('./services/selfCorrect');
 const skillTimeout = require('./services/skillTimeout');
 const assistantQueue = require('./services/assistantQueue');
+const swarmBoard = require('./services/swarmBoard');
+// Every live team board (one per turn that runs agents), for /api/router and
+// the Agents & routing card. Pruned by age; a board is only referenced here
+// and from its turn's job Map.
+const activeSwarms = new Map();
+function registerSwarm(meta) {
+    const id = `sw${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const board = swarmBoard.createBoard({ id });
+    activeSwarms.set(id, { board, startedAt: Date.now(), ...meta });
+    const cutoff = Date.now() - 30 * 60 * 1000;
+    for (const [k, v] of activeSwarms) if (v.startedAt < cutoff) activeSwarms.delete(k);
+    while (activeSwarms.size > 40) activeSwarms.delete(activeSwarms.keys().next().value);
+    return board;
+}
 
 // Model-download integrity: `downloadState` reads the .download-state.json
 // manifest scripts/download_model.py writes into each model dir (and applies
@@ -455,9 +469,28 @@ const authRateLimiter = rateLimit({
 // every ~100ms (≈600 req/min for a single stream) and the automation SSE event
 // stream is one long-lived connection — throttling either would regress
 // streaming UX (the foreground/background streaming behavior CLAUDE.md flags).
+// Keyed by WHO is calling, not by IP: every browser behind one NAT, and every
+// chat-app user (the chat server proxies them all from one container IP),
+// used to share ONE 100/min bucket — the Models page alone polls ~54/min, so a
+// second tab or a chat in parallel produced intermittent HTTP 429s ("Agents &
+// routing" showed them). Signed-in sessions and API keys get their own bucket
+// and a higher ceiling; anonymous callers keep the strict per-IP limit.
+const API_RATE_LIMIT_AUTH = Math.max(100, parseInt(process.env.API_RATE_LIMIT_AUTH || '600', 10) || 600);
+const API_RATE_LIMIT_ANON = Math.max(20, parseInt(process.env.API_RATE_LIMIT_ANON || '100', 10) || 100);
+function rateLimitIdentity(req) {
+    if (req.user && req.user.id) return `u:${req.user.id}`;
+    const key = req.headers['x-api-key'] || ((req.headers['authorization'] || '').match(/^bearer\s+(.+)$/i) || [])[1];
+    if (key) return `k:${crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 24)}`;
+    return null;
+}
+// Read-only live-status polls: cheap in-memory reads the UI refreshes on a
+// timer. Throttling them only produced error banners.
+const RATE_LIMIT_EXEMPT_GET = new Set(['/api/router', '/api/model-roles', '/api/instances/live-stats', '/api/chat/capacity', '/api/logs', '/api/system/resources', '/api/auth/me']);
 const apiRateLimiter = rateLimit({
     windowMs: 60 * 1000, // 1 minute
-    max: 100, // 100 requests per minute
+    max: (req) => (rateLimitIdentity(req) ? API_RATE_LIMIT_AUTH : API_RATE_LIMIT_ANON),
+    keyGenerator: (req) => rateLimitIdentity(req) || `ip:${req.ip}`,
+    validate: false,
     message: { error: 'Too many requests, please slow down' },
     standardHeaders: true,
     legacyHeaders: false,
@@ -466,6 +499,7 @@ const apiRateLimiter = rateLimit({
         if (/^\/api\/conversations\/[^/]+\/streaming$/.test(p)) return true; // ~100ms poll
         if (p === '/api/automations/events') return true; // long-lived SSE
         if (p === '/api/memories/stats/stream') return true; // long-lived SSE
+        if (req.method === 'GET' && RATE_LIMIT_EXEMPT_GET.has(p) && rateLimitIdentity(req)) return true;
         return false;
     },
 });
@@ -17664,7 +17698,7 @@ async function resolvePiPairRoles(req) {
         const pick = (roles.secondary && info.find(m => m.name === roles.secondary))
             || (roles.primary && info.find(m => m.name === roles.primary))
             || (info.length ? modelRolesSvc.rankStrength(info)[0] : null);
-        if (pick && (pick.slots || 1) >= 2) {
+        if (pick && familySlotCount(pick.name) >= 2) {
             roles.primary = pick.name; roles.secondary = pick.name;
             enabled = true; self = true;
         }
@@ -17688,13 +17722,13 @@ async function resolvePiPairRoles(req) {
 function piPairReasonText({ reason, missing }) {
     switch (reason) {
         case 'mode_off':
-            return 'the two-model mode is set to "off" - turn it on in the Models tab (Model roles) or in chat Settings.';
+            return 'the agents profile is "Direct" - pick Smart or Swarm in the Models tab (Agents & routing) or in chat Settings.';
         case 'same_model':
             return 'the primary and secondary name the SAME model - the pair needs two different models.';
         case 'model_not_loaded':
             return `${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} not loaded - load ${missing.length > 1 ? 'them' : 'it'} and delegation starts working (no need to restart omp).`;
         default:
-            return 'no primary/secondary pair is configured - set both in the Models tab (Model roles).';
+            return 'no agent team is possible with what is loaded - load a model with 2+ requests at once, or a second copy (Models tab).';
     }
 }
 
@@ -17874,7 +17908,7 @@ async function buildPiPairPlan(req, requestedInstance, { taskKey, latestUserText
     const targetModel = pairRequested ? roles.primary : requested;
     const piMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
     const prev = piPreviousTexts(piMessages);
-    const plan = leadHandoff.planHandoff({ roles, targetModel, userText: latestUserText, mode: roles.mode, running, hasHistory: piMessages.some(m => m && m.role === 'assistant'), previousText: prev.previousText, lastAssistantText: prev.lastAssistantText, hostAgent: true, slotsOf: (n) => { try { return modelSlotCount(modelInstances.get(n)); } catch (_) { return 1; } } });
+    const plan = leadHandoff.planHandoff({ roles, targetModel, userText: latestUserText, mode: roles.mode, running, hasHistory: piMessages.some(m => m && m.role === 'assistant'), previousText: prev.previousText, lastAssistantText: prev.lastAssistantText, hostAgent: true, slotsOf: (n) => familySlotCount(n) });
     // Sticky per session: once the session is warm on the secondary and the
     // context is big, moving a turn back to the primary re-prefills there.
     // But an EASY turn is exactly what the user wants on the fast primary, and
@@ -21016,10 +21050,11 @@ const chatStreamHandlerInner = async (req, res) => {
                         try { const row = pairRoles.secondary && chatCapacity().models.find(x => x.name === pairRoles.secondary); return !!(row && row.free <= 0); }
                         catch (_) { return false; }
                     })(),
-                    slotsOf: (n) => { try { return modelSlotCount(modelInstances.get(n)); } catch (_) { return 1; } },
+                    slotsOf: (n) => familySlotCount(n),
                 });
                 handoff.spread = pairRoles.spread !== false;
                 handoff.placement = pairRoles.placement || 'assistant';
+                handoff.askText = askText;
                 if (pairRoles.source === 'auto' && handoff.engaged && !handoff.self) console.log(`[Chat Stream] Roles: no pair configured — picked ${pairRoles.secondary} to lead and ${pairRoles.primary} to assist from the loaded models`);
                 // What the pair should do beyond web lookups: an analysis of
                 // supplied files (an upload, or files extracted in an earlier
@@ -21513,6 +21548,9 @@ const chatStreamHandlerInner = async (req, res) => {
                 return (m && m !== targetModel && modelInstances.has(m) && (req.delegate.depth || 0) <= 1) ? m : null;
             }
             if (handoff.engaged && handoff.legwork) return handoff.primary;
+            // One link to ANALYSE (fact-check, review, audit) can be split
+            // across agents even though a plain one-page read is not.
+            if (handoff.engaged && handoff.singleRead && !handoff.toolsForbidden && process.env.SWARM_SPLIT !== '0' && swarmBoard.wantsSplit(handoff.askText || '')) return handoff.primary;
             if (handoff.partner && handoff.partnerLegwork && handoff.partner !== targetModel && modelInstances.has(handoff.partner)) return handoff.partner;
             return null;
         })();
@@ -23076,6 +23114,18 @@ const chatStreamHandlerInner = async (req, res) => {
         // The request itself (identity for worker turns) — non-enumerable so a
         // stringified/logged ctx never drags the whole request along.
         Object.defineProperty(toolCtx, '_req', { value: req, enumerable: false });
+        // Team board: a job posts to its turn's board (req.delegate.board);
+        // the lead owns the board of its job Map, created on first use so its
+        // own reads before any job starts are on it too.
+        const swarmAgentName = req.delegate ? String(req.delegate.label || 'agent') : 'lead';
+        const swarmOf = (create = true) => {
+            if (process.env.SWARM_BOARD === '0') return null;
+            if (req.delegate) return req.delegate.board || null;
+            const jobs = toolCtx._assistantJobs;
+            if (!jobs) return null;
+            if (!jobs._board && create) jobs._board = registerSwarm({ userId: req.userId || null, conversationId: streamingConversationId || null, lead: targetModel });
+            return jobs._board || null;
+        };
         toolCtx.emitEvent = (ev) => {
             if (!ev || typeof ev !== 'object') return;
             if ((ev.type === 'delegate_progress' || ev.type === 'browser_agent_progress') && streamingConversationId && ev.tool_call_id) {
@@ -24204,7 +24254,80 @@ const chatStreamHandlerInner = async (req, res) => {
         // The first pass now only plans background LOOKUPS, so a turn with
         // nothing to look up (building, writing, coding, a supplied file) skips
         // it and the lead starts at once — measured 1-3 s saved on those turns.
-        const firstPassSkip = handoff.engaged
+        // ── Swarm split: several agents on ONE thing ──────────────────────
+        // "Review this file", "audit this repo", "fact-check this page" used to
+        // skip the first pass (nothing to look up / one thing to read), so the
+        // lead did all of it alone while the other slots sat idle. When the ask
+        // analyses one big thing and there are free lanes, split it: a long
+        // file into line ranges (deterministic), a page or repo by part or
+        // angle (one short no-tools call). Reads are shared on the team board,
+        // so every agent may open the same page without a second fetch.
+        let swarmSplit = null;
+        if (handoff.engaged && swarmBoard.wantsSplit(latestUserText)) console.log(`[Swarm] split check: legwork=${handoff.legwork} singleRead=${!!handoff.singleRead} rolesLegwork=${modelRoles && modelRoles.legwork} tools=${!handoff.toolsForbidden} jobs=${!!toolCtx._assistantJobs}`);
+        if (handoff.engaged && (handoff.legwork || handoff.singleRead) && !(modelRoles && modelRoles.legwork === false) && !handoff.toolsForbidden && toolCtx._assistantJobs
+            && process.env.SWARM_SPLIT !== '0' && swarmBoard.wantsSplit(latestUserText)) {
+            try {
+                const lanes = Math.min(SWARM_SPLIT_MAX, effectiveAssistantParallel(handoff.primary, undefined, toolCtx));
+                if (lanes >= 2) {
+                    const sandboxRunner = require('./services/sandboxRunner');
+                    const ask = leadHandoff.cleanAsk(latestUserText);
+                    // 1) one large text file in the workspace that the ask names (or the only upload)
+                    const bucket = toolCtx.workspaceBucket;
+                    const dir = bucket ? sandboxRunner.workspaceBucketDir(req.userId, bucket) : null;
+                    if (dir) {
+                        const inv = await sandboxRunner.listWorkspaceFiles(req.userId, bucket, { maxFiles: 400, maxDepth: 6 });
+                        const files = (inv.files || []).filter(f => f.size && f.size > 2000 && f.size < SWARM_SPLIT_MAX_BYTES && !/\.(png|jpe?g|gif|webp|pdf|zip|gz|tgz|7z|rar|exe|dll|bin|so|pcapng?|evtx|msi|xlsx?|docx?)$/i.test(f.rel));
+                        const askLow = latestUserText.toLowerCase();
+                        let named = files.filter(f => askLow.includes(`/workspace/${f.rel}`.toLowerCase()) || (path.basename(f.rel).length >= 5 && askLow.includes(path.basename(f.rel).toLowerCase())));
+                        if (!named.length) {
+                            const ups = files.filter(f => f.rel.startsWith('uploads/'));
+                            if (ups.length === 1 && /\b(this|the|attached|uploaded)\s+(file|code|script|source|log|document)\b/i.test(latestUserText)) named = ups;
+                        }
+                        if (named.length === 1) {
+                            const full = path.join(dir, named[0].rel);
+                            const buf = await fs.readFile(full);
+                            if (!buf.subarray(0, 8192).includes(0)) {
+                                const lines = buf.toString('utf8').split('\n').length;
+                                // The agents take every part; the lead integrates.
+                                // Measured: a lead that took a share itself spent
+                                // ~165 s generating on it while the agents finished
+                                // theirs in ~35 s (220 s vs 103 s for the turn).
+                                // At most ~700 lines per agent (with light thinking; a 663-line share with thinking off came
+                                // back with approximate line numbers and invented
+                                // items. Parts past the free lanes queue.
+                                const shards = swarmBoard.fileShards({ path: `/workspace/${named[0].rel}`, lines, lanes: Math.max(lanes, Math.ceil(lines / SWARM_SPLIT_SHARD_LINES)), minLines: SWARM_SPLIT_MIN_LINES, maxShards: SWARM_SPLIT_MAX });
+                                if (shards.length >= 2) {
+                                    const jobs = swarmBoard.buildShardJobs({ path: `/workspace/${named[0].rel}`, shards, ask, lines });
+                                    swarmSplit = { kind: 'file', target: `/workspace/${named[0].rel}`, lines, items: jobs,
+                                        leadNote: `[SYSTEM: SWARM — your agents are reviewing ${named[0].rel} (${lines} lines) in parallel, one part each: ${jobs.map(j => j.task.match(/lines \d+-\d+/)[0]).join(', ')}. Do NOT read the whole file yourself. Their findings reach you as they work, with exact line numbers taken from read_file: use them as they stand and re-check only a finding that looks doubtful (one targeted read). Then write ONE combined answer.]` };
+                                }
+                            }
+                        }
+                    }
+                    // 2) one page / repo link: split by part or angle
+                    if (!swarmSplit) {
+                        const urls = [...new Set(urlRecovery.extractUrls(latestUserText))];
+                        if (urls.length === 1) {
+                            const r = await Promise.race([
+                                requestModelCompletion({
+                                    messages: [{ role: 'user', content: swarmBoard.buildSplitTask({ ask, target: urls[0], lanes, context: handoffContext }) }],
+                                    model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
+                                }),
+                                new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_QUICK_BRIEF_MS)),
+                            ]);
+                            const items = leadHandoff.parseLegwork(r && r.content ? `${r.content}` : '').slice(0, lanes);
+                            if (items.length < 2) console.log(`[Swarm] page split: proposer gave ${items.length} part(s)${r ? '' : ' (no reply in time)'} for ${urls[0]}: ${String((r && r.content) || '').replace(/\s+/g, ' ').slice(0, 160)}`);
+                            if (items.length >= 2) swarmSplit = { kind: 'page', target: urls[0], items: items.map(i => ({ ...i, effort: 'low', task: `${i.task} — the thing to work on: ${urls[0]} (teammates take the other parts; a read of it is shared, so read it freely).` })) };
+                        }
+                    }
+                    // A split IS the legwork, also on a one-link ask (singleRead
+                    // switches ordinary lookups off, not an analysis split).
+                    if (swarmSplit) handoff.legwork = true;
+                    if (swarmSplit) console.log(`[Swarm] split ${swarmSplit.kind} ${swarmSplit.target}${swarmSplit.lines ? ` (${swarmSplit.lines} lines)` : ''} into ${swarmSplit.items.length} parts for ${lanes} lanes`);
+                }
+            } catch (e) { console.warn('[Swarm] split skipped:', e.message); swarmSplit = null; }
+        }
+        const firstPassSkip = swarmSplit ? null : handoff.engaged
             ? (handoff.toolsForbidden ? 'the user ruled out tools or searching'
                 : (webSearchBanned(handoff.userInstructions) && !handoff.artifact) ? 'the user\'s instructions rule out web search'
                 : handoff.singleRead ? 'one page or file to read — the lead reads it itself, no assistant'
@@ -24255,7 +24378,9 @@ const chatStreamHandlerInner = async (req, res) => {
                 // without a brief, which it can do.
                 const quickBrief = HANDOFF_FIRST_PASS_MODE !== 'full';
                 let fp;
-                if (quickBrief) {
+                if (swarmSplit) {
+                    fp = { status: 'ok', answer: `PLAN\n1. Agents each take one part of ${swarmSplit.target}; ${handoff.secondary} combines their findings into the answer.`, toolCalls: 0 };
+                } else if (quickBrief) {
                     try {
                         const r = await Promise.race([
                             requestModelCompletion({
@@ -24298,7 +24423,8 @@ const chatStreamHandlerInner = async (req, res) => {
                 // for "1 to 3 jobs" and got generic ones copied from its own
                 // examples — measured: 9 of 11 auto-dispatches, ~1,100 s of 14B
                 // time, much of it re-fetching what the lead fetched itself.
-                const proposed = (fp && fp.status === 'ok' && handoff.legwork) ? leadHandoff.parseLegwork(fp.answer) : [];
+                const proposed = swarmSplit ? swarmSplit.items
+                    : (fp && fp.status === 'ok' && handoff.legwork) ? leadHandoff.parseLegwork(fp.answer) : [];
                     // START the proposed jobs ourselves rather than hoping the
                     // lead calls ask_assistant. Measured: the first pass named
                     // three good background jobs and the lead still did every
@@ -24317,8 +24443,12 @@ const chatStreamHandlerInner = async (req, res) => {
                         // lookup is one the lead then does itself, against the
                         // user's explicit rule.
                         const autoCap = handoff.placement === 'pool' ? COLLAB_AUTO_JOBS : HANDOFF_AUTO_JOBS;
-                        const items = proposed.slice(0, handoff.userAskedDelegation
-                            ? autoCap
+                        // Pool placement (every profile now) and swarm splits
+                        // queue every proposed job: a job past the free lanes
+                        // starts the moment one frees, instead of being dropped
+                        // and done serially by the lead.
+                        const items = proposed.slice(0, (handoff.userAskedDelegation || swarmSplit || handoff.placement === 'pool')
+                            ? Math.max(autoCap, swarmSplit ? swarmSplit.items.length : 0)
                             : Math.min(autoCap, effectiveAssistantParallel(handoff.primary, undefined, toolCtx)));
                         try {
                             // Open the queue chip FIRST so the jobs' own
@@ -24389,8 +24519,9 @@ const chatStreamHandlerInner = async (req, res) => {
                             userAsked: !!handoff.userAskedDelegation,
                         })
                         : '';
-                    if (finalNote) {
-                        const block = finalNote + '\n\n';
+                    const swarmLeadNote = swarmSplit && swarmSplit.leadNote ? swarmSplit.leadNote : '';
+                    if (finalNote || swarmLeadNote) {
+                        const block = [swarmLeadNote, finalNote].filter(Boolean).join('\n\n') + '\n\n';
                         if (typeof um.content === 'string') um.content = block + um.content;
                         else if (Array.isArray(um.content)) {
                             const tIdx = um.content.findIndex(p => p?.type === 'text' && typeof p.text === 'string');
@@ -27323,7 +27454,21 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     };
 
                     const parallelStart = Date.now();
-                    const dispatched = await runDispatchPool(perCall, TOOL_PARALLELISM, async ({ call, nudge }) => {
+                    // An await_assistant in the same round as the lead's own
+                    // calls returns once those calls are done (with the live
+                    // findings so far) instead of holding the round until every
+                    // job ends — the lead keeps working, results keep landing.
+                    const roundHasAwait = perCall.some(pc => pc.call && pc.call.function && pc.call.function.name === 'await_assistant' && !pc.nudge);
+                    const roundOthers = perCall.filter(pc => pc.call && pc.call.function && !/^(await_assistant|ask_assistant)$/.test(pc.call.function.name) && !pc.nudge);
+                    toolCtx._roundOthersDone = null;
+                    let roundOthersLeft = roundHasAwait ? roundOthers.length : 0;
+                    if (roundHasAwait && roundOthers.length) toolCtx._roundOthersDone = false;
+                    const dispatched = await runDispatchPool(perCall, TOOL_PARALLELISM, async (pc) => {
+                        const r = await dispatchOne(pc);
+                        if (roundOthersLeft > 0 && roundOthers.includes(pc) && --roundOthersLeft === 0) toolCtx._roundOthersDone = true;
+                        return r;
+                    });
+                    async function dispatchOne({ call, nudge }) {
                         // Quarantine is checked BEFORE the per-call nudge (the
                         // tally loop above already nulls the nudge for a blocked
                         // tool; this keeps the pool self-consistent).
@@ -27384,9 +27529,33 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // call that dispatched it (on the shared ctx the id
                             // was never set, so every batch was filed under the
                             // auto-dispatched chip — "just 3 tasks").
-                            p = chatTools.executeToolCall(call, /^(delegate|ask_assistant|await_assistant|browser_agent)$/.test(call.function.name)
+                            const execCall = () => chatTools.executeToolCall(call, /^(delegate|ask_assistant|await_assistant|browser_agent)$/.test(call.function.name)
                                 ? Object.assign(Object.create(toolCtx), { _toolCallId: call.id })
                                 : toolCtx);
+                            // Shared reads across the team: an identical
+                            // read-only call another agent made (or is making)
+                            // this turn returns ITS result instead of a second
+                            // fetch — no agent waits longer than its own read.
+                            const swarmNow = swarmOf();
+                            const swarmKey = swarmNow ? swarmBoard.cacheKey(call.function.name, call.function.arguments) : null;
+                            if (swarmKey) {
+                                const s = swarmNow.shared(swarmKey, swarmBoard.cacheKind(call.function.name, call.function.arguments), swarmAgentName, execCall);
+                                p = s.hit ? s.promise.then((r) => {
+                                    if (!r || typeof r !== 'object') return r;
+                                    const note = `${s.hit.by === swarmAgentName ? 'You' : `Teammate "${s.hit.by}"`} already ran this exact call ${s.hit.done ? `${Math.round(s.hit.ageMs / 1000)}s ago` : 'just now'} — shared result, no second fetch.`;
+                                    let content = r.content;
+                                    if (typeof content === 'string' && /^\s*\{/.test(content)) {
+                                        try { const o = JSON.parse(content); if (o && typeof o === 'object' && !Array.isArray(o)) content = JSON.stringify({ _sharedRead: note, ...o }); } catch (_) { /* keep as is */ }
+                                    }
+                                    const out = { ...r, tool_call_id: call.id, content };
+                                    Object.defineProperty(out, '_swarmShared', { value: true, enumerable: false });
+                                    console.log(`[Swarm] ${swarmAgentName}: ${call.function.name} served from ${s.hit.by}'s ${s.hit.done ? 'result' : 'in-flight call'}`);
+                                    return out;
+                                }) : s.promise;
+                            } else {
+                                p = execCall();
+                                if (swarmNow && swarmBoard.isMutating(call.function.name)) p = p.then((r) => { try { swarmNow.invalidate('file'); } catch (_) {} return r; });
+                            }
                             // A background job past its soft deadline stops
                             // waiting on a slow call (a browser read can take
                             // 20 s+) so it still has time to write its report —
@@ -27420,7 +27589,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // backend matches it to the right tool_call.
                         const shared = await p;
                         return { ...shared, tool_call_id: call.id };
-                    });
+                    }
                     toolWallMs += Date.now() - parallelStart;
                     if (finalizedCalls.length > 1) {
                         console.log(`[Chat Stream] Parallel dispatch: ${finalizedCalls.length} calls in ${Date.now() - parallelStart}ms`);
@@ -27433,6 +27602,15 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     for (let idx = 0; idx < perCall.length; idx++) {
                         const { call, policy, fp, nudge: guardNudge } = perCall[idx];
                         let resultMsg = dispatched[idx];
+                        // Post the result to the team board (not a refusal, not a
+                        // shared copy of a teammate's post).
+                        try {
+                            const swarmPost = swarmOf(false);
+                            if (swarmPost && resultMsg && !resultMsg._refusal && !resultMsg._swarmShared && call && call.function
+                                && !/^(ask_assistant|await_assistant|delegate|find_tools|record_learning)$/.test(call.function.name)) {
+                                swarmPost.post({ from: swarmAgentName, tool: call.function.name, target: swarmBoard.targetOf(call.function.name, call.function.arguments), text: swarmBoard.summarizeResult(resultMsg.content) });
+                            }
+                        } catch (_) { /* board is best-effort */ }
                         // Garbled-URL recovery pool: every URL the model has SEEN in a
                         // tool result this turn (scan output, API JSON, page text) —
                         // not only search hits — so a UUID/hash-bearing URL it later
@@ -28244,6 +28422,26 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     }
                     const jobsNote = pendingJobsNote;
                     pendingJobsNote = null;
+                    // What teammates found since this agent's last round: a job
+                    // sees the other jobs (and the lead); the lead sees its jobs'
+                    // partial findings while they still run — nobody waits for a
+                    // whole report to build on what another agent just read.
+                    let teamMsg = null;
+                    try {
+                        const swarmNote = swarmOf(false);
+                        if (swarmNote) {
+                            const jobsMap = toolCtx._assistantJobs;
+                            const running = jobsMap ? [...jobsMap.values()].filter(j => j.status === 'running').length : 0;
+                            const fresh = swarmNote.takeFor(swarmAgentName);
+                            const text = req.delegate
+                                ? swarmBoard.renderForAgent(fresh)
+                                : (running > 0 ? swarmBoard.renderForLead(fresh, { running }) : '');
+                            if (text) {
+                                teamMsg = { role: 'system', content: text };
+                                console.log(`[Swarm] ${swarmAgentName}: ${fresh.length} teammate update(s) before round ${toolCallRound + 1}`);
+                            }
+                        }
+                    } catch (_) { /* best-effort */ }
                     // A thinking-off model that made this round's calls without a
                     // word gets a one-line reminder next to the results — the
                     // turn-start note alone kept only the FIRST round narrated
@@ -28348,6 +28546,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         ...(escalationMsg ? [escalationMsg] : []),
                         ...(skillPromptMsg ? [skillPromptMsg] : []),
                         ...(assistantMsg ? [assistantMsg] : []),
+                        ...(teamMsg ? [teamMsg] : []),
                         ...(idleMsg ? [idleMsg] : []),
                         ...(jobsNote ? [jobsNote] : []),
                         ...(narrationReminder ? [narrationReminder] : []),
@@ -29942,6 +30141,11 @@ const ASSISTANT_MAX_PARALLEL = Math.max(1, parseInt(process.env.ASSISTANT_MAX_PA
 // of 2 silently dropped the third proposed job on every turn.
 const HANDOFF_AUTO_JOBS = Math.max(0, parseInt(process.env.HANDOFF_AUTO_JOBS || '3', 10) || 0);
 // Collab: jobs started at once and follow-up rounds, bounded by the free lanes.
+// Swarm split: one big file / page / repo across agents.
+const SWARM_SPLIT_MAX = Math.max(2, parseInt(process.env.SWARM_SPLIT_MAX || '6', 10) || 6);
+const SWARM_SPLIT_SHARD_LINES = Math.max(120, parseInt(process.env.SWARM_SPLIT_SHARD_LINES || '700', 10) || 700);
+const SWARM_SPLIT_MIN_LINES = Math.max(60, parseInt(process.env.SWARM_SPLIT_MIN_LINES || '250', 10) || 250);
+const SWARM_SPLIT_MAX_BYTES = Math.max(100000, parseInt(process.env.SWARM_SPLIT_MAX_BYTES || String(8 * 1024 * 1024), 10) || 8 * 1024 * 1024);
 const COLLAB_AUTO_JOBS = Math.max(1, parseInt(process.env.COLLAB_AUTO_JOBS || '6', 10) || 6);
 const COLLAB_FOLLOWUP_MAX = Math.max(0, parseInt(process.env.COLLAB_FOLLOWUP_MAX || '4', 10) || 4);
 const PERSONA_RESTATE_MAX_CHARS = Math.max(200, parseInt(process.env.PERSONA_RESTATE_MAX_CHARS || '2500', 10) || 2500);
@@ -30095,6 +30299,16 @@ const ASSISTANT_POOL_MAX_PARALLEL = Math.max(1, parseInt(process.env.ASSISTANT_P
 function agentModelsInfo() {
     return chatCapacity().models.map(m => ({ name: m.name, slots: m.slots, busy: m.busy, tokensPerSecond: m.tokensPerSecond || null, ctx: modelContextFor(m.name) }));
 }
+// Slots of a model counting its running copies ("X", "X-2", …): copies are
+// one model to the team, so three 1-slot copies are three agent lanes.
+function familySlotCount(name) {
+    try {
+        const list = agentModelsInfo().filter(m => m.name === name || modelRolesSvc.sameBaseModel(m.name, name));
+        const total = list.reduce((a, m) => a + (m.slots || 1), 0);
+        if (total) return total;
+    } catch (_) { /* fall through */ }
+    try { return modelSlotCount(modelInstances.get(name)) || 1; } catch (_) { return 1; }
+}
 function assistantPoolFor(assistant, lead, spread = true, placement = 'assistant') {
     try {
         return modelRolesSvc.assistantPool({ assistant, lead, models: agentModelsInfo(), spread, minContext: WORKER_MIN_CONTEXT, placement });
@@ -30134,6 +30348,7 @@ function pickPoolModel(pool, jobs, lead, self = null, placement = 'assistant') {
 function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     const jobs = ctx._assistantJobs;
     if (!jobs || !Array.isArray(items) || !items.length) return [];
+    if (!jobs._board && process.env.SWARM_BOARD !== '0') jobs._board = registerSwarm({ userId: ctx.userId || null, lead: ctx.model || null });
     // One queue per turn, created lazily around the turn's job Map so every
     // existing consumer (delivery, drain, await, orphan cleanup, the progress
     // frame) keeps reading `ctx._assistantJobs` unchanged. Jobs past the
@@ -30224,11 +30439,14 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     timeoutMs: ASSISTANT_JOB_TIMEOUT_MS,
                     siblings: [...jobs.values()].filter(j => j.status !== 'failed' && j.status !== 'cancelled').map(j => j.name),
                     handoffGoal: ctx._handoffGoal || null,
+                    board: jobs._board || null,
                     model: job.model || model,
                     // Legwork runs with thinking off (a lookup plan does not need
                     // a reasoning pass before every call) unless the user asked
                     // for more effort on this turn.
-                    reasoningEffort: (ctx.reasoningEffort === 'medium' || ctx.reasoningEffort === 'high' || ctx.reasoningEffort === 'xhigh') ? ctx.reasoningEffort : 'off',
+                    // A swarm review part (code / claims) gets light thinking:
+                    // with it off, a shard agent skipped a plain `<=` bug.
+                    reasoningEffort: (ctx.reasoningEffort === 'medium' || ctx.reasoningEffort === 'high' || ctx.reasoningEffort === 'xhigh') ? ctx.reasoningEffort : (job.effort || 'off'),
                     modelRoles: { primary: job.model || model, secondary: '', mode: 'off', checkWorkers: false, review: 'off' },
                     workspaceBucket: ctx.workspaceBucket,
                     depth: (ctx.delegateDepth || 0),
@@ -30268,6 +30486,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     },
                 }).then((r) => {
                     logUserActivity(ctx.userId, `Assistant: "${job.name}" finished in ${r && r.seconds}s on ${job.model || model} (${(r && r.toolCalls) || 0} tool calls)`);
+                    try { if (jobs._board && r && r.answer) jobs._board.post({ from: job.name, kind: 'report', text: r.answer }); } catch (_) { /* best-effort */ }
                     // The assistant proposes the next batch the moment a job
                     // settles — not when the lead next reads its results —
                     // so it never idles behind a long lead generation.
@@ -30299,7 +30518,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     return dispatched;
 }
 
-async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null }) {
+async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null }) {
     const controller = new AbortController();
     const forwardAbort = () => controller.abort();
     if (signal) {
@@ -30334,6 +30553,7 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
             kind: kind || null,
             handoffGoal: handoffGoal || null,
             userInstructions: userInstructions || (handoffGoal && handoffGoal.instructions) || null,
+            board: board || null,
             // With an explicit time limit (background jobs), stop tools early
             // enough to write the report before the hard cutoff.
             softDeadlineAt: Number(timeoutMs) > 0 ? startedAt + Math.max(15000, Number(timeoutMs) - ASSISTANT_JOB_SYNTH_RESERVE_MS) : null,
@@ -31335,6 +31555,14 @@ app.get('/api/router', requireAuth, (req, res) => {
             groups: Object.entries(groups).map(([name, list]) => ({ name, copies: list.length, slots: list.reduce((a, c) => a + c.slots, 0), busy: list.reduce((a, c) => a + c.busy, 0) })),
             instances,
             decisions: snap.decisions,
+            // Team boards of the last 30 min, newest first; a non-admin sees
+            // only their own (agent names, counts — no findings text).
+            swarms: [...activeSwarms.values()]
+                .filter(v => callerIsAdmin(req) || !v.userId || v.userId === req.userId)
+                .map(v => ({ ...v.board.snapshot(), startedAt: v.startedAt, lead: v.lead || null, kind: v.kind || 'turn' }))
+                .filter(x => x.posts > 0)
+                .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0))
+                .slice(0, 8),
         });
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -38900,9 +39128,21 @@ app.use((req, res) => {
                 };
             }
             if (alreadyDelivered) jobs._cappedAwaits = (jobs._cappedAwaits || 0) + 1;
-            await awaitJobsWindow(wanted, alreadyDelivered
-                ? { maxMs: ASSISTANT_AWAIT_AFTER_DELIVERY_MS, windowMs: Math.min(ASSISTANT_AWAIT_WINDOW_MS, ASSISTANT_AWAIT_AFTER_DELIVERY_MS) }
-                : {});
+            // Same round as the lead's own calls: stop waiting when those are
+            // done (ctx._roundOthersDone) — the lead continues with what it has.
+            const sameRound = ctx._roundOthersDone === false;
+            await awaitJobsWindow(wanted, {
+                ...(alreadyDelivered ? { maxMs: ASSISTANT_AWAIT_AFTER_DELIVERY_MS, windowMs: Math.min(ASSISTANT_AWAIT_WINDOW_MS, ASSISTANT_AWAIT_AFTER_DELIVERY_MS) } : {}),
+                ...(sameRound ? { isClosed: () => ctx._roundOthersDone === true } : {}),
+            });
+            if (sameRound && ctx._roundOthersDone === true) console.log(`[Swarm] lead: await_assistant returned with its own calls (${wanted.filter(assistantQueue.isPending).length} job(s) still running)`);
+            // Partial findings of jobs still running, from the team board.
+            let liveFindings = '';
+            try {
+                const board = jobs._board;
+                const running = new Set(wanted.filter(assistantQueue.isPending).map(j => j.name));
+                if (board && running.size) liveFindings = swarmBoard.renderForLead(board.since(0).filter(e => running.has(e.from)), { running: running.size, maxChars: 1800 });
+            } catch (_) { /* best-effort */ }
             const settled = wanted.filter(j => assistantQueue.isSettled(j));
             const stillRunning = wanted.filter(assistantQueue.isPending);
             const reports = settled.map(j => {
@@ -38918,6 +39158,7 @@ app.use((req, res) => {
             return {
                 success: true, reports,
                 ...(stillRunning.length ? { stillRunning: stillRunning.map(j => ({ id: j.id, name: j.name, status: j.status })) } : {}),
+                ...(liveFindings ? { liveFindings } : {}),
                 note: (stillRunning.length && alreadyDelivered)
                     ? `${reports.length ? 'Use these, and w' : 'Nothing more has finished yet. W'}rite the answer NOW with what you have — do not wait again. The ${stillRunning.length} job(s) still running are merged into your answer automatically when they land.`
                     : stillRunning.length
@@ -39134,6 +39375,7 @@ app.use((req, res) => {
                     return { verdict: 'unknown', summary: '', issues: [], confidence: null, raw: e && e.message ? e.message : String(e) };
                 }
             };
+            const delegateBoard = process.env.SWARM_BOARD === '0' ? null : registerSwarm({ userId: ctx.userId || null, lead: ctx.model || null, kind: 'delegate' });
             const runTask = async (t, taskIndex) => {
                 const st = state.get(t.name);
                 const taskModel = workerModels[taskIndex] || workerModel;
@@ -39171,6 +39413,9 @@ app.use((req, res) => {
                         maxRounds: workerRounds,
                         // Worker agents obey the user's tool bans like the parent.
                         userInstructions: (ctx._handoffGoal && ctx._handoffGoal.instructions) || null,
+                        // One team board per delegate call: workers see each
+                        // other's findings each round and share identical reads.
+                        board: delegateBoard,
                         onEvent: (ev) => {
                             if (ev.kind === 'tool_start') {
                                 st.calls += 1;

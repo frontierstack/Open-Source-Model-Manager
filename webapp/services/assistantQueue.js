@@ -89,7 +89,7 @@ function createAssistantQueue({ maxParallel = 3, maxJobs = 12, run, onChange, jo
             const name = String((t && t.name) || `job ${jobs.size + 1}`).slice(0, 60);
             let resolve;
             const promise = new Promise(res => { resolve = res; });
-            const job = { id, name, task, status: 'queued', queuedAt: Date.now(), promise, _resolve: resolve, ...extra };
+            const job = { id, name, task, status: 'queued', queuedAt: Date.now(), promise, _resolve: resolve, ...extra, ...(t && t.effort ? { effort: t.effort } : {}) };
             jobs.set(id, job);
             accepted.push(job);
         }

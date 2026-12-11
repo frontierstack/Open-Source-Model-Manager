@@ -1,0 +1,260 @@
+'use strict';
+// Team board for one turn's agents (the lead + its background jobs).
+//
+// Before this, agents only met through FINISHED reports: a job saw what its
+// siblings found only if they had already finished when it started, and the
+// lead saw nothing until a whole job ended. Two agents reading the same page
+// fetched it twice, and an agent re-read a file a teammate had just read.
+//
+// The board fixes both without anyone waiting on anyone:
+// - every tool result an agent gets is posted (who, tool, target, a short head);
+// - before each round, an agent is shown what its TEAMMATES posted since its
+//   last round (never its own posts), so it builds on them;
+// - identical read-only calls are shared: the first agent fetches, the others
+//   join the same in-flight promise or reuse the result (single flight).
+// Pure: no server state; server.js owns one board per turn.
+
+const MAX_ENTRIES = 240;
+const ENTRY_CHARS = 260;
+const CACHE_TTL_MS = Number(process.env.SWARM_CACHE_TTL_MS) || 10 * 60 * 1000;
+
+// Read-only tools whose result depends only on their arguments (for the turn).
+// web: only searches and plain reads (no interaction steps).
+const WEB_READ_TOOLS = new Set(['web', 'fetch_url', 'web_search', 'dns_lookup', 'virustotal_lookup', 'count_entries']);
+const FILE_READ_TOOLS = new Set([
+    'read_file', 'head_file', 'tail_file', 'outline_file', 'list_directory', 'grep_code', 'scan_source_files',
+    'extract_strings', 'hex_dump', 'binary_info', 'inspect_msi', 'read_pdf', 'read_xlsx', 'get_file_metadata',
+    'git_log', 'git_show_commit', 'git_file_history', 'git_blame', 'disassemble', 'decompile', 'csv_describe',
+    'read_email_file', 'ocr_image',
+]);
+// Calls that change files: after one, cached file reads are stale.
+const MUTATING_RE = /^(create_file|append_to_file|replace_lines|move_file|copy_file|delete_file|extract_archive|tar_extract|unzip_file|run_python|run_node|run_npm|sandbox_bash|download_file|download_html|download_video|download_vsix|git_clone_shallow|create_pdf|html_to_pdf|create_docx|create_xlsx|transform_image|unpack_upx|query_sqlite|workspace_db|make_downloadable)$/;
+const VOLATILE_ARGS = new Set(['purpose', 'timeoutSeconds']);
+
+function stableStringify(v) {
+    if (v === null || typeof v !== 'object') return JSON.stringify(v);
+    if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`;
+    return `{${Object.keys(v).filter(k => !VOLATILE_ARGS.has(k) && v[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${stableStringify(v[k])}`).join(',')}}`;
+}
+
+function parseArgs(args) {
+    if (args && typeof args === 'object') return args;
+    try { const o = JSON.parse(args || '{}'); return o && typeof o === 'object' ? o : {}; } catch (_) { return null; }
+}
+
+// Which cache family a call belongs to, or null when it is not shareable.
+function cacheKind(name, args) {
+    const a = parseArgs(args);
+    if (!a) return null;
+    if (name === 'web') {
+        if (Array.isArray(a.actions) && a.actions.length) return null;
+        if (a.mode === 'interact' || a.mode === 'crawl') return null;
+        return (a.url || a.urls || a.query) ? 'web' : null;
+    }
+    if (WEB_READ_TOOLS.has(name)) return 'web';
+    if (FILE_READ_TOOLS.has(name)) return 'file';
+    return null;
+}
+
+function cacheKey(name, args) {
+    const kind = cacheKind(name, args);
+    if (!kind) return null;
+    return `${name} ${stableStringify(parseArgs(args))}`;
+}
+
+function isMutating(name) { return MUTATING_RE.test(String(name || '')); }
+
+// The thing a call works on, for "X read <target>" lines.
+function targetOf(name, args) {
+    const a = parseArgs(args) || {};
+    const pick = a.url || (Array.isArray(a.urls) && a.urls.join(', ')) || a.query || a.filePath || a.path || a.directory
+        || a.dirPath || a.repoPath || a.imagePath || a.domain || a.pattern || a.archiveId || '';
+    let t = String(pick || '');
+    if (name === 'grep_code' && a.pattern) t = `"${a.pattern}"${a.directory ? ` in ${a.directory}` : ''}`;
+    if ((name === 'read_file' || name === 'head_file' || name === 'tail_file') && (a.startLine || a.endLine)) t += ` lines ${a.startLine || 1}-${a.endLine || 'end'}`;
+    return t.replace(/\s+/g, ' ').slice(0, 140);
+}
+
+// A short readable head of a tool result (JSON or text).
+function summarizeResult(content, max = ENTRY_CHARS) {
+    const s = typeof content === 'string' ? content : (() => { try { return JSON.stringify(content); } catch (_) { return String(content); } })();
+    let o = null;
+    if (/^\s*[[{]/.test(s)) { try { o = JSON.parse(s); } catch (_) { o = null; } }
+    let text = '';
+    if (o && typeof o === 'object' && !Array.isArray(o)) {
+        if (o.success === false || o.error) text = `FAILED: ${o.error || o.message || 'error'}${o.message && o.error ? ` — ${o.message}` : ''}`;
+        else if (Array.isArray(o.results) && o.results.length) {
+            text = o.results.slice(0, 4).map(r => (r && (r.title || r.url || r.name)) || '').filter(Boolean).join(' | ');
+            if (o.results[0] && o.results[0].content) text = `${String(o.results[0].content).slice(0, 160)} … ${text}`;
+        } else if (Array.isArray(o.hits)) text = `${o.count != null ? o.count : o.hits.length} hits: ${o.hits.slice(0, 3).map(h => `${h.path}:${h.line} ${String(h.text || '').trim()}`).join(' | ')}`;
+        else {
+            const body = o.content || o.text || o.stdout || o.summary || o.answer || o.data;
+            text = `${o.title ? `${o.title}: ` : ''}${typeof body === 'string' ? body : body ? JSON.stringify(body) : JSON.stringify(o)}`;
+        }
+    } else text = s;
+    text = String(text).replace(/\s+/g, ' ').trim();
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function createBoard({ id = null } = {}) {
+    const entries = [];
+    let seq = 0;
+    const cache = new Map(); // key -> { kind, promise, by, at, done }
+    const stats = { posts: 0, sharedHits: 0, sharedJoins: 0, agents: new Set() };
+    const cursors = new Map(); // agent -> last seq shown
+
+    function post({ from, kind = 'finding', tool = '', target = '', text = '' }) {
+        if (!from) return null;
+        const e = { seq: ++seq, at: Date.now(), from: String(from).slice(0, 60), kind, tool: String(tool || ''), target: String(target || '').slice(0, 160), text: String(text || '').replace(/\s+/g, ' ').trim().slice(0, kind === 'report' ? 900 : ENTRY_CHARS) };
+        entries.push(e);
+        if (entries.length > MAX_ENTRIES) entries.splice(0, entries.length - MAX_ENTRIES);
+        stats.posts += 1;
+        stats.agents.add(e.from);
+        return e;
+    }
+
+    function since(cursor, { exclude = null } = {}) {
+        return entries.filter(e => e.seq > (cursor || 0) && (!exclude || e.from !== exclude));
+    }
+
+    // New entries for `agent` since it last looked; advances its cursor.
+    function takeFor(agent) {
+        const cur = cursors.get(agent) || 0;
+        const list = since(cur, { exclude: agent });
+        cursors.set(agent, seq);
+        return list;
+    }
+
+    // Single flight: the first caller runs fn; identical calls while it runs
+    // join it; later identical calls reuse the result until a mutation or the
+    // TTL. A failed result is never kept (the next caller tries again).
+    function shared(key, kind, by, fn) {
+        if (!key) return { promise: fn(), hit: null };
+        const now = Date.now();
+        const hit = cache.get(key);
+        if (hit && now - hit.at < CACHE_TTL_MS) {
+            if (hit.done) stats.sharedHits += 1; else stats.sharedJoins += 1;
+            return { promise: hit.promise, hit: { by: hit.by, done: hit.done, ageMs: now - hit.at } };
+        }
+        const entry = { kind, by, at: now, done: false, promise: null };
+        entry.promise = Promise.resolve().then(fn).then((r) => {
+            entry.done = true;
+            const body = r && typeof r.content === 'string' ? r.content : '';
+            if (!body || /^\s*\{\s*"(?:success"\s*:\s*false|error")/.test(body)) cache.delete(key);
+            return r;
+        }, (e) => { cache.delete(key); throw e; });
+        cache.set(key, entry);
+        return { promise: entry.promise, hit: null };
+    }
+
+    function invalidate(kind = 'file') {
+        for (const [k, v] of cache) if (v.kind === kind) cache.delete(k);
+    }
+
+    function snapshot() {
+        return {
+            id, posts: stats.posts, sharedHits: stats.sharedHits, sharedJoins: stats.sharedJoins,
+            agents: [...stats.agents], cached: cache.size, lastAt: entries.length ? entries[entries.length - 1].at : null,
+        };
+    }
+
+    return { id, post, since, takeFor, shared, invalidate, snapshot, entries: () => entries.slice(), get seq() { return seq; } };
+}
+
+function entryLine(e) {
+    if (e.kind === 'report') return `- ${e.from} FINISHED: ${e.text}`;
+    if (e.kind === 'note') return `- ${e.from}: ${e.text}`;
+    return `- ${e.from} ran ${e.tool}${e.target ? ` on ${e.target}` : ''} → ${e.text || '(no output)'}`;
+}
+
+function fitLines(list, maxChars) {
+    const lines = [];
+    let used = 0;
+    // Newest first when over budget: keep the latest findings, say how many were left out.
+    const ordered = list.slice().reverse();
+    let dropped = 0;
+    for (const e of ordered) {
+        const l = entryLine(e);
+        if (used + l.length + 1 > maxChars) { dropped += 1; continue; }
+        lines.unshift(l);
+        used += l.length + 1;
+    }
+    return { lines, dropped };
+}
+
+// For a background job, before its next round.
+function renderForAgent(list, { maxChars = 1800 } = {}) {
+    if (!list || !list.length) return '';
+    const { lines, dropped } = fitLines(list, maxChars);
+    return [
+        '[TEAM BOARD — your teammates are working on the same request at the same time. What they found since your last step:',
+        ...lines,
+        ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
+        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered, and keep to YOUR part.]',
+    ].join('\n');
+}
+
+// For the lead, while jobs are still running.
+function renderForLead(list, { maxChars = 2400, running = 0 } = {}) {
+    if (!list || !list.length) return '';
+    const { lines, dropped } = fitLines(list.filter(e => e.kind !== 'report'), maxChars);
+    if (!lines.length) return '';
+    return [
+        `[LIVE FROM YOUR AGENTS — ${running ? `${running} still working; ` : ''}what they have found so far (their full reports arrive when they finish):`,
+        ...lines,
+        ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
+        'Use these now — keep working and writing, do not wait for them, and do not re-read pages or files listed here.]',
+    ].join('\n');
+}
+
+// ── Splitting ONE thing across agents ──────────────────────────────────────
+const SPLIT_INTENT_RE = /\b(review|audit|analy[sz]e|analysis|inspect|examine|go through|check (?:it|this|the|for)|look for|find (?:all |any )?(?:bugs?|issues?|problems?|errors?|vulnerabilit|secrets?|mistakes?|iocs?)|security|vulnerab|code review|fact[- ]?check|verify|critique|assess)\b/i;
+
+function wantsSplit(text) { return SPLIT_INTENT_RE.test(String(text || '')); }
+
+// Line-range shards for one large file: contiguous, a little overlap so a
+// function cut at a boundary is seen whole by one of the two agents.
+function fileShards({ path, lines, lanes, minLines = 250, overlap = 15, maxShards = 6 }) {
+    const n = Math.min(maxShards, Math.max(0, lanes | 0), Math.floor((lines || 0) / Math.max(80, Math.floor(minLines / 2))));
+    if (!path || !lines || lines < minLines || n < 2) return [];
+    const size = Math.ceil(lines / n);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+        const start = i * size + 1;
+        const end = Math.min(lines, (i + 1) * size + (i < n - 1 ? overlap : 0));
+        if (start > lines) break;
+        out.push({ start, end });
+    }
+    return out;
+}
+
+function buildShardJobs({ path, shards, ask, lines }) {
+    const base = String(path).split('/').pop();
+    return shards.map((s, i) => ({
+        name: `${base} part ${i + 1}/${shards.length}`,
+        effort: 'low',
+        task: `Review lines ${s.start}-${s.end} of ${path} (${lines} lines in all; teammates cover the other parts) for what the user asked: ${String(ask || '').replace(/\s+/g, ' ').trim().slice(0, 400)}. Read ONLY your range with read_file (startLine ${s.start}, endLine ${s.end}); use grep_code across the file only to follow a name defined elsewhere. Report each finding with its EXACT line number as read_file shows it, the line's code, and a one-line reason.`,
+    }));
+}
+
+// Model prompt: split one page / repo / document by PART or ANGLE.
+function buildSplitTask({ ask, target, lanes, context = '' }) {
+    return [
+        `Several agents will work on the request below AT THE SAME TIME, each taking one part. Split it into at most ${lanes} jobs that do NOT overlap.`,
+        'You have NO tools in this step and must not answer the request.',
+        ...(context ? ['', 'CONVERSATION SO FAR (context only):', String(context).slice(0, 1200)] : []),
+        '', 'THE REQUEST:', String(ask || '').slice(0, 2500),
+        '', `THE THING TO WORK ON: ${target}`,
+        '',
+        'Split by PART when the thing has parts (sections of a page, folders of a repo, chapters of a document, groups of files), otherwise by ANGLE (e.g. correctness, security, performance, sources of each claim). Every job names exactly which part or angle it covers. The page/file is fetched once and shared, so every job may read the whole thing — but each REPORTS only on its own part.',
+        'Reply with ONLY this section:',
+        'LEGWORK',
+        '- <short name>: <which part or angle, and what to report>',
+        'If splitting would not help, reply exactly: LEGWORK\n- none',
+    ].join('\n');
+}
+
+module.exports = {
+    createBoard, cacheKey, cacheKind, isMutating, targetOf, summarizeResult, stableStringify,
+    renderForAgent, renderForLead, wantsSplit, fileShards, buildShardJobs, buildSplitTask,
+};

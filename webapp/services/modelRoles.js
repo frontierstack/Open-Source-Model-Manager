@@ -328,13 +328,15 @@ function describeAgentSetup({ roles, models } = {}) {
     // One model in play: it can still run its own background jobs in spare slots.
     const solo = primary || (list.length === 1 ? list[0].name : rankStrength(list)[0].name);
     const m = list.find(x => x.name === solo) || list[0];
-    const selfOn = r.selfAgents !== false && r.mode !== 'off' && (m.slots || 1) >= 2;
+    // Copies of one model are one team: three 1-slot copies = three lanes.
+    const famSlots = list.filter(x => x.name === m.name || sameBaseModel(x.name, m.name)).reduce((a, x) => a + (x.slots || 1), 0);
+    const selfOn = r.selfAgents !== false && r.mode !== 'off' && famSlots >= 2;
     if (selfOn) {
         const pool = assistantPool({ assistant: m.name, lead: m.name, models: list, spread: r.spread !== false, placement: r.placement });
         return { kind: 'self', collab: r.placement === 'pool', auto: false, models: list, totalSlots, workerLanes, lead: m.name, assistant: m.name, everyday: m.name, pool, jobLanes: pool.reduce((a, p) => a + p.lanes, 0) };
     }
     return { kind: 'solo', auto: false, models: list, totalSlots, workerLanes, lead: m.name, assistant: null, everyday: m.name, pool: [], jobLanes: 0,
-        why: r.mode === 'off' ? 'off' : (m.slots || 1) < 2 ? 'one_slot' : 'self_off' };
+        why: r.mode === 'off' ? 'off' : famSlots < 2 ? 'one_slot' : 'self_off' };
 }
 
 const REVIEW_FORMAT =

@@ -1492,6 +1492,12 @@ async function describeAgentWorkspace(userId, apiKeyId, opts = {}) {
  *  sizes), bounded. Used to hand the assistant model a concrete inventory when
  *  it plans analysis jobs over files the user supplied — describeWorkspaceBucket
  *  stops at depth 2, which for an archive-in-an-archive is only the folder names. */
+/** Host path of a bucket (inside the webapp container). */
+function workspaceBucketDir(userId, bucket) {
+    if (!bucket || /[\/]|\.\./.test(bucket)) return null;
+    return path.join(WORKSPACE_DIR_IN_CONTAINER, workspaceOwnerDir(userId), bucket);
+}
+
 async function listWorkspaceFiles(userId, bucket, { maxFiles = 150, maxDepth = 7 } = {}) {
     if (!bucket) return { files: [], total: 0 };
     const base = path.join(WORKSPACE_DIR_IN_CONTAINER, workspaceOwnerDir(userId), bucket);
@@ -1751,6 +1757,7 @@ module.exports = {
     ensureWorkspace,
     workspaceOwnerDir,
     listWorkspaceFiles,
+    workspaceBucketDir,
     listArchiveDirs,
     resolveInWorkspace,
     normalizePathArgs,
