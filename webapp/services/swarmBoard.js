@@ -288,17 +288,44 @@ function renderGoals(list, { max = 14, me = null } = {}) {
     return `TEAM GOALS (${items.length - left}/${items.length} done${left ? `, ${left} left` : ''}):\n${lines.join('\n')}`;
 }
 
+// What changed on the goal list since an agent's last look ("completed",
+// "added", "took"), so a finished or new goal is news, not a silent tick.
+function goalUpdateLines(list, me) {
+    return (list || []).filter(e => e && e.kind === 'task').slice(-8).map((e) => {
+        const who = e.from === me ? 'You' : (e.from === 'lead' ? 'The lead' : e.from);
+        return `- ${who} ${String(e.text || '').replace(/^\s+/, '')}`;
+    });
+}
+function nextGoalLine(goals, me) {
+    const items = (goals || []).filter(t => t.status !== 'dropped');
+    if (!items.length) return '';
+    const mine = items.find(t => t.status === 'claimed' && t.owner === me);
+    const open = items.filter(t => t.status === 'open');
+    const left = items.filter(t => t.status !== 'done').length;
+    if (!left) return 'All goals are done: finish your report now.';
+    if (mine) return `Your goal is ${mine.id} "${mine.title}". When it is done, end with your report — it is crossed off automatically${open.length ? ` and a free agent takes the next open goal (${open.map(t => t.id).join(', ')})` : ''}.`;
+    return open.length ? `Open goals waiting for an agent: ${open.map(t => t.id).join(', ')}.` : '';
+}
+
 // For a background job, before its next round.
 function renderForAgent(list, { maxChars = 1800, goals = null, me = null } = {}) {
     if (!list || !list.length) return '';
     const { lines, dropped } = fitLines(list.filter(e => e.kind !== 'task'), maxChars);
+    const updates = goalUpdateLines(list, me);
     const g = goals ? renderGoals(goals, { me }) : '';
+    const next = goals ? nextGoalLine(goals, me) : '';
+    if (!lines.length && !updates.length) return '';
     return [
-        ...(g ? [g, ''] : []),
-        '[TEAM BOARD — your teammates are working on the same request at the same time. What they found since your last step:',
-        ...lines,
-        ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
-        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered, and keep to YOUR part — unless a ‼ FOUND entry changes what matters: then follow it where it touches your part. When YOU find something the whole team should act on, call share_finding. When you spot work that still needs doing and nobody has it, add it with team_board (action "add") — a free agent will take it.]',
+        ...(g ? [g] : []),
+        ...(updates.length ? ['Goal updates since your last step:', ...updates] : []),
+        ...(next ? [next] : []),
+        '',
+        ...(lines.length ? [
+            '[TEAM BOARD — your teammates are working on the same request at the same time. What they found since your last step:',
+            ...lines,
+            ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
+        ] : ['[TEAM BOARD — no new findings from teammates since your last step.']),
+        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered or a goal marked [x], and keep to YOUR goal — unless a ‼ FOUND entry changes what matters: then follow it where it touches your part. When YOU find something the whole team should act on, call share_finding. When you spot work that still needs doing and nobody has it, add it with team_board (action "add") — a free agent will take it.]',
     ].join('\n');
 }
 
@@ -306,10 +333,13 @@ function renderForAgent(list, { maxChars = 1800, goals = null, me = null } = {})
 function renderForLead(list, { maxChars = 2400, running = 0, goals = null } = {}) {
     if (!list || !list.length) return '';
     const { lines, dropped } = fitLines(list.filter(e => e.kind !== 'report' && e.kind !== 'task'), maxChars);
+    const updates = goalUpdateLines(list, 'lead');
     const g = goals ? renderGoals(goals) : '';
-    if (!lines.length && !g) return '';
+    if (!lines.length && !updates.length) return '';
     return [
-        ...(g ? [g, ''] : []),
+        ...(g ? [g] : []),
+        ...(updates.length ? ['Goal updates since your last step:', ...updates] : []),
+        '',
         `[LIVE FROM YOUR AGENTS — ${running ? `${running} still working; ` : ''}what they have found so far (their full reports arrive when they finish):`,
         ...lines,
         ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
