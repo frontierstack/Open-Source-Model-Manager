@@ -144,13 +144,17 @@ function resolveModelRoles({ body, prefs, system, running, runningInfo, targetMo
         if (has(p[prefKey])) return p[prefKey];
         return sys[sysKey];
     };
-    let primary = clean(pick('primary', 'rolePrimaryModel', 'primary'));
-    let secondary = clean(pick('secondary', 'roleSecondaryModel', 'secondary'));
+    // Model picks and quality checks are no longer per-user settings (the
+    // chat Settings only offer the profiles): a stale pick in someone's prefs
+    // would silently pin a model and defeat the router.
+    const pickNoPrefs = (bodyKey, sysKey) => ((fromBody && has(fromBody[bodyKey])) ? fromBody[bodyKey] : sys[sysKey]);
+    let primary = clean(pickNoPrefs('primary', 'primary'));
+    let secondary = clean(pickNoPrefs('secondary', 'secondary'));
     const mode = workMode(pick('mode', 'roleMode', 'mode'), 'auto');
     const firstPass = bool(pick('firstPass', 'roleFirstPass', 'firstPass'), true);
     const legwork = bool(pick('legwork', 'roleLegwork', 'legwork'), true);
-    const review = reviewMode(pick('review', 'roleReview', 'review'), 'off');
-    const checkWorkers = bool(pick('checkWorkers', 'roleCheckWorkers', 'checkWorkers'), false);
+    const review = reviewMode(pickNoPrefs('review', 'review'), 'off');
+    const checkWorkers = bool(pickNoPrefs('checkWorkers', 'checkWorkers'), false);
     const autoPair = bool(pick('autoPair', 'roleAutoPair', 'autoPair'), true);
     const selfAgents = bool(pick('selfAgents', 'roleSelfAgents', 'selfAgents'), true);
     const spread = bool(pick('spread', 'roleSpread', 'spread'), true);
@@ -180,8 +184,7 @@ function resolveModelRoles({ body, prefs, system, running, runningInfo, targetMo
     let sameModel = false;
     if (secondary && effectivePrimary && secondary === effectivePrimary) { secondary = ''; sameModel = true; }
     const source = (fromBody && (has(fromBody.primary) || has(fromBody.secondary))) ? 'request'
-        : (has(p.rolePrimaryModel) || has(p.roleSecondaryModel)) ? 'prefs'
-            : (has(sys.primary) || has(sys.secondary)) ? 'system' : 'none';
+        : (has(sys.primary) || has(sys.secondary)) ? 'system' : 'none';
     return {
         primary: primary || null,
         secondary: secondary || null,
@@ -223,7 +226,12 @@ function rankStrength(models) {
 /** The pair to use when none is configured: strongest leads, the fastest of the rest assists. */
 function suggestPair(models) {
     const list = (Array.isArray(models) ? models : []).filter(m => m && m.name);
-    const uniq = [...new Map(list.map(m => [m.name, m])).values()];
+    // Copies of one model ("X", "X-2", "X-3", one per GPU) are ONE model: they
+    // form a single pool, never a pair — the request router balances each
+    // turn across them. Represent each family by its first copy.
+    const fam = new Map();
+    for (const m of list) { const b = String(m.name).replace(/-\d+$/, ''); if (!fam.has(b)) fam.set(b, m); }
+    const uniq = [...fam.values()];
     if (uniq.length < 2) return null;
     const ranked = rankStrength(uniq);
     const secondary = ranked[0].name;

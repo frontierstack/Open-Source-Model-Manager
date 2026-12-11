@@ -786,3 +786,119 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
         </ModelsSection>
     );
 }
+
+// "Run another copy" of a running single-card Strata model (Library card): the
+// same model on another GPU, with its own settings. Starts from the running
+// copy's settings; every field can be changed.
+export function StrataCopyDialog({ open, source, onClose, onStarted, showSnackbar }) {
+    const [engines, setEngines] = useState(null);
+    const [cfg, setCfg] = useState(null);
+    const [context, setContext] = useState(131072);
+    const [kv, setKv] = useState('int8');
+    const [parallel, setParallel] = useState(4);
+    const [contextShift, setContextShift] = useState(true);
+    const [compressMemory, setCompressMemory] = useState(false);
+    const [gpu, setGpu] = useState('auto');
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState(null);
+
+    useEffect(() => {
+        if (!open || !source) return;
+        setError(null); setGpu('auto');
+        fetch('/api/engines', { credentials: 'include' }).then(r => (r.ok ? r.json() : null)).then(setEngines).catch(() => {});
+        fetch('/api/engines/instances', { credentials: 'include' }).then(r => (r.ok ? r.json() : null)).then((list) => {
+            const c = (list || []).find(i => i.name === source)?.config;
+            if (!c) return;
+            setCfg(c);
+            if (c.contextSize) setContext(c.contextSize);
+            if (c.kv) setKv(c.kv);
+            if (c.parallelSlots) setParallel(c.parallelSlots);
+            setContextShift(c.contextShift !== false);
+            setCompressMemory(c.compressMemory === true);
+        }).catch(() => {});
+    }, [open, source]);
+
+    const sizeInfo = engines && cfg ? Object.values(engines.flashNextSizes || {}).find(v => v.label === cfg.strataSize) : null;
+    const needGiB = sizeInfo && sizeInfo.totalGiB ? sizeInfo.totalGiB + 1.5 : null;
+    const gpus = (engines?.hardware?.gpus || []).map(g => ({
+        index: g.index, name: g.name, freeGiB: (g.memoryFreeMiB || 0) / 1024, pcie: g.pcieWidth,
+        fits: needGiB == null || (g.memoryFreeMiB || 0) / 1024 >= needGiB,
+    }));
+    const anyFits = gpus.length === 0 || gpus.some(g => g.fits);
+    const ctxOptions = CONTEXTS.some(([v]) => v === context) ? CONTEXTS : [...CONTEXTS, [context, `${Math.round(context / 1024)}K`]];
+    const perSlot = parallel > 1 ? `Each of the ${parallel} requests gets the full ${Math.round(context / 1024)}K.` : 'One request at a time — the fastest single stream.';
+
+    const start = async () => {
+        setBusy(true); setError(null);
+        try {
+            const r = await fetch('/api/engines/strata/load', {
+                method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ copyOf: source, context, kv, parallel, contextShift, compressMemory, ...(gpu !== 'auto' ? { gpuDevices: [Number(gpu)] } : {}) }),
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+            showSnackbar?.(`Starting ${d.name} — ready in about 2 minutes. New requests are balanced across every copy automatically.`, 'success');
+            onStarted?.(d);
+            onClose();
+        } catch (e) { setError(e.message); } finally { setBusy(false); }
+    };
+
+    return (
+        <Dialog open={!!open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+            <DialogTitle sx={{ pb: 0.5 }}>Run another copy</DialogTitle>
+            <DialogContent>
+                <div className="mb-3 text-xs leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
+                    Starts <strong style={{ color: 'var(--text-secondary)' }}>{source}</strong> again on another GPU. Requests are spread across all copies by the router — no setup needed. Settings start from the running copy.
+                </div>
+                <div className="mm-fields">
+                    <Field label="GPU">
+                        <Select size="small" value={gpu} onChange={e => setGpu(e.target.value)} sx={SELECT_SX}>
+                            <MenuItem value="auto">Automatic (best free card)</MenuItem>
+                            {gpus.map(g => (
+                                <MenuItem key={g.index} value={String(g.index)} disabled={!g.fits}>
+                                    GPU {g.index} · {g.freeGiB.toFixed(1)} GB free{g.pcie ? ` · PCIe x${g.pcie}` : ''}{g.fits ? '' : ' · not enough room'}
+                                </MenuItem>
+                            ))}
+                        </Select>
+                    </Field>
+                    <Field label="Context per request">
+                        <Select size="small" value={context} onChange={e => setContext(e.target.value)} sx={SELECT_SX}>
+                            {ctxOptions.map(([v, l]) => <MenuItem key={v} value={v}>{l} tokens</MenuItem>)}
+                        </Select>
+                    </Field>
+                    <Field label="KV cache">
+                        <Select size="small" value={kv} onChange={e => setKv(e.target.value)} sx={SELECT_SX}>
+                            {KV_TYPES.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
+                        </Select>
+                    </Field>
+                    <Field label="Requests at once (agents)">
+                        <Select size="small" value={parallel} onChange={e => setParallel(e.target.value)} sx={SELECT_SX}>
+                            {PARALLEL.map(n => <MenuItem key={n} value={n}>{n === 1 ? '1 (fastest)' : n}</MenuItem>)}
+                        </Select>
+                    </Field>
+                </div>
+                <div className="mt-1.5 text-[0.72rem]" style={{ color: 'var(--text-tertiary)' }}>{perSlot}</div>
+                <div className="mm-toggles mt-3">
+                    <ToggleCard
+                        title="Context shifting"
+                        description="When a chat outgrows the context, drop the oldest messages instead of failing."
+                        checked={contextShift} onChange={setContextShift}
+                    />
+                    <ToggleCard
+                        title="Conversation compression"
+                        description="Compress older messages once a chat fills most of the context."
+                        checked={compressMemory} onChange={setCompressMemory}
+                    />
+                </div>
+                {!anyFits && <Alert severity="warning" sx={{ mt: 2 }}>No GPU has about {Math.ceil(needGiB)} GB free for another copy right now.</Alert>}
+                {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
+            </DialogContent>
+            <DialogActions sx={{ px: 3, pb: 2 }}>
+                <Button onClick={onClose} disabled={busy} sx={{ textTransform: 'none' }}>Cancel</Button>
+                <Button variant="contained" onClick={start} disabled={busy || !anyFits} sx={{ textTransform: 'none', px: 2.5 }}>
+                    {busy ? 'Starting…' : 'Start copy'}
+                </Button>
+            </DialogActions>
+        </Dialog>
+    );
+}

@@ -4738,3 +4738,14 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 .mm-ag-more__chev { color: var(--text-tertiary); transition: transform .2s ease; }
 .mm-ag-more__chev.is-open { transform: rotate(180deg); }
 @media (max-width: 640px) { .mm-ag-more__hint { display: none; } }
+/* Agents & routing: recent routing decisions */
+.mm-ag-log { display: flex; flex-direction: column; gap: 2px; padding-top: 10px; border-top: 1px solid var(--border-primary); }
+.mm-ag-log__row { display: grid; grid-template-columns: 84px minmax(0, 180px) minmax(0, 1fr) 60px; gap: 10px; align-items: baseline; font-size: 0.72rem; }
+.mm-ag-log__kind { color: var(--text-tertiary); }
+.mm-ag-log__to { color: var(--text-primary); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mm-ag-log__why { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mm-ag-log__at { color: var(--text-tertiary); text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .mm-ag-log__row { grid-template-columns: 70px minmax(0, 1fr) 50px; }
+  .mm-ag-log__why { display: none; }
+}

@@ -399,25 +399,11 @@ function agentResultsOf(name, result) {
 // An empty string means "not set here" — the server falls back to its own
 // default (Models page), so those fields are omitted rather than sent blank.
 function modelRolesFromSettings(settings) {
+    // Only the profile travels: models are never pinned (the server routes
+    // every request to the instance where it finishes soonest).
     if (!settings) return undefined;
-    const primary = settings.rolePrimaryModel || '';
-    const secondary = settings.roleSecondaryModel || '';
     const mode = typeof settings.roleMode === 'string' ? settings.roleMode : '';
-    const review = settings.roleReview === true
-        ? 'note'
-        : (typeof settings.roleReview === 'string' ? settings.roleReview : '');
-    const roles = {};
-    if (primary) roles.primary = primary;
-    if (secondary) roles.secondary = secondary;
-    if (mode) roles.mode = mode;
-    if (review) roles.review = review;
-    if (secondary) {
-        // The pairing duties only mean anything once a secondary is chosen.
-        roles.firstPass = settings.roleFirstPass !== false;
-        roles.legwork = settings.roleLegwork !== false;
-        roles.checkWorkers = settings.roleCheckWorkers === true;
-    }
-    return Object.keys(roles).length ? roles : undefined;
+    return mode ? { mode } : undefined;
 }
 
 function humanizeToolName(name) {

@@ -483,7 +483,15 @@ function AppContent() {
                         ...(contextSize && { contextSize }),
                     };
                 });
-                setModels(merged);
+                // Copies of one model ("X-2", "X-3", one per GPU) are one model
+                // to the user: the server routes each message to the copy
+                // that will answer it soonest.
+                const names = new Set(merged.map(m => m.name));
+                const listed = merged.filter(m => {
+                    const base = String(m.name || '').replace(/-\d+$/, '');
+                    return base === m.name || !names.has(base);
+                });
+                setModels(listed);
             }
         } catch (error) {
             console.error('Failed to load models:', error);

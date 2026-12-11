@@ -606,253 +606,42 @@ export default function ChatSettings({
                                 </label>
                             </div>
 
-                            {/* Two models working together: the PRIMARY is the
-                                everyday model and answers most turns on its own.
-                                The SECONDARY stays out until the ask is
-                                substantial, then takes the lead and writes the
-                                answer itself while the primary runs background
-                                legwork for it. Describe the ROLES here, never the
-                                models' size or speed — the user may pair any two
-                                models they like. Each duty is independently
-                                toggleable and each field can fall back to the
-                                server-wide default set on the Models page. */}
+                            {/* How the models work: the same profiles as the Models page.
+                                There are no model picks — every request is routed to the
+                                instance where it finishes soonest. */}
                             <div className="set-divider" style={{ paddingTop: 16 }}>
-                                <div className="set-row-title">Two models working together</div>
+                                <div className="set-row-title">How should the models work?</div>
                                 <div className="set-row-help" style={{ marginBottom: 10 }}>
-                                    Keep a second model in reserve behind your everyday one. The <strong>primary</strong> answers most turns by itself, so a quick question starts and finishes there. The <strong>secondary</strong> steps in when the ask is substantial and writes the answer itself, with the primary sizing the task up first and fetching things for it. Leave a field on <em>Server default</em> to follow the setting from the Models page.
+                                    Every message is routed to whichever loaded model and slot will answer it soonest. The profile decides how much work is split across parallel agents.
                                 </div>
                                 {(() => {
                                     const sr = serverRoles || {};
-                                    const opts = [...new Set([...(runningModels || []), settings?.rolePrimaryModel, settings?.roleSecondaryModel].filter(Boolean))];
-                                    const stale = (v) => v && !(runningModels || []).includes(v);
-                                    const renderSelect = (key, placeholder) => (
-                                        <div className="relative">
-                                            <select
-                                                value={settings?.[key] || ''}
-                                                onChange={(e) => onUpdateSettings({ [key]: e.target.value })}
-                                                className="set-select"
-                                            >
-                                                <option value="">{placeholder}</option>
-                                                {opts.map((name) => (
-                                                    <option key={name} value={name}>{name}{stale(name) ? ' (not running)' : ''}</option>
-                                                ))}
-                                            </select>
-                                            <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none" style={{ color: 'var(--ink-4)' }} />
-                                        </div>
-                                    );
-                                    return (
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                            <div>
-                                                <label className="set-label">Primary (answers most turns)</label>
-                                                {renderSelect('rolePrimaryModel', sr.primary ? `Server default (${sr.primary})` : 'Composer\'s model')}
-                                                <div className="set-row-help" style={{ marginTop: 4 }}>Your everyday model. It answers most turns on its own, so quick questions start and finish here.</div>
-                                            </div>
-                                            <div>
-                                                <label className="set-label">Secondary (takes over on real work)</label>
-                                                {renderSelect('roleSecondaryModel', sr.secondary ? `Server default (${sr.secondary})` : 'None — one model only')}
-                                                <div className="set-row-help" style={{ marginTop: 4 }}>Held in reserve. It steps in when the ask is substantial and writes the answer itself.</div>
-                                            </div>
-                                        </div>
-                                    );
-                                })()}
-                                <div className="set-row-help" style={{ marginTop: 6 }}>
-                                    Every quick question goes through the primary, so a much slower model usually belongs in the secondary slot.
-                                </div>
-                                {(() => {
-                                    const sr = serverRoles || {};
-                                    const secondary = settings?.roleSecondaryModel || '';
-                                    const primary = settings?.rolePrimaryModel || sr.primary || settings?.model || '';
-                                    return secondary && secondary === primary ? (
-                                        <div className="set-row-help" style={{ marginTop: 6, color: 'var(--warning, #d29922)' }}>
-                                            The secondary is the same model as the primary, so it is ignored — a model does not take over from itself. Pick a different model as the secondary (needs two models loaded).
-                                        </div>
-                                    ) : null;
-                                })()}
-
-                                {/* When the SECONDARY takes over. */}
-                                {(() => {
-                                    const sr = serverRoles || {};
-                                    const hasSecondary = !!(settings?.roleSecondaryModel || sr.secondary);
                                     const mode = typeof settings?.roleMode === 'string' ? settings.roleMode : '';
-                                    const serverMode = sr.mode || 'auto';
-                                    const MODE_WORDS = { off: 'never', auto: 'only on substantial work', always: 'on every turn except easy ones' };
+                                    const NAMES = { off: 'Fast', auto: 'Balanced', always: 'Max parallel' };
+                                    const HELP = {
+                                        '': `Follow the server profile${sr.mode ? ` (${NAMES[sr.mode] || sr.mode})` : ''}, set on the Models page.`,
+                                        off: 'One direct answer per message — lowest latency, nothing in the background.',
+                                        auto: 'Direct answers for quick questions; research, builds and file analysis split across parallel agents.',
+                                        always: 'Every message with real work split across all free agents on every card.',
+                                    };
                                     return (
-                                        <div style={{ marginTop: 12, opacity: hasSecondary ? 1 : 0.55 }}>
-                                            <div className="set-row-title">When the secondary takes over</div>
-                                            <div className="set-row-help" style={{ marginBottom: 6 }}>
-                                                <strong>Only on substantial work</strong> hands over for building, analysing, and anything multi-step, and leaves a quick question as a single turn on the primary. <strong>All but easy turns</strong> hands over everything except greetings, summaries or rewrites of the last answer, arithmetic and small code snippets, which stay on the faster primary; <strong>Never</strong> keeps the primary answering alone.{!mode ? ` Server default: ${MODE_WORDS[serverMode] || serverMode}.` : ''}
-                                            </div>
-                                            <div className="set-seg" role="radiogroup" aria-label="When the secondary model takes over">
-                                                {[['', 'Server default'], ['off', 'Never'], ['auto', 'Only on substantial work'], ['always', 'All but easy turns']].map(([v, label]) => (
+                                        <>
+                                            <div className="set-seg" role="radiogroup" aria-label="How the models work">
+                                                {[['', 'Server default'], ['off', 'Fast'], ['auto', 'Balanced'], ['always', 'Max parallel']].map(([v, label]) => (
                                                     <button
                                                         key={v || 'default'}
                                                         type="button"
                                                         role="radio"
                                                         aria-checked={mode === v}
-                                                        disabled={!hasSecondary}
                                                         className={`set-seg-btn${mode === v ? ' is-active' : ''}`}
-                                                        onClick={() => onUpdateSettings({ roleMode: v })}
+                                                        onClick={() => onUpdateSettings({ roleMode: v, rolePrimaryModel: '', roleSecondaryModel: '', roleReview: '', roleCheckWorkers: false })}
                                                     >
                                                         {label}
                                                     </button>
                                                 ))}
                                             </div>
-                                        </div>
-                                    );
-                                })()}
-
-                                {/* Duty 1 — the primary's brief, before the secondary starts. */}
-                                <label className="flex items-start justify-between gap-3 cursor-pointer" style={{ marginTop: 12, opacity: settings?.roleSecondaryModel ? 1 : 0.55 }}>
-                                    <div className="flex-1 min-w-0">
-                                        <div className="set-row-title">Hand over a brief, not just the question</div>
-                                        <div className="set-row-help">Before the secondary starts, the primary spends a few seconds reading the request and writing a short brief — what is being asked, what to look at first. The secondary starts from that instead of from cold.</div>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={settings?.roleFirstPass !== false}
-                                        disabled={!settings?.roleSecondaryModel}
-                                        onClick={() => onUpdateSettings({ roleFirstPass: settings?.roleFirstPass === false })}
-                                        className={`set-toggle ${settings?.roleFirstPass !== false ? 'is-on' : ''}`}
-                                    >
-                                        <span className="set-toggle-knob" />
-                                    </button>
-                                </label>
-
-                                {/* Duty 2 — concurrent background jobs, back to the primary. The headline. */}
-                                <label className="flex items-start justify-between gap-3 cursor-pointer" style={{ marginTop: 12, opacity: settings?.roleSecondaryModel ? 1 : 0.55 }}>
-                                    <div className="flex-1 min-w-0">
-                                        <div className="set-row-title">Hand the primary background jobs</div>
-                                        <div className="set-row-help">While the secondary writes, it passes the primary jobs to run at the same time — searches, file reads, running a script. The secondary does not wait for them, so both models are busy at once. You can watch each of them live while the answer streams.</div>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={settings?.roleLegwork !== false}
-                                        disabled={!settings?.roleSecondaryModel}
-                                        onClick={() => onUpdateSettings({ roleLegwork: settings?.roleLegwork === false })}
-                                        className={`set-toggle ${settings?.roleLegwork !== false ? 'is-on' : ''}`}
-                                    >
-                                        <span className="set-toggle-knob" />
-                                    </button>
-                                </label>
-
-                                {/* Duty 3 — worker-agent reports. */}
-                                <label className="flex items-start justify-between gap-3 cursor-pointer" style={{ marginTop: 12, opacity: settings?.roleSecondaryModel ? 1 : 0.55 }}>
-                                    <div className="flex-1 min-w-0">
-                                        <div className="set-row-title">Check each worker agent's report</div>
-                                        <div className="set-row-help">When a turn fans out to parallel worker agents, each one's report goes to the secondary before the answer builds on it — corrected in place when Refine is on, otherwise sent back for one revision round.</div>
-                                    </div>
-                                    <button
-                                        type="button"
-                                        role="switch"
-                                        aria-checked={settings?.roleCheckWorkers === true}
-                                        disabled={!settings?.roleSecondaryModel}
-                                        onClick={() => onUpdateSettings({ roleCheckWorkers: settings?.roleCheckWorkers !== true })}
-                                        className={`set-toggle ${settings?.roleCheckWorkers === true ? 'is-on' : ''}`}
-                                    >
-                                        <span className="set-toggle-knob" />
-                                    </button>
-                                </label>
-
-                                {/* Duty 4 — the primary's own answers, before you see them. */}
-                                {(() => {
-                                    const sr = serverRoles || {};
-                                    const hasSecondary = !!(settings?.roleSecondaryModel || sr.secondary);
-                                    const review = settings?.roleReview === true
-                                        ? 'note'
-                                        : (typeof settings?.roleReview === 'string' ? settings.roleReview : '');
-                                    const REVIEW_WORDS = { off: 'sends it as is', note: 'adds a note', edit: 'refines it' };
-                                    const serverReview = sr.review || 'off';
-                                    return (
-                                        <div style={{ marginTop: 12, opacity: hasSecondary ? 1 : 0.55 }}>
-                                            <div className="set-row-title">The primary's own answers, before you see them</div>
-                                            <div className="set-row-help" style={{ marginBottom: 6 }}>
-                                                On a turn the primary answered alone, its answer goes to the secondary with the evidence behind it. <strong>Add a note</strong> leaves the answer alone and appends the verdict underneath; <strong>Refine it</strong> hands back a corrected version in place with a list of what changed. Only substantial replies are reviewed (tools used, or longer than a few lines). Adds the secondary's generation time.{!review ? ` Server default: ${REVIEW_WORDS[serverReview] || serverReview}.` : ''}
-                                            </div>
-                                            <div className="set-seg" role="radiogroup" aria-label="What the secondary does with the primary's own answers">
-                                                {[['', 'Server default'], ['off', 'Send it as is'], ['note', 'Add a note'], ['edit', 'Refine it']].map(([v, label]) => (
-                                                    <button
-                                                        key={v || 'default'}
-                                                        type="button"
-                                                        role="radio"
-                                                        aria-checked={review === v}
-                                                        disabled={!hasSecondary}
-                                                        className={`set-seg-btn${review === v ? ' is-active' : ''}`}
-                                                        onClick={() => onUpdateSettings({ roleReview: v })}
-                                                    >
-                                                        {label}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    );
-                                })()}
-
-                                {/* What the current settings actually add up to, in order,
-                                    naming the real models. Steps that are off never appear.
-                                    The spine is the PRIMARY answering and handing over only
-                                    when the work is substantial — the review is a separate
-                                    branch (it applies to turns the primary kept), so it
-                                    reads as its own line rather than a numbered step. */}
-                                {(() => {
-                                    const sr = serverRoles || {};
-                                    const primary = settings?.rolePrimaryModel || sr.primary || settings?.model || 'The primary model';
-                                    const secondary = settings?.roleSecondaryModel || sr.secondary || '';
-                                    const mode = (typeof settings?.roleMode === 'string' && settings.roleMode) ? settings.roleMode : (sr.mode || 'auto');
-                                    const review = settings?.roleReview === true
-                                        ? 'note'
-                                        : ((typeof settings?.roleReview === 'string' && settings.roleReview) ? settings.roleReview : (sr.review || 'off'));
-                                    const solo = !secondary || secondary === primary || mode === 'off';
-                                    const firstPass = settings?.roleFirstPass !== false;
-                                    const steps = [];
-                                    if (!solo) {
-                                        if (mode === 'always') {
-                                            steps.push(`${primary} answers easy turns itself`);
-                                            steps.push(firstPass
-                                                ? 'every other turn it hands over, after planning any background lookups'
-                                                : 'every other turn it hands straight over');
-                                        } else {
-                                            steps.push(`${primary} answers the turn`);
-                                            steps.push(firstPass
-                                                ? 'on substantial work it hands over a brief instead'
-                                                : 'on substantial work it hands over instead');
-                                        }
-                                        steps.push(`${secondary} writes the answer`);
-                                        if (settings?.roleLegwork !== false) {
-                                            steps.push(`…handing ${primary} background jobs that run at the same time`);
-                                        }
-                                    }
-                                    return (
-                                        <div style={{ marginTop: 14 }}>
-                                            <div className="set-row-title">What happens on a turn</div>
-                                            <div className="set-row-help" style={{ marginTop: 4 }}>
-                                                {solo ? (
-                                                    <span>{primary} answers every turn on its own.</span>
-                                                ) : (
-                                                    <span>
-                                                        {steps.map((text, i) => (
-                                                            <span key={i}>
-                                                                {i > 0 ? ' → ' : ''}
-                                                                <strong style={{ fontWeight: 600 }}>{i + 1}.</strong> {text}
-                                                            </span>
-                                                        ))}
-                                                    </span>
-                                                )}
-                                            </div>
-                                            {!solo && mode === 'auto' && (
-                                                <div className="set-row-help" style={{ marginTop: 4 }}>
-                                                    Substantial work only — a quick question stays a single turn on {primary}.
-                                                </div>
-                                            )}
-                                            {!solo && review !== 'off' && (
-                                                <div className="set-row-help" style={{ marginTop: 4 }}>
-                                                    {review === 'edit'
-                                                        ? `On the turns ${primary} answered alone, ${secondary} rewrites the answer before you see it.`
-                                                        : `On the turns ${primary} answered alone, ${secondary} notes any issues underneath.`}
-                                                </div>
-                                            )}
-                                        </div>
+                                            <div className="set-row-help" style={{ marginTop: 6 }}>{HELP[mode] || HELP['']}</div>
+                                        </>
                                     );
                                 })()}
                             </div>

@@ -1,279 +1,171 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Select, MenuItem, Switch, Alert, Collapse } from '@mui/material';
+import { Alert, Collapse } from '@mui/material';
 import { Users } from 'lucide-react';
 import ModelsSection from './ModelsSection';
 
-// Agents & model roles — server-wide, set by an admin, read-only for everyone
-// else. The server works out what the loaded models can do and the card shows
-// it (GET /api/model-roles → setup):
-//   self  — one model with several slots: it leads and runs background agents
-//           in its own spare slots.
-//   pair  — two different models: the strong one leads substantial work, the
-//           everyday one answers quick turns and runs its jobs.
-//   multi — three or more: the pair as above, and spare slots on every other
-//           model take jobs too.
-//   solo  — one model with one slot (or agents switched off): plain turns.
-// Each user can override the fields in the chat Settings.
+// Agents & routing — server-wide, set by an admin, read-only for everyone else.
+// There are no model roles to pick: every request goes through the request
+// router (services/requestRouter.js), which sends it to the copy / model where
+// it will finish soonest — free slots, live speed under the current load,
+// queue length, the conversation's cached prefix and recent failures. The only
+// choice is the profile: how much work is split across parallel agents.
 
-const DEFAULTS = {
-    primary: '',
-    secondary: '',
-    mode: 'auto',          // off | auto | always
-    firstPass: true,
-    legwork: true,
-    review: 'off',         // off | note | edit
-    checkWorkers: false,
-    autoPair: true,
-    selfAgents: true,
-    spread: true,
-    placement: 'assistant',
-};
-
+// Every profile clears the old fixed-model settings, so the router decides.
+const BASE = { primary: '', secondary: '', review: 'off', checkWorkers: false, firstPass: true, legwork: true, autoPair: true, selfAgents: true, spread: true, placement: 'pool' };
+const PROFILES = [
+    {
+        id: 'fast', name: 'Fast',
+        text: 'Every message is one direct answer, sent to whichever model and slot answers it soonest. Nothing runs in the background.',
+        cost: 'Lowest latency · best for chat and quick questions',
+        patch: { ...BASE, mode: 'off' },
+    },
+    {
+        id: 'balanced', name: 'Balanced', recommended: true,
+        text: 'Quick questions get a direct answer. Research, builds and file analysis are split across parallel agents on every free slot.',
+        cost: 'Fast replies · parallel help only when it pays off',
+        patch: { ...BASE, mode: 'auto' },
+    },
+    {
+        id: 'parallel', name: 'Max parallel',
+        text: 'Every message with real work is split across all free agents on every card. New agents start the moment a slot frees up.',
+        cost: 'Most throughput · uses every slot',
+        patch: { ...BASE, mode: 'always' },
+    },
+];
 const ROLES_CARD_OPEN_KEY = 'modelRolesCardOpen';
-const SELECT_SX = { width: '100%', fontSize: '0.84rem', '& .MuiSelect-select': { py: 0.9 } };
 
-// Family + size, the part that tells two models apart ("Qwen4-35B-A3B").
+function profileOf(roles) {
+    const r = roles || {};
+    const clean = !r.primary && !r.secondary && (r.review || 'off') === 'off' && !r.checkWorkers && r.placement === 'pool'
+        && r.legwork !== false && r.firstPass !== false && r.selfAgents !== false && r.spread !== false;
+    if (!clean) return 'custom';
+    const hit = PROFILES.find((p) => p.patch.mode === (r.mode || 'auto'));
+    return hit ? hit.id : 'custom';
+}
+
+// Family + size ("Qwen4-35B-A3B") — copies keep their "-2"/"-3" suffix.
 function shortName(name) {
     const s = String(name || '');
-    const m = s.match(/^(.*?\d+(?:\.\d+)?B(?:-A\d+(?:\.\d+)?B)?)(?=$|[-_.])/i);
-    return m ? m[1] : s;
+    const copy = (s.match(/-(\d+)$/) || [])[1];
+    const base = copy ? s.slice(0, -copy.length - 1) : s;
+    const m = base.match(/^(.*?\d+(?:\.\d+)?B(?:-A\d+(?:\.\d+)?B)?)(?=$|[-_.])/i);
+    return (m ? m[1] : base) + (copy ? ` · copy ${copy}` : '');
 }
+const baseOf = (n) => String(n || '').replace(/-\d+$/, '');
 const fmtCtx = (n) => (n >= 1024 ? `${Math.round(n / 1024)}K` : `${n}`);
 const fmtSpeed = (v) => `${v >= 10 ? Math.round(v) : Math.round(v * 10) / 10} tok/s`;
+const fmtAgo = (at) => { const s = Math.max(0, Math.round((Date.now() - at) / 1000)); return s < 60 ? `${s}s ago` : `${Math.round(s / 60)}m ago`; };
 
-// One sentence per setup — what happens on a turn with real work in it.
-function headline(setup, roles) {
-    const h = headlineBase(setup, roles);
-    if (setup && setup.collab && setup.kind !== 'solo' && setup.kind !== 'none') {
-        return { ...h, text: `${h.text} Collab is on: each job starts on whichever slot is freest and fastest at that moment, across every card.` };
-    }
-    return h;
-}
-function headlineBase(setup, roles) {
-    if (!setup || setup.kind === 'none') return { title: 'No model is loaded', text: 'Load a model, and the roles here apply as soon as it is running.' };
-    const lead = shortName(setup.lead);
-    const asst = shortName(setup.assistant);
-    const when = roles.mode === 'always' ? 'every turn with real work' : 'substantial work';
-    if (setup.kind === 'solo') {
-        const why = setup.why === 'off' ? 'Agents are switched off.'
-            : setup.why === 'self_off' ? 'Parallel agents on one model are switched off.'
-                : 'It has one slot, so nothing can run beside it. Reload it with more parallel requests, or load a second model, to get agents.';
-        return { title: `${lead} answers on its own`, text: why };
-    }
-    if (setup.kind === 'self') {
-        return {
-            title: `${lead} leads, with up to ${setup.jobLanes} parallel agent${setup.jobLanes === 1 ? '' : 's'}`,
-            text: `On ${when} it keeps one slot to write the answer and runs background jobs in its other slots${setup.pool.length > 1 ? `, plus spare slots on ${setup.pool.filter((p) => p.name !== setup.lead).map((p) => shortName(p.name)).join(', ')}` : ''}. Quick turns stay a single fast turn.`,
-        };
-    }
-    const extra = setup.pool.filter((p) => p.name !== setup.assistant).map((p) => shortName(p.name));
-    return {
-        title: `${lead} leads, ${asst} assists`,
-        text: `${asst} answers quick turns itself. On ${when} ${lead} takes the lead and writes the answer while background jobs run on ${asst}${extra.length ? ` and spare slots on ${extra.join(', ')}` : ''} — up to ${setup.jobLanes} at once.`,
-    };
-}
-
-// The role badge for a loaded model in the current setup.
-function roleOf(name, setup) {
-    if (!setup) return null;
-    if (setup.kind === 'self' && name === setup.lead) return { label: 'Lead + agents', tone: 'lead' };
-    if (name === setup.lead && setup.kind !== 'solo') return { label: 'Lead', tone: 'lead' };
-    if (name === setup.assistant) return { label: 'Everyday + jobs', tone: 'assist' };
-    if (setup.kind === 'solo' && name === setup.lead) return { label: 'Answers alone', tone: 'muted' };
-    if ((setup.pool || []).some((p) => p.name === name)) return { label: 'Extra job slots', tone: 'extra' };
-    return { label: 'Worker agents only', tone: 'muted' };
-}
-
-function SlotDots({ slots, busy, reserved }) {
+function SlotDots({ slots, busy }) {
     const n = Math.max(1, slots || 1);
     const shown = Math.min(n, 16);
     return (
         <span className="mm-ag-dots" title={`${n} slot${n === 1 ? '' : 's'}${busy ? `, ${busy} busy now` : ''}`}>
-            {Array.from({ length: shown }, (_, i) => (
-                <i key={i} className={i < busy ? 'is-busy' : i < reserved ? 'is-lead' : ''} />
-            ))}
+            {Array.from({ length: shown }, (_, i) => <i key={i} className={i < busy ? 'is-busy' : ''} />)}
             {n > shown && <em>+{n - shown}</em>}
         </span>
     );
 }
 
-function ModelTile({ m, setup }) {
-    const role = roleOf(m.name, setup);
-    const lanes = ((setup && setup.pool) || []).find((p) => p.name === m.name);
+function InstanceTile({ m, live }) {
+    const busy = live ? live.busy : (m.busy || 0);
     const facts = [
         `${m.slots || 1} slot${(m.slots || 1) === 1 ? '' : 's'}`,
         m.ctx ? `${fmtCtx(m.ctx)} each` : null,
         m.tokensPerSecond ? fmtSpeed(m.tokensPerSecond) : null,
     ].filter(Boolean);
+    const state = live && live.circuitOpen ? { label: 'Failing — skipped', tone: 'muted' }
+        : busy >= (m.slots || 1) ? { label: 'Full', tone: 'extra' }
+            : busy > 0 ? { label: `${busy} busy`, tone: 'assist' } : { label: 'Idle', tone: 'muted' };
     return (
-        <div className={`mm-ag-tile mm-ag-tile--${role ? role.tone : 'muted'}`}>
+        <div className="mm-ag-tile">
             <div className="mm-ag-tile__top">
                 <span className="mm-ag-tile__name" title={m.name}>{shortName(m.name)}</span>
-                {role && <span className={`mm-ag-role mm-ag-role--${role.tone}`}>{role.label}</span>}
+                <span className={`mm-ag-role mm-ag-role--${state.tone}`}>{state.label}</span>
             </div>
-            <SlotDots slots={m.slots} busy={m.busy || 0} reserved={setup && m.name === setup.lead && setup.kind !== 'solo' ? 1 : 0} />
-            <div className="mm-ag-tile__facts">
-                {facts.join(' · ')}
-                {lanes ? <span className="mm-ag-tile__lanes"> · {lanes.lanes} for jobs</span> : null}
-            </div>
-        </div>
-    );
-}
-
-function Segmented({ value, options, onChange, disabled }) {
-    return (
-        <div className="mm-seg" role="radiogroup">
-            {options.map(([v, label]) => (
-                <button key={v} type="button" role="radio" aria-checked={value === v} className={value === v ? 'is-on' : ''} disabled={disabled} onClick={() => onChange(v)}>
-                    {label}
-                </button>
-            ))}
-        </div>
-    );
-}
-
-function OptionRow({ title, help, control, dim, stack }) {
-    return (
-        <div className={`mm-option ${stack ? 'is-stacked' : ''}`} style={{ opacity: dim ? 0.5 : 1 }}>
-            <div className="min-w-0 flex-1">
-                <div className="text-[0.84rem] font-medium" style={{ color: 'var(--text-primary)' }}>{title}</div>
-                <div className="mt-0.5 text-xs leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>{help}</div>
-            </div>
-            <div className="flex-shrink-0">{control}</div>
-        </div>
-    );
-}
-
-// A switch row that says what happens in BOTH positions: the current one in
-// full, the other as a short "Turn off/on" line.
-function Toggle({ title, on, off, value, onChange, disabled, dim }) {
-    return (
-        <OptionRow
-            title={title}
-            dim={dim}
-            help={(
-                <>
-                    <span style={{ color: 'var(--text-secondary)' }}>{value ? on : off}</span>
-                    <span className="mm-ag-other">{value ? 'Off: ' : 'On: '}{value ? off : on}</span>
-                </>
+            <SlotDots slots={m.slots} busy={busy} />
+            <div className="mm-ag-tile__facts">{facts.join(' · ')}</div>
+            {live && (
+                <div className="mm-ag-tile__facts">
+                    {live.perStreamNow ? <>new request ≈ <span className="mm-ag-tile__lanes">{fmtSpeed(live.perStreamNow)}</span> now</> : null}
+                    {live.stickyConversations ? ` · ${live.stickyConversations} chat${live.stickyConversations === 1 ? '' : 's'} here` : ''}
+                    {live.prefixCacheSaves != null ? ` · prompt cache ${live.prefixCacheSaves > 0.05 ? `saves ${Math.round(live.prefixCacheSaves * 100)}%` : 'off'}` : ''}
+                    {live.served ? ` · ${live.served} routed` : ''}
+                </div>
             )}
-            control={<Switch size="small" checked={!!value} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />}
-        />
+        </div>
     );
 }
 
-// The presets: each sets every behaviour field (the model picks are left alone).
-const PRESETS = [
-    {
-        id: 'solo', name: 'Simple',
-        text: 'One model answers every message on its own. No agents, nothing in the background.',
-        cost: 'Fastest replies · least thorough on research',
-        patch: { mode: 'off', firstPass: true, legwork: true, review: 'off', checkWorkers: false, autoPair: true, selfAgents: true, spread: true, placement: 'assistant' },
-    },
-    {
-        id: 'balanced', name: 'Balanced', recommended: true,
-        text: 'Quick questions get a quick answer. Big jobs — research, builds, file analysis — get a lead model plus agents working in parallel.',
-        cost: 'Fast for chat · parallel help when it pays off',
-        patch: { mode: 'auto', firstPass: true, legwork: true, review: 'off', checkWorkers: false, autoPair: true, selfAgents: true, spread: true, placement: 'assistant' },
-    },
-    {
-        id: 'collab', name: 'Collab',
-        text: 'Every card and every free slot works as one team. Each new job goes to whichever agent is freest and fastest right now, and new jobs keep starting as slots free up.',
-        cost: 'Best with two or more cards · uses every slot',
-        patch: { mode: 'always', firstPass: true, legwork: true, review: 'off', checkWorkers: false, autoPair: true, selfAgents: true, spread: true, placement: 'pool' },
-    },
-    {
-        id: 'thorough', name: 'Thorough',
-        text: 'Agents on every message with real work, and the strong model double-checks answers and worker reports.',
-        cost: 'Most careful · slower replies',
-        patch: { mode: 'always', firstPass: true, legwork: true, review: 'edit', checkWorkers: true, autoPair: true, selfAgents: true, spread: true, placement: 'assistant' },
-    },
-];
-function presetOf(roles) {
-    const hit = PRESETS.find((p) => Object.entries(p.patch).every(([k, v]) => (roles[k] === undefined ? DEFAULTS[k] : roles[k]) === v));
-    return hit ? hit.id : 'custom';
-}
-
-function RoleSelect({ label, hint, value, autoName, options, running, disabled, onChange }) {
-    const meta = (n) => {
-        const m = running.find((x) => x.name === n);
-        if (!m) return 'not running';
-        return [`${m.slots || 1} slot${(m.slots || 1) === 1 ? '' : 's'}`, m.tokensPerSecond ? fmtSpeed(m.tokensPerSecond) : null].filter(Boolean).join(' · ');
+// One sentence on what the router does with what is loaded.
+function headline(running, roles, setup) {
+    if (!running.length) return { title: 'No model is loaded', text: 'Load a model and requests are routed to it as soon as it is running.' };
+    const fams = new Map();
+    for (const m of running) fams.set(baseOf(m.name), [...(fams.get(baseOf(m.name)) || []), m]);
+    const slots = running.reduce((a, m) => a + (m.slots || 1), 0);
+    const mode = roles.mode || 'auto';
+    const agents = mode === 'off' ? 'No background agents (Fast profile).'
+        : setup && setup.kind !== 'solo' ? `Up to ${setup.jobLanes} agents run in parallel ${mode === 'always' ? 'on every message with real work' : 'on big jobs'}.`
+            : 'Agents need a second slot: load a model with more requests at once, or another copy.';
+    if (fams.size === 1) {
+        const [name, list] = [...fams.entries()][0];
+        return {
+            title: list.length > 1 ? `${shortName(name)} × ${list.length} copies · ${slots} slots` : `${shortName(name)} · ${slots} slot${slots === 1 ? '' : 's'}`,
+            text: `${list.length > 1 ? 'Each message goes to the copy where it finishes soonest — free slots, live speed under load, and, where the engine caches prompts, the copy that already holds the conversation. ' : ''}${agents}`,
+        };
+    }
+    return {
+        title: `${fams.size} models · ${running.length} instances · ${slots} slots`,
+        text: `Quick replies go to the fastest free model, hard work to the strongest; between copies of one model, to the one that finishes soonest. ${agents}`,
     };
-    return (
-        <label className="mm-ag-select">
-            <span className="mm-eyebrow">{label}</span>
-            <Select
-                size="small"
-                value={value || ''}
-                onChange={(e) => onChange(e.target.value)}
-                displayEmpty
-                disabled={disabled}
-                sx={SELECT_SX}
-                renderValue={(v) => (v
-                    ? <span className="mm-ag-ellipsis">{v}<span style={{ opacity: 0.55 }}> · {meta(v)}</span></span>
-                    : <span className="mm-ag-ellipsis" style={{ opacity: 0.7 }}>Automatic{autoName ? ` — ${shortName(autoName)}` : ''}</span>)}
-            >
-                <MenuItem value=""><em>Automatic</em></MenuItem>
-                {options.map((n) => (
-                    <MenuItem key={n} value={n}>
-                        {n}<span style={{ opacity: 0.55, marginLeft: 8, fontSize: '0.8em' }}>· {meta(n)}</span>
-                    </MenuItem>
-                ))}
-            </Select>
-            <span className="mm-ag-select__hint">{hint}</span>
-        </label>
-    );
 }
 
 export default function ModelRolesCard({ instances = [], isAdmin = false }) {
-    const [roles, setRoles] = useState(DEFAULTS);
+    const [roles, setRoles] = useState({ mode: 'auto' });
     const [running, setRunning] = useState([]);
     const [setup, setSetup] = useState(null);
+    const [router, setRouter] = useState(null);
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
     const [savedAt, setSavedAt] = useState(0);
     const [showHelp, setShowHelp] = useState(false);
-    const [showAdvanced, setShowAdvanced] = useState(null);   // null = open only for custom settings
     const [open] = useState(() => {
         try { return window.localStorage.getItem(ROLES_CARD_OPEN_KEY) === '1'; } catch (e) { return false; }
     });
     const alive = useRef(true);
 
-    const load = () => fetch('/api/model-roles', { credentials: 'include' })
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-        .then((d) => {
-            if (!alive.current) return;
-            setRoles({ ...DEFAULTS, ...(d.roles || {}) });
-            setRunning(Array.isArray(d.running) ? d.running : []);
-            setSetup(d.setup || null);
-        })
-        .catch((e) => alive.current && setError(e.message))
+    const load = () => Promise.all([
+        fetch('/api/model-roles', { credentials: 'include' }).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))),
+        fetch('/api/router', { credentials: 'include' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]).then(([d, rt]) => {
+        if (!alive.current) return;
+        setRoles(d.roles || { mode: 'auto' });
+        setRunning(Array.isArray(d.running) ? d.running : []);
+        setSetup(d.setup || null);
+        setRouter(rt);
+    }).catch((e) => alive.current && setError(e.message))
         .finally(() => alive.current && setLoading(false));
 
     useEffect(() => {
         alive.current = true;
         load();
-        // Busy slots move with every turn: a light poll keeps the dots honest.
-        const t = setInterval(() => { if (!document.hidden) load(); }, 8000);
+        // Load moves with every turn: a light poll keeps the view honest.
+        const t = setInterval(() => { if (!document.hidden) load(); }, 5000);
         return () => { alive.current = false; clearInterval(t); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     useEffect(() => { if (!loading) load(); /* eslint-disable-next-line */ }, [instances.length]);
 
-    const save = async (patch) => {
-        const next = { ...roles, ...patch };
-        setRoles(next);
+    const choose = async (patch) => {
+        setRoles((r) => ({ ...r, ...patch }));
         if (!isAdmin) return;
         setSaving(true);
         setError(null);
         try {
             const r = await fetch('/api/model-roles', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'include',
-                body: JSON.stringify(next),
+                method: 'PUT', headers: { 'Content-Type': 'application/json' }, credentials: 'include',
+                body: JSON.stringify(patch),
             });
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             await load();
@@ -286,26 +178,20 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
     };
 
     const disabled = loading || saving || !isAdmin;
-    const names = [...new Set([...running.map((m) => m.name), roles.primary, roles.secondary].filter(Boolean))];
-    const kind = setup ? setup.kind : 'none';
-    const head = headline(setup, roles);
-    const pairish = kind === 'pair' || kind === 'multi';
-    const agentsOn = kind !== 'solo' && kind !== 'none';
-    const same = !!(roles.primary && roles.secondary && roles.primary === roles.secondary);
-    const preset = presetOf(roles);
-    const customizeOpen = showAdvanced === null ? preset === 'custom' : showAdvanced;
-    const presetName = (PRESETS.find((p) => p.id === preset) || { name: 'Custom' }).name;
-    const summary = kind === 'none' ? 'No model loaded'
-        : kind === 'solo' ? `${shortName(setup.lead)} alone`
-            : kind === 'self' ? `${shortName(setup.lead)} · ${setup.jobLanes} parallel agents`
-                : `${shortName(setup.lead)} leads · ${shortName(setup.assistant)} assists · ${setup.jobLanes} job slots`;
+    const profile = profileOf(roles);
+    const profileName = (PROFILES.find((p) => p.id === profile) || { name: 'Custom' }).name;
+    const head = headline(running, roles, setup);
+    const liveByName = new Map(((router && router.instances) || []).map((i) => [i.name, i]));
+    const totalSlots = running.reduce((a, m) => a + (m.slots || 1), 0);
+    const busyNow = running.reduce((a, m) => a + ((liveByName.get(m.name) || m).busy || 0), 0);
+    const decisions = ((router && router.decisions) || []).slice(0, 6);
 
     return (
         <ModelsSection
             id="roles"
             icon={Users}
-            title="Agents & model roles"
-            summary={`${presetName} · ${summary}`}
+            title="Agents & routing"
+            summary={`${profileName} · ${running.length ? `${running.length} instance${running.length === 1 ? '' : 's'}, ${totalSlots} slots, smart routing` : 'no model loaded'}`}
             defaultOpen={open || !!error}
             actions={(
                 <>
@@ -317,27 +203,37 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
             <div className="flex flex-col gap-4">
                 {error && <Alert severity="error" onClose={() => setError(null)}>{error}</Alert>}
 
-                {/* What the loaded models will do */}
+                {/* What is loaded and how requests are spread over it */}
                 <div className="mm-panel mm-ag-setup">
                     <div className="mm-ag-setup__head">
                         <div className="min-w-0">
-                            <div className="mm-eyebrow mm-ag-kind">
-                                {kind === 'self' ? 'One model · parallel agents' : kind === 'pair' ? 'Two models' : kind === 'multi' ? `${running.length} models` : kind === 'solo' ? 'Single model' : 'Nothing loaded'}
-                                {setup && setup.auto && <span className="mm-badge mm-badge--muted" style={{ marginLeft: 8 }}>picked automatically</span>}
-                            </div>
+                            <div className="mm-eyebrow mm-ag-kind">Smart routing · load balanced</div>
                             <div className="mm-ag-title">{head.title}</div>
                             <p className="mm-ag-text">{head.text}</p>
                         </div>
-                        {setup && kind !== 'none' && (
+                        {running.length > 0 && (
                             <div className="mm-ag-stats">
-                                <div><b>{agentsOn ? setup.jobLanes : 0}</b><span>background jobs at once</span></div>
-                                <div><b>{setup.workerLanes || 0}</b><span>worker-agent slots</span></div>
+                                <div><b>{busyNow}/{totalSlots}</b><span>slots busy now</span></div>
+                                <div><b>{roles.mode === 'off' ? 0 : (setup && setup.jobLanes) || 0}</b><span>parallel agents max</span></div>
                             </div>
                         )}
                     </div>
                     {running.length > 0 && (
                         <div className="mm-ag-models">
-                            {running.map((m) => <ModelTile key={m.name} m={m} setup={setup} />)}
+                            {running.map((m) => <InstanceTile key={m.name} m={m} live={liveByName.get(m.name)} />)}
+                        </div>
+                    )}
+                    {decisions.length > 0 && (
+                        <div className="mm-ag-log">
+                            <div className="mm-eyebrow mb-1">Recent routing</div>
+                            {decisions.map((d, i) => (
+                                <div key={i} className="mm-ag-log__row">
+                                    <span className="mm-ag-log__kind">{d.kind === 'turn' ? 'message' : d.kind === 'job' ? 'agent job' : 'background'}</span>
+                                    <span className="mm-ag-log__to">→ {shortName(d.name)}</span>
+                                    <span className="mm-ag-log__why">{d.reason}{d.options > 1 ? ` (of ${d.options})` : ''}</span>
+                                    <span className="mm-ag-log__at">{fmtAgo(d.at)}</span>
+                                </div>
+                            ))}
                         </div>
                     )}
                 </div>
@@ -345,30 +241,28 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
                 <Collapse in={showHelp} unmountOnExit>
                     <div className="mm-panel">
                         <ul className="mm-help">
-                            <li><strong>Lead</strong> writes the answer on turns with real work. <strong>Background jobs</strong> (lookups, file reads, scripts) run beside it at the same time and their reports land in its context as they finish.</li>
-                            <li><strong>One model with several slots</strong> leads and runs those jobs in its own spare slots — it keeps one slot to write.</li>
-                            <li><strong>Two models:</strong> the everyday model answers quick turns; on real work the strong model leads and the everyday model runs the jobs. Left on Automatic, the larger model leads and the faster one assists.</li>
-                            <li><strong>Three or more:</strong> jobs fill the assistant first, then spare slots on every other model, the lead&apos;s own last.</li>
-                            <li><strong>Worker agents</strong> are separate: on a turn with no background jobs the model can split the work into parallel workers, placed on whichever models are free and fastest.</li>
-                            <li>Easy turns — greetings, arithmetic, a rewrite of the last answer — never involve agents.</li>
-                            <li>{isAdmin ? 'Changes save at once for everyone; each user can override them in the chat Settings.' : 'Only an administrator can change these; you can override them for yourself in the chat Settings.'}</li>
+                            <li><strong>Every request is routed.</strong> Chat messages, API calls, agent jobs and background work each go to the instance where they will finish soonest: it weighs free slots, each instance&apos;s measured speed under its current load, how long the queue is, and how much of the prompt has to be read.</li>
+                            <li><strong>Conversations stay where their cache is.</strong> A follow-up goes back to the copy that already holds the conversation, unless another copy is idle enough to be faster even after re-reading it.</li>
+                            <li><strong>Failing instances are skipped</strong> for 30 seconds after three errors in a row, then tried again.</li>
+                            <li><strong>Background work never takes the last free slot</strong>, so your next message does not wait behind it.</li>
+                            <li><strong>More copies = more agents.</strong> Use “Run another copy” on a running model in the Library to add one on another GPU.</li>
+                            <li>{isAdmin ? 'The profile applies to everyone; each user can choose another one in the chat Settings.' : 'Only an administrator can change the server profile; you can choose your own in the chat Settings.'}</li>
                         </ul>
                     </div>
                 </Collapse>
 
-                {/* Presets: the one choice most people need */}
                 <div>
                     <div className="mm-eyebrow mb-2">How should the models work?</div>
                     <div className="mm-ag-presets" role="radiogroup">
-                        {PRESETS.map((p) => (
+                        {PROFILES.map((p) => (
                             <button
                                 key={p.id}
                                 type="button"
                                 role="radio"
-                                aria-checked={preset === p.id}
-                                className={`mm-ag-preset${preset === p.id ? ' is-on' : ''}`}
+                                aria-checked={profile === p.id}
+                                className={`mm-ag-preset${profile === p.id ? ' is-on' : ''}`}
                                 disabled={disabled}
-                                onClick={() => save(p.patch)}
+                                onClick={() => choose(p.patch)}
                             >
                                 <span className="mm-ag-preset__top">
                                     <span className="mm-ag-preset__name">{p.name}</span>
@@ -379,137 +273,11 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
                             </button>
                         ))}
                     </div>
-                    {preset === 'custom' && (
+                    {profile === 'custom' && (
                         <p className="m-0 mt-2 text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                            Custom settings — pick a preset to reset them, or adjust them under Customize.
+                            Older custom settings are active (fixed models or quality checks). Pick a profile to switch to smart routing.
                         </p>
                     )}
-                </div>
-
-                <div>
-                    <button type="button" className="mm-ag-more" onClick={() => setShowAdvanced(!customizeOpen)} aria-expanded={customizeOpen}>
-                        <span>Customize</span>
-                        <span className="mm-ag-more__hint">choose the models yourself, and fine-tune each setting</span>
-                        <span className={`mm-ag-more__chev${customizeOpen ? ' is-open' : ''}`}>▾</span>
-                    </button>
-                    <Collapse in={customizeOpen} unmountOnExit>
-                        <div className="flex flex-col gap-4 mt-3">
-                            <div>
-                                <div className="mm-eyebrow mb-2">Who does what</div>
-                                <div className="mm-ag-roles">
-                                    <RoleSelect
-                                        label="Strong model · leads"
-                                        hint="Writes the answer when there is real work. Automatic picks the largest loaded model."
-                                        value={roles.secondary}
-                                        autoName={!roles.secondary && setup && pairish ? setup.lead : null}
-                                        options={names}
-                                        running={running}
-                                        disabled={disabled}
-                                        onChange={(v) => save({ secondary: v })}
-                                    />
-                                    <RoleSelect
-                                        label="Everyday model · assists"
-                                        hint="Answers quick questions and runs the background jobs. Automatic picks the fastest of the rest."
-                                        value={roles.primary}
-                                        autoName={!roles.primary && setup && pairish ? setup.assistant : null}
-                                        options={names}
-                                        running={running}
-                                        disabled={disabled}
-                                        onChange={(v) => save({ primary: v })}
-                                    />
-                                </div>
-                                {same && (
-                                    <p className="m-0 mt-2 text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                                        Both roles name the same model, so it works on its own — with parallel agents if it has several slots.
-                                    </p>
-                                )}
-                            </div>
-
-                            <div>
-                                <div className="mm-eyebrow mb-2">When agents are used</div>
-                                <div className="mm-option-list">
-                                    <OptionRow
-                                        title="Use agents for"
-                                        help={roles.mode === 'off' ? 'Nothing — every message is answered by one model on its own.'
-                                            : roles.mode === 'always' ? 'Every message with real work. Greetings, maths and rewrites of the last answer still get a quick single answer.'
-                                                : 'Big jobs only: research, building something, analysing files, multi-step requests. Ordinary questions get a quick single answer.'}
-                                        stack
-                                        control={<Segmented value={roles.mode || 'auto'} disabled={disabled} onChange={(v) => save({ mode: v })} options={[['off', 'Nothing'], ['auto', 'Big jobs'], ['always', 'All real work']]} />}
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <div className="mm-eyebrow mb-2">How the work is shared</div>
-                                <div className="mm-option-list">
-                                    <Toggle
-                                        title="Background jobs"
-                                        on="While the lead writes, side tasks (a search, reading a page or file, running a script) are handed to agents that work at the same time."
-                                        off="The lead does every step itself, one after another. Simpler, but slower on research."
-                                        value={roles.legwork !== false} disabled={disabled} dim={roles.mode === 'off'}
-                                        onChange={(v) => save({ legwork: v })}
-                                    />
-                                    <Toggle
-                                        title="Plan jobs before writing"
-                                        on="A one-second planning step lists the side tasks first, so agents start before the lead writes anything."
-                                        off="The lead starts straight away and hands out jobs as it goes."
-                                        value={roles.firstPass !== false} disabled={disabled} dim={roles.mode === 'off' || roles.legwork === false}
-                                        onChange={(v) => save({ firstPass: v })}
-                                    />
-                                    <Toggle
-                                        title="Agents on a single model"
-                                        on="A model loaded with several parallel requests uses its spare ones as agents, even with no second model."
-                                        off="With only one model loaded, it always works alone."
-                                        value={roles.selfAgents !== false} disabled={disabled} dim={roles.mode === 'off'}
-                                        onChange={(v) => save({ selfAgents: v })}
-                                    />
-                                    <Toggle
-                                        title="Use every loaded model"
-                                        on="When the assistant is full, extra jobs start on any other loaded model with room, so nothing waits in line."
-                                        off="Jobs only run on the assistant model and queue when it is busy."
-                                        value={roles.spread !== false} disabled={disabled} dim={roles.mode === 'off'}
-                                        onChange={(v) => save({ spread: v })}
-                                    />
-                                    <Toggle
-                                        title="Hand each job to the freest, fastest agent"
-                                        on="All loaded models and cards share one pool: each new job starts wherever it will run fastest right now, the lead's spare slots included, and batches grow to fill the free slots."
-                                        off="Jobs go to the assistant model first, then spill onto other models when it is full."
-                                        value={roles.placement === 'pool'} disabled={disabled} dim={roles.mode === 'off'}
-                                        onChange={(v) => save({ placement: v ? 'pool' : 'assistant' })}
-                                    />
-                                    <Toggle
-                                        title="Choose the models automatically"
-                                        on="With the roles above on Automatic, the largest loaded model leads and the fastest one assists."
-                                        off="Two models only work together when you pick both roles yourself."
-                                        value={roles.autoPair !== false} disabled={disabled} dim={roles.mode === 'off' || !!(roles.primary || roles.secondary)}
-                                        onChange={(v) => save({ autoPair: v })}
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <div className="mm-eyebrow mb-2">Quality checks {pairish ? '' : '· need two different models'}</div>
-                                <div className="mm-option-list">
-                                    <OptionRow
-                                        title="Check quick answers"
-                                        help={roles.review === 'note' ? 'The strong model reads answers the everyday model wrote alone and adds a short verdict underneath.'
-                                            : roles.review === 'edit' ? 'The strong model reads answers the everyday model wrote alone and quietly fixes mistakes. Adds a few seconds.'
-                                                : 'Answers the everyday model writes alone are sent as they are.'}
-                                        dim={!pairish}
-                                        stack
-                                        control={<Segmented value={roles.review || 'off'} disabled={disabled || !pairish} onChange={(v) => save({ review: v })} options={[['off', 'No'], ['note', 'Add a note'], ['edit', 'Fix quietly']]} />}
-                                    />
-                                    <Toggle
-                                        title="Check worker reports"
-                                        on="When a message is split between worker agents, the strong model reads each report before the answer uses it. More accurate, slower."
-                                        off="Worker reports go straight into the answer."
-                                        value={roles.checkWorkers === true} disabled={disabled || !pairish} dim={!pairish}
-                                        onChange={(v) => save({ checkWorkers: v })}
-                                    />
-                                </div>
-                            </div>
-                        </div>
-                    </Collapse>
                 </div>
             </div>
         </ModelsSection>

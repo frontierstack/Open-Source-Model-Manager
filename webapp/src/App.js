@@ -125,7 +125,7 @@ import UsersPanel from './components/UsersPanel';
 import MemoryPanel from './components/MemoryPanel';
 import AppsPanel from './components/AppsPanel';
 import ModelRolesCard from './components/ModelRolesCard';
-import EnginesCard, { EngineHint } from './components/EnginesCard';
+import EnginesCard, { EngineHint, StrataCopyDialog } from './components/EnginesCard';
 import LibraryDownload from './components/LibraryDownload';
 import MyModelsPanel from './components/MyModelsPanel';
 import ModelsSection from './components/ModelsSection';
@@ -1312,26 +1312,10 @@ const App = () => {
     };
 
     // Library card: start another copy of a running single-card Strata model
-    // on the next free GPU (POST /api/engines/strata/load {copyOf}).
+    // on another GPU — opens a dialog with its settings (context, KV cache,
+    // requests at once, context shifting, compression, GPU).
     const [copyStarting, setCopyStarting] = useState(null);
-    const handleRunCopy = async (name) => {
-        setCopyStarting(name);
-        try {
-            const r = await fetch('/api/engines/strata/load', {
-                method: 'POST', credentials: 'include',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ copyOf: name }),
-            });
-            const d = await r.json().catch(() => ({}));
-            if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-            showSnackbar(`Starting ${d.name} on another GPU — it is ready in about 2 minutes`, 'success');
-            fetchInstances();
-        } catch (e) {
-            showSnackbar(`Could not start another copy: ${e.message}`, 'error');
-        } finally {
-            setCopyStarting(null);
-        }
-    };
+    const handleRunCopy = (name) => setCopyStarting(name);
 
     const fetchInstances = async () => {
         try {
@@ -9602,16 +9586,15 @@ console.log(chip);`
                                                                                     </Tooltip>
                                                                                 )}
                                                                                 {canCopy && (
-                                                                                    <Tooltip title="Run another copy on the next free GPU (4 more agent slots)">
+                                                                                    <Tooltip title="Run another copy on another GPU (choose its settings)">
                                                                                         <span>
                                                                                             <IconButton
                                                                                                 size="small"
                                                                                                 onClick={() => handleRunCopy(engineInstance.name)}
-                                                                                                disabled={copyStarting === engineInstance.name}
                                                                                                 sx={{ color: 'primary.main' }}
                                                                                                 aria-label="Run another copy"
                                                                                             >
-                                                                                                {copyStarting === engineInstance.name ? <CircularProgress size={16} /> : <AddIcon fontSize="small" />}
+                                                                                                <AddIcon fontSize="small" />
                                                                                             </IconButton>
                                                                                         </span>
                                                                                     </Tooltip>
@@ -9782,6 +9765,13 @@ console.log(chip);`
 
                                 <Grid item xs={12}>
                                     <EnginesCard isAdmin={user?.role === 'admin'} showSnackbar={showSnackbar} onChanged={() => { fetchModels(); fetchInstances(); }} />
+                                    <StrataCopyDialog
+                                        open={!!copyStarting}
+                                        source={copyStarting}
+                                        onClose={() => setCopyStarting(null)}
+                                        onStarted={() => { fetchInstances(); fetchModels(); }}
+                                        showSnackbar={showSnackbar}
+                                    />
                                 </Grid>
 
                                 {/* Model roles: primary (does the work) / checker (reviews, edits, answers consult_expert) */}

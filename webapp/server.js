@@ -20412,6 +20412,74 @@ function modelContextFor(name) {
     try { return v1ContextGuard.effectiveContextSize(inst) || null; } catch (_) { return null; }
 }
 
+// ── Request router / load balancer (services/requestRouter.js) ──────────────
+// A model loaded more than once (one copy per GPU: "X", "X-2", "X-3") is ONE
+// model to every caller. Each request for it — a chat turn, a /v1 call, an
+// agent job, housekeeping — goes to the copy where it will finish soonest:
+// free slots, live decode speed under the current load, queue length, the
+// conversation's cached prefix, recent failures and context fit.
+const requestRouterSvc = require('./services/requestRouter');
+const requestRouter = requestRouterSvc.createRequestRouter();
+function routerCandidates(model, { anyModel = false } = {}) {
+    const inst0 = model ? modelInstances.get(model) : null;
+    const rows = chatCapacity().models
+        .filter(m => anyModel || (requestRouterSvc.sameBase(m.name, model)
+            && (!inst0 || !modelInstances.get(m.name) || modelInstances.get(m.name).backend === inst0.backend)))
+        .map(m => {
+            const st = requestRouter._stats.get(m.name);
+            return { name: m.name, slots: m.slots, busy: m.busy, tokensPerSecond: (st && st.decode) || m.tokensPerSecond || null, ctx: modelContextFor(m.name) };
+        });
+    // Copies of one model on identical cards run at about the same speed:
+    // blend each copy's figure with its family's mean so measurement noise
+    // does not starve a copy, while a really slower card still shows.
+    const fam = new Map();
+    for (const r of rows) if (r.tokensPerSecond) { const b = requestRouterSvc.baseName(r.name); const f = fam.get(b) || { sum: 0, n: 0 }; f.sum += r.tokensPerSecond; f.n++; fam.set(b, f); }
+    for (const r of rows) {
+        const f = fam.get(requestRouterSvc.baseName(r.name));
+        if (f && f.n > 1) r.speed = r.tokensPerSecond ? 0.5 * r.tokensPerSecond + 0.5 * (f.sum / f.n) : f.sum / f.n;
+    }
+    return rows;
+}
+// Rough prompt size of a chat body, for the router's read-time estimate.
+function bodyPromptTokens(body) {
+    try {
+        const msgs = Array.isArray(body && body.messages) ? body.messages : (body && body.message ? [body.message] : []);
+        let chars = 0;
+        for (const m of msgs) chars += typeof m?.content === 'string' ? m.content.length
+            : Array.isArray(m?.content) ? m.content.reduce((a, p) => a + (typeof p?.text === 'string' ? p.text.length : 0), 0) : 0;
+        return Math.round(chars / 3.2);
+    } catch (_) { return 0; }
+}
+/**
+ * The instance a request for `model` should run on. Returns `model` itself
+ * when it has no running copies. kind: turn | job | background.
+ */
+function routerDisabled() {
+    if (process.env.REQUEST_ROUTER === '0') return true;
+    try { return require('fs').existsSync('/tmp/router-off'); } catch (_) { return false; }
+}
+// Whether the last routing decision went to the instance already holding the
+// caller's conversation (read synchronously right after routeInstance).
+let lastRouteWarm = null;
+function routeInstance({ model, affinityKey = null, promptTokens = 0, kind = 'turn', busyOf = null, label = '' } = {}) {
+    lastRouteWarm = affinityKey ? requestRouter.affinityOf(affinityKey) : null;
+    if (routerDisabled()) return model || null;
+    const anyModel = !model;
+    const cands = routerCandidates(model, { anyModel });
+    if (cands.length < 2) {
+        const only = cands[0] ? cands[0].name : model;
+        if (only && affinityKey) requestRouter.noteServed(affinityKey, only);
+        return only || model || null;
+    }
+    const p = requestRouter.pick({ candidates: cands, kind, affinityKey, promptTokens, busyOf });
+    if (!p) return model;
+    if (p.name !== model) {
+        const load = cands.map(c => `${c.name} ${c.busy}/${c.slots}`).join(', ');
+        console.log(`[Router] ${label || kind}${model ? ` for ${model}` : ''} → ${p.name}: ${p.reason} [${load}]`);
+    }
+    return p.name;
+}
+
 // ── Measured decode speed per model ─────────────────────────────────────────
 // Placing workers well needs to know which model is actually faster: on this
 // host a 9B runs 70 tok/s and a 27B 25 tok/s, so handing one worker to the 27B
@@ -20525,6 +20593,9 @@ function noteModelSpeedSample(name, decode, trusted, derived = false) {
     // is weaker evidence than one the backend measured itself, so it expires
     // sooner and gets re-taken rather than sitting for the full TTL.
     modelSpeed.set(name, { decode, at: Date.now(), trusted: !!trusted, derived: !!derived });
+    // The router smooths speeds itself (one sample swings ±40% on a
+    // speculative-decoding engine with the content's draft acceptance).
+    try { requestRouter.noteOutcome(name, { ok: true, ...(trusted ? { decodeTps: decode } : {}) }); } catch (_) {}
     if (trusted && !derived && engineManager) engineManager.noteSpeed(name, modelInstances.get(name)?.backend, decode);
     if (!prev || Math.abs(prev.decode - decode) / decode > 0.15) {
         console.log(`[capacity] ${name}: ${decode.toFixed(1)} tok/s decode${trusted ? '' : ' (contended sample)'}${derived ? ' (wall-clock)' : ''}`);
@@ -20686,6 +20757,32 @@ function resolveBusyKey(model) {
 }
 
 const chatStreamHandler = async (req, res) => {
+    // Route the turn first (synchronously, before it is counted busy, so two
+    // turns arriving together never both land on the same "free" copy). A
+    // worker/job turn was already placed by its dispatcher.
+    if (!req.delegate && req.body && typeof req.body === 'object') {
+        try {
+            const asked = typeof req.body.model === 'string' && req.body.model ? req.body.model : null;
+            if (!asked || modelInstances.has(asked)) {
+                const conv = req.body.conversationId ? String(req.body.conversationId) : null;
+                const routed = routeInstance({
+                    model: asked,
+                    affinityKey: conv ? `conv:${conv}` : null,
+                    promptTokens: bodyPromptTokens(req.body),
+                    kind: 'turn',
+                    label: req.sidecar ? 'parallel message' : 'chat turn',
+                });
+                if (routed && routed !== asked && modelInstances.has(routed)) { req._routedFrom = asked; req.body.model = routed; }
+                const on = req.body.model || routed;
+                if (on && modelInstances.has(on)) {
+                    // What the router assumed, so the first token's timing can
+                    // teach it this instance's real prefill speed and how much a
+                    // warm prefix actually saves (some engines cache nothing).
+                    req._routerTtft = { name: on, warm: !!(conv && lastRouteWarm === on), idle: (modelBusy.get(on) || 0) === 0, done: false };
+                }
+            }
+        } catch (e) { console.warn('[Router] chat turn routing skipped:', e.message); }
+    }
     // Held in an object so the handler can MOVE the count when a lead hand-off
     // switches the turn onto the stronger model — otherwise capacity would
     // report the fast model busy while the slow one is doing the work.
@@ -20892,6 +20989,10 @@ const chatStreamHandlerInner = async (req, res) => {
                     running: runningNames,
                     runningInfo: agentModelsInfo(),
                 });
+                // The turn was routed to one copy of a model: the pair member
+                // it belongs to is that copy.
+                if (pairRoles.primary && pairRoles.primary !== targetModel && requestRouterSvc.sameBase(pairRoles.primary, targetModel)) pairRoles.primary = targetModel;
+                if (pairRoles.secondary && pairRoles.secondary !== targetModel && requestRouterSvc.sameBase(pairRoles.secondary, targetModel)) pairRoles.secondary = targetModel;
                 const askText = latestUserAskFromBody(inputMessages, message);
                 // An image part or an upload the client passed by id counts as
                 // an attachment too: it keeps the turn off the easy path.
@@ -20951,6 +21052,19 @@ const chatStreamHandlerInner = async (req, res) => {
                 // lead only when the ask is substantial (that gate is what
                 // keeps a quick question on the fast model).
                 if (handoff.switched && handoff.runOn && modelInstances.has(handoff.runOn)) {
+                    // The model the plan names may be loaded more than once:
+                    // the router picks the copy (load, speed, cached prefix).
+                    const planned = handoff.runOn;
+                    const routedOn = routeInstance({
+                        model: planned,
+                        affinityKey: conversationId ? `conv:${conversationId}` : null,
+                        promptTokens: bodyPromptTokens(req.body), kind: 'turn', label: 'chat turn',
+                    });
+                    if (routedOn && routedOn !== planned && modelInstances.has(routedOn)) {
+                        for (const k of ['runOn', 'secondary', 'lead', 'primary', 'assistant', 'partner', 'secondaryLoaded']) {
+                            if (handoff[k] === planned) handoff[k] = routedOn;
+                        }
+                    }
                     console.log(`[Chat Stream] Roles: turn moved from ${targetModel} to ${handoff.runOn}`);
                     targetModel = handoff.runOn;
                     targetInstance = modelInstances.get(handoff.runOn);
@@ -25060,6 +25174,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         responseType: 'stream',
                         signal: roundAbortController.signal
                     });
+                    const roundPostedAt = Date.now();
+                    const ttftProbe = (req._routerTtft && !req._routerTtft.done && req._routerTtft.name === targetModel) ? req._routerTtft : null;
+                    if (ttftProbe) { try { ttftProbe.promptTokens = Math.round(JSON.stringify(requestBody).length / 3.2); } catch (_) { ttftProbe.promptTokens = 0; } }
                     let response;
                     try {
                         response = await postRound(requestBody).catch(async (firstErr) => {
@@ -25132,6 +25249,13 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // backend still emits so they can't append stray
                         // content/reasoning into the round we're recovering.
                         if (settled) return;
+                        if (ttftProbe && !ttftProbe.done) {
+                            const cs = chunk.toString('utf8');
+                            if (/"(?:content|reasoning_content|reasoning)"\s*:\s*"[^"]/.test(cs) || /"tool_calls"\s*:\s*\[/.test(cs)) {
+                                ttftProbe.done = true;
+                                try { requestRouter.noteOutcome(ttftProbe.name, { ok: true, ttftMs: Date.now() - roundPostedAt, promptTokens: ttftProbe.promptTokens, warm: ttftProbe.warm, idle: ttftProbe.idle }); } catch (_) {}
+                            }
+                        }
                         try {
                             sseBuffer += sseDecoder.write(chunk);
                             const lines = sseBuffer.split('\n');
@@ -29155,6 +29279,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // "Request failed with status code 400" with nothing in the
                 // process logs.
                 const backendStatus = streamError?.response?.status;
+                // The router counts a dead/erroring instance against it (a 4xx
+                // is the request's own fault, not the instance's).
+                if (!backendStatus || backendStatus >= 500) { try { requestRouter.noteOutcome(targetModel, { ok: false }); } catch (_) {} }
                 let backendDetail = '';
                 if (backendStatus) {
                     try {
@@ -29983,8 +30110,13 @@ function pickPoolModel(pool, jobs, lead, self = null, placement = 'assistant') {
         return Math.max(row.busy || 0, ours);
     };
     if (placement === 'pool') {
-        // Collab: the freest, fastest lane anywhere.
-        return modelRolesSvc.pickFreestFastest({ pool, models: agentModelsInfo(), used: usedOf });
+        // One shared pool: the request router picks the lane where this job
+        // finishes soonest (free slots, live speed under load, failures).
+        const info = new Map(agentModelsInfo().map(m => [m.name, m]));
+        const cands = pool.map(p => info.get(p.name)).filter(m => m && usedOf(m.name) < (m.slots || 1));
+        if (!cands.length) return null;
+        const pick = requestRouter.pick({ candidates: cands, kind: 'job', busyOf: usedOf });
+        return pick ? pick.name : null;
     }
     for (const p of pool) {
         const row = cap.get(p.name);
@@ -30697,6 +30829,13 @@ async function requestModelCompletion({ messages, model, temperature, maxTokens,
     const running = Array.from(modelInstances.values()).filter(i => i.status === 'running');
     let targetInstance;
     if (model) {
+        // A model loaded once per GPU: the copy with the most room right now.
+        try {
+            if (modelInstances.has(model)) {
+                const routed = routeInstance({ model, promptTokens: Math.round(JSON.stringify(messages).length / 3.2), kind: preferFree ? 'background' : 'job', label: preferFree ? 'background call' : 'side call' });
+                if (routed && routed !== model && modelInstances.has(routed)) model = routed;
+            }
+        } catch (_) { /* keep the named copy */ }
         targetInstance = running.find(i => i.modelName === model)
             || modelInstances.get(model)
             || running[0];
@@ -31169,6 +31308,35 @@ app.get('/api/model-roles', requireAuth, async (req, res) => {
     let workerLanes = 0;
     try { workerLanes = delegateCapacity({}).models.reduce((a, m) => a + (m.slots || 1), 0); } catch (_) { workerLanes = 0; }
     res.json({ roles: systemModelRoles, running, setup: setup ? { ...setup, workerLanes, models: undefined } : null });
+});
+// Live view of the request router: per-instance load, measured speed, health,
+// how many conversations stick to each copy, the estimated cost of sending a
+// new message to each one right now, and the latest routing decisions.
+app.get('/api/router', requireAuth, (req, res) => {
+    try {
+        const snap = requestRouter.snapshot();
+        const cands = routerCandidates(null, { anyModel: true });
+        const groups = {};
+        for (const c of cands) (groups[requestRouterSvc.baseName(c.name)] = groups[requestRouterSvc.baseName(c.name)] || []).push(c);
+        const speeds = cands.map(c => c.tokensPerSecond || 0).filter(Boolean).sort((a, b) => a - b);
+        const medianDecode = speeds.length ? speeds[Math.floor(speeds.length / 2)] : 30;
+        const promptTokens = Math.max(0, parseInt(req.query.promptTokens, 10) || 2000);
+        const instances = cands.map(c => {
+            const e = requestRouter.estimate(c, { promptTokens, medianDecode });
+            return {
+                name: c.name, group: requestRouterSvc.baseName(c.name), slots: c.slots, busy: c.busy, free: Math.max(0, c.slots - c.busy),
+                ctx: c.ctx, tokensPerSecond: c.tokensPerSecond, perStreamNow: Math.round(e.perStream * 10) / 10,
+                estSecondsNewMessage: Math.round(e.cost * 10) / 10,
+                ...(snap.instances[c.name] || {}),
+                stickyConversations: snap.stickyConversations[c.name] || 0,
+            };
+        });
+        res.json({
+            groups: Object.entries(groups).map(([name, list]) => ({ name, copies: list.length, slots: list.reduce((a, c) => a + c.slots, 0), busy: list.reduce((a, c) => a + c.busy, 0) })),
+            instances,
+            decisions: snap.decisions,
+        });
+    } catch (e) { res.status(500).json({ error: e.message }); }
 });
 app.put('/api/model-roles', requireAdmin, async (req, res) => {
     try {
@@ -32259,7 +32427,8 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 poolReserved = pick.name;
                 modelBusyInc(pick.name);
                 let released = false;
-                res.on('close', () => { if (!released) { released = true; modelBusyDec(pick.name); } });
+                // poolReserved may move to another copy (load balancing below).
+                res.on('close', () => { if (!released) { released = true; modelBusyDec(poolReserved); } });
             }
         }
         if (requestedModel && !matched && !wantsPool) {
@@ -32544,6 +32713,33 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 }
             } catch (e) { console.warn('[omp/Pair] fit check skipped:', e.message); }
         }
+        // ── Load balancing across copies of one model ───────────────────────
+        // The model a /v1 call names may be loaded once per GPU. Send it to the
+        // copy where it finishes soonest; one client session (API key + the
+        // conversation's opening messages) sticks to the copy holding its
+        // cached prefix while that copy stays competitive.
+        if (isChatPost && firstInstance && Array.isArray(req.body?.messages)) {
+            try {
+                const cur = piInstanceName(firstInstance);
+                if (cur && modelInstances.has(cur)) {
+                    const msgs = req.body.messages;
+                    const head = msgs.filter(m => m && (m.role === 'system' || m.role === 'user')).slice(0, 2)
+                        .map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')).slice(0, 4000)).join('\n');
+                    const sess = `v1:${req.apiKeyData?.id || req.userId || 'anon'}:${crypto.createHash('sha1').update(head).digest('hex').slice(0, 16)}`;
+                    const routed = routeInstance({ model: cur, affinityKey: sess, promptTokens: piRequestTokens(req.body) || bodyPromptTokens(req.body), kind: 'turn', label: '/v1 request' });
+                    if (routed && routed !== cur && modelInstances.has(routed)) {
+                        if (poolReserved === cur) {   // move the pool's reservation with it
+                            modelBusyDec(cur); modelBusyInc(routed); poolReserved = routed;
+                        }
+                        firstInstance = modelInstances.get(routed);
+                        targetHost = instanceHost(firstInstance);
+                        targetPort = firstInstance.internalPort || firstInstance.port;
+                        targetUrl = `http://${targetHost}:${targetPort}${req.originalUrl}`;
+                        if (firstInstance.backend === 'sglang' && firstInstance.config?.hfRepoId) req.body.model = firstInstance.config.hfRepoId;
+                    }
+                }
+            } catch (e) { console.warn('[Router] /v1 routing skipped:', e.message); }
+        }
         // Pi's summarizer wants the summary, not a reasoning trace: on a
         // thinking model the trace ran 2-8k tokens (17-114 s on the 4B) and
         // a trace that hit max_tokens made Pi reject the summary as truncated.
@@ -32682,6 +32878,7 @@ app.all('/v1/*', requireAuth, async (req, res) => {
         // Count a /v1 generation in the busy accounting like a chat turn, so
         // placement and routing see a Pi task holding the 27B's only slot
         // (it used to report that model free while Pi was generating on it).
+        req._v1Instance = piInstanceName(firstInstance);
         if (req.method === 'POST' && req.path === '/v1/chat/completions') {
             const busyName = piInstanceName(firstInstance);
             if (busyName && busyName !== poolReserved) {
@@ -32918,6 +33115,10 @@ app.all('/v1/*', requireAuth, async (req, res) => {
         }
     } catch (error) {
         console.error('[Proxy] Error:', error.message);
+        try {
+            const st = error.response && error.response.status;
+            if ((!st || st >= 500) && req._v1Instance) requestRouter.noteOutcome(req._v1Instance, { ok: false });
+        } catch (_) {}
         if (error.response) {
             const status = error.response.status;
             console.error('[Proxy] Response status:', status);

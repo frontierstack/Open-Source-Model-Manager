@@ -347,7 +347,18 @@ function create(deps) {
             const c = src.config || {};
             const key = sizeKeyForLabel(c.strataSize);
             if (!key || !router.FLASH_NEXT_SIZES[key].singleCard) { const e = new Error(`${opts.copyOf} uses every GPU, so a second copy cannot run beside it.`); e.statusCode = 400; throw e; }
-            opts = { size: key, context: c.contextSize, parallel: c.parallelSlots, kv: c.kv, contextShift: c.contextShift !== false, compressMemory: c.compressMemory === true };
+            // Settings default to the running copy's; any given here win
+            // (the Library's copy dialog: context, KV, requests, GPU, …).
+            const pickOpt = (k, d) => (opts[k] !== undefined && opts[k] !== null && opts[k] !== '' ? opts[k] : d);
+            opts = {
+                size: key,
+                context: pickOpt('context', c.contextSize),
+                parallel: pickOpt('parallel', c.parallelSlots),
+                kv: pickOpt('kv', c.kv),
+                contextShift: typeof opts.contextShift === 'boolean' ? opts.contextShift : c.contextShift !== false,
+                compressMemory: typeof opts.compressMemory === 'boolean' ? opts.compressMemory : c.compressMemory === true,
+                ...(Array.isArray(opts.gpuDevices) && opts.gpuDevices.length ? { gpuDevices: opts.gpuDevices } : {}),
+            };
         }
         const sizeKey = String(opts.size || 'q2_0').toLowerCase();
         const size = router.FLASH_NEXT_SIZES[sizeKey];
@@ -381,6 +392,16 @@ function create(deps) {
         // A single-card model goes on ONE card and the container sees only that
         // card: the widest PCIe link among the cards with room for it (cards
         // another model already fills are skipped).
+        if (size.singleCard && gpuDevices) {
+            // A card the user picked: one card, with room for the model.
+            const needMiB = Math.round((size.totalGiB + 1.5) * 1024);
+            const g = hw.gpus.find(x => x.index === gpuDevices[0]);
+            if (gpuDevices.length !== 1) { const e = new Error(`${baseName} runs on exactly one GPU — pick one card.`); e.statusCode = 400; throw e; }
+            if (!g || (g.memoryFreeMiB || 0) < needMiB) {
+                const e = new Error(`GPU ${gpuDevices[0]} has ${g ? Math.round((g.memoryFreeMiB || 0) / 1024) : 0} GB free; ${baseName} needs about ${Math.round(needMiB / 1024)} GB.`);
+                e.statusCode = 409; throw e;
+            }
+        }
         if (size.singleCard && !gpuDevices) {
             const needMiB = Math.round((size.totalGiB + 1.5) * 1024);
             const free = hw.gpus.filter(g => (g.memoryFreeMiB || 0) >= needMiB);
