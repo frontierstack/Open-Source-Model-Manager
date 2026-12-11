@@ -33547,6 +33547,53 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 if (!res.writableEnded) res.end();
             };
 
+            // Tool-call ARGUMENT loop guard. A model can loop inside the
+            // arguments of a call it is still writing (a script of 1,800
+            // near-identical lines, a file body that repeats) until
+            // max_tokens; the client then RUNS whatever arrived. Tool-call
+            // chunks are therefore held back until the reply ends (the client
+            // executes a call only at the end anyway), checked as they grow
+            // (same detector as the web chat), and on a loop the held call is
+            // discarded and the request re-sent once with a note asking for a
+            // short, complete call; a second loop ends the reply with a note.
+            // V1_TOOL_ARGS_LOOP_GUARD=0 disables (and stops the holding).
+            const argsGuardOn = req.path === '/v1/chat/completions' && process.env.V1_TOOL_ARGS_LOOP_GUARD !== '0';
+            let argsDetect = argsGuardOn ? makeToolArgsLoopDetector({ maxChars: 0 }) : null;
+            let heldLines = [];
+            let holdingToolCalls = false;
+            let toolArgsByIndex = new Map();
+            let argsRetried = false;
+            const onToolArgsLoop = (hit) => {
+                switching = true;
+                heldLines = [];
+                try { currentAbort.abort(); } catch (_) { /* ignore */ }
+                try { currentStream.destroy(); } catch (_) { /* ignore */ }
+                const what = `the arguments of the ${hit.name} call (${hit.chars} chars, ${hit.reason})`;
+                if (argsRetried) {
+                    upstreamDone = true;
+                    console.log(`[Proxy] Tool-call argument loop again on ${firstInstance && firstInstance.modelName} for ${authName}: ${what} — reply ended`);
+                    try { broadcast({ type: 'log', message: `[omp/Loop] The model looped again inside ${what} — reply ended without the call`, level: 'warning', targetUserId: req.userId }); } catch (_) { /* ignore */ }
+                    const base = { id: (lastChunkMeta && lastChunkMeta.id) || 'chatcmpl-loopguard', object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: (lastChunkMeta && lastChunkMeta.model) || upstreamBody.model };
+                    try {
+                        res.write(`\ndata: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { content: `\n\n[model server: the ${hit.name} call was discarded — its arguments kept repeating the same lines. Split the work into smaller calls.]` }, finish_reason: null }] })}\n\n`);
+                        res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+                        res.write('data: [DONE]\n\n');
+                    } catch (_) { /* ignore */ }
+                    if (!res.writableEnded) res.end();
+                    return;
+                }
+                argsRetried = true;
+                console.log(`[Proxy] Tool-call argument loop on ${firstInstance && firstInstance.modelName} for ${authName}: ${what} — call discarded, re-sending`);
+                try { broadcast({ type: 'log', message: `[omp/Loop] The model looped inside ${what} — discarded the call and asked again`, level: 'warning', targetUserId: req.userId }); } catch (_) { /* ignore */ }
+                const note = `[model server: your previous reply was discarded — it looped inside the arguments of the ${hit.name} call (${hit.reason}). Make the call again with short, complete arguments: no repeated lines; if the work is big, split it into several smaller calls.]`;
+                const msgs = Array.isArray(upstreamBody.messages) ? upstreamBody.messages.slice() : [];
+                const last = msgs[msgs.length - 1];
+                if (last && last.role === 'user' && typeof last.content === 'string') msgs[msgs.length - 1] = { ...last, content: `${last.content}\n\n${note}` };
+                else if (last && last.role === 'user' && Array.isArray(last.content)) msgs[msgs.length - 1] = { ...last, content: [...last.content, { type: 'text', text: note }] };
+                else msgs.push({ role: 'user', content: note });
+                reissue({ ...upstreamBody, messages: msgs }, 'Tool-args');
+            };
+
             const switchToNoThinking = async (reason) => {
                 switching = true;
                 loopSwitched = true;
@@ -33579,9 +33626,19 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 kw2.enable_thinking = false;
                 kw2.thinking = false;
                 body2.chat_template_kwargs = kw2;
+                await reissue(body2, 'Thinking-off');
+            };
+
+            // Re-send the request on a fresh upstream whose stream continues
+            // this response. Per-attempt state starts over.
+            const reissue = async (body2, label) => {
                 const ab2 = new AbortController();
                 currentAbort = ab2;
                 lineBuffer = '';
+                heldLines = [];
+                holdingToolCalls = false;
+                toolArgsByIndex = new Map();
+                argsDetect = argsGuardOn ? makeToolArgsLoopDetector({ maxChars: 0 }) : null;
                 try {
                     const r2 = await axios({
                         method: req.method, url: targetUrl, data: body2,
@@ -33594,7 +33651,7 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                     attachUpstream(r2.data);
                 } catch (e) {
                     upstreamDone = true;
-                    console.error('[Proxy] Thinking-off retry failed:', e.message);
+                    console.error(`[Proxy] ${label} retry failed:`, e.message);
                     if (!res.writableEnded) { try { res.write('data: [DONE]\n\n'); } catch (_) {} res.end(); }
                 }
             };
@@ -33608,12 +33665,28 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                         const rawLine = lineBuffer.slice(0, nlIdx + 1);
                         const line = rawLine.trimEnd();
                         lineBuffer = lineBuffer.slice(nlIdx + 1);
-                        try { res.write(rawLine); } catch (_) { /* client disconnected */ }
-                        if (!line.startsWith('data:')) continue;
-                        const payload = line.slice(5).trim();
-                        if (!payload || payload === '[DONE]') continue;
+                        let obj = null;
+                        if (line.startsWith('data:')) {
+                            const payload = line.slice(5).trim();
+                            if (payload && payload !== '[DONE]') { try { obj = JSON.parse(payload); } catch (_) { obj = null; } }
+                        }
+                        const tcs = obj && obj.choices && obj.choices[0] && obj.choices[0].delta && obj.choices[0].delta.tool_calls;
+                        if (argsGuardOn && Array.isArray(tcs) && tcs.length) holdingToolCalls = true;
+                        if (holdingToolCalls) heldLines.push(rawLine);
+                        else { try { res.write(rawLine); } catch (_) { /* client disconnected */ } }
+                        if (!obj) continue;
+                        if (argsDetect && Array.isArray(tcs)) {
+                            for (const tc of tcs) {
+                                const idx = tc.index ?? 0;
+                                const e = toolArgsByIndex.get(idx) || { name: '', args: '' };
+                                if (tc.function && tc.function.name) e.name = tc.function.name;
+                                if (tc.function && typeof tc.function.arguments === 'string') e.args += tc.function.arguments;
+                                toolArgsByIndex.set(idx, e);
+                                const hit = argsDetect(idx, e.name, e.args);
+                                if (hit) { onToolArgsLoop(hit); return; }
+                            }
+                        }
                         try {
-                            const obj = JSON.parse(payload);
                             const t = obj?.usage?.total_tokens;
                             if (typeof t === 'number') lastSeenTotalTokens = t;
                             if (obj && obj.timings) noteSpeedFromTimings(piInstanceName(firstInstance), obj);
@@ -33667,6 +33740,7 @@ app.all('/v1/*', requireAuth, async (req, res) => {
             // requests recording 0 tokens against the API key.
             stream.on('end', () => {
                 if (stream !== currentStream || switching) return;
+                if (heldLines.length) { try { res.write(heldLines.join('')); } catch (_) {} heldLines = []; }
                 if (lineBuffer) { try { res.write(lineBuffer); } catch (_) {} lineBuffer = ''; }
                 upstreamDone = true;
                 // Silent-shift detection: llama.cpp with --context-shift can

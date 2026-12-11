@@ -874,8 +874,8 @@ function makeContentLoopDetector() {
 //      ≤ TOOL_ARGS_SHAPE_MAX_DISTINCT shapes.
 const TOOL_ARGS_LOOP_MIN_CHARS = envInt('TOOL_ARGS_LOOP_MIN_CHARS', 6000);
 const TOOL_ARGS_MAX_CHARS = envInt('TOOL_ARGS_MAX_CHARS', 80000);
-const TOOL_ARGS_SHAPE_WINDOW = envInt('TOOL_ARGS_SHAPE_WINDOW', 40);
-const TOOL_ARGS_SHAPE_MAX_DISTINCT = envInt('TOOL_ARGS_SHAPE_MAX_DISTINCT', 3);
+const TOOL_ARGS_SHAPE_WINDOW = envInt('TOOL_ARGS_SHAPE_WINDOW', 60);
+const TOOL_ARGS_SHAPE_MAX_DISTINCT = envInt('TOOL_ARGS_SHAPE_MAX_DISTINCT', 2);
 const TOOL_ARGS_CHECK_GRANULARITY = 1500;
 const TOOL_ARGS_VERBATIM_MIN = 12;
 const TOOL_ARGS_VERBATIM_RATIO = 0.5;
@@ -893,7 +893,10 @@ function lineShape(line) {
     const t = String(line || '').trim();
     if (!t || t.length < 8) return null;
     if (/^(#|\/\/|\/\*|\*|["'`{}\[\]()0-9,.-])/.test(t)) return null;   // comment / data / bracket line
-    if (!/^[A-Za-z_$][\w$.]*\s*[(=:.\[]/.test(t) && !/^[A-Za-z_$][\w$.]*\s+[A-Za-z_$(]/.test(t)) return null;
+    // statement: `x = …`, `f(…)`, `obj.m…`, `kw expr`, or a shell command
+    // with flags (`grep -c …`).
+    if (!/^[A-Za-z_$][\w$.]*\s*[(=:.\[]/.test(t) && !/^[A-Za-z_$][\w$.]*\s+[A-Za-z_$(]/.test(t)
+        && !/^[A-Za-z_][\w.-]*\s+--?[A-Za-z]/.test(t)) return null;
     let s = t
         .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, 'S')
         .replace(/\b\d+(?:\.\d+)?\b/g, 'N')
@@ -956,14 +959,19 @@ function toolArgsDegenerationReason(text, opts = {}) {
  * name, argsSoFar)` re-examines a call only after TOOL_ARGS_CHECK_GRANULARITY
  * new chars (per index) and returns `{ reason, name, chars }` or null.
  */
-function makeToolArgsLoopDetector() {
+// opts: passed to toolArgsDegenerationReason (the /v1 proxy sets maxChars 0 —
+// an omp `write` of a big file is legitimate there).
+// Shape defaults 60 / ≤2 (2026-12-11): 40 / ≤3 flagged 9 of 370 real-file
+// chunks of this repo (CSS, import blocks, theme tables); 60 / ≤2 flagged
+// none and still caught Python, JS, shell and verbatim loops at 6k chars.
+function makeToolArgsLoopDetector(opts = {}) {
     const lastCheck = new Map();
     return function detect(index, name, args) {
         const len = String(args || '').length;
         const prev = lastCheck.get(index) || 0;
         if (len - prev < TOOL_ARGS_CHECK_GRANULARITY) return null;
         lastCheck.set(index, len);
-        const reason = toolArgsDegenerationReason(args);
+        const reason = toolArgsDegenerationReason(args, opts);
         return reason ? { reason, name: name || 'tool', chars: len } : null;
     };
 }
