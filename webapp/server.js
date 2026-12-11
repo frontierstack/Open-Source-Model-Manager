@@ -33338,7 +33338,8 @@ app.all('/v1/*', requireAuth, async (req, res) => {
             && (req.body.reasoning_effort !== undefined || (req.body.chat_template_kwargs && req.body.chat_template_kwargs.reasoning_effort !== undefined))) {
             try {
                 const info = await ensureTemplateInfo(firstInstance, 1500);
-                const levels = info && info.efforts;
+                // Strata has no /props: fall back to the family's known levels.
+                const levels = (info && info.efforts) || templateEffortsFor(firstInstance);
                 if (levels) {
                     const kw = { ...(req.body.chat_template_kwargs || {}) };
                     const raw = kw.reasoning_effort !== undefined ? kw.reasoning_effort : req.body.reasoning_effort;
@@ -33482,22 +33483,99 @@ app.all('/v1/*', requireAuth, async (req, res) => {
             // the backend stops generating and frees the slot for the next
             // turn. res 'close' fires on both normal end and disconnect, so
             // gate on upstreamDone to avoid aborting an already-finished call.
+            // The live upstream (replaced once if the reasoning loop guard
+            // re-issues the request with thinking off).
+            let currentAbort = upstreamAbort;
+            let currentStream = response.data;
             res.on('close', () => {
                 if (upstreamDone) return;
                 clientAborted = true;
                 console.log(`[Proxy] Client disconnected mid-stream — aborting upstream for ${authName}`);
-                try { upstreamAbort.abort(); } catch (_) { /* ignore */ }
-                try { response.data.destroy(); } catch (_) { /* ignore */ }
+                try { currentAbort.abort(); } catch (_) { /* ignore */ }
+                try { currentStream.destroy(); } catch (_) { /* ignore */ }
             });
 
-            response.data.on('data', (chunk) => {
-                try { res.write(chunk); } catch (_) { /* client disconnected */ }
+            // Reasoning-loop recovery. A thinking model can restate the same
+            // few steps for thousands of tokens ("Actually, let me do that."
+            // ×N) and the client only ever sees a wall of repeated thinking.
+            // When the reasoning of THIS reply starts cycling (same detector
+            // as the web chat) and nothing visible has been written yet, the
+            // upstream is cancelled and the SAME request is re-sent with
+            // thinking off; its stream continues the client's response, so
+            // the client just sees the thinking end and the answer arrive.
+            // One retry per request. V1_REASONING_LOOP_GUARD=0 disables.
+            const upstreamKw = (upstreamBody && upstreamBody.chat_template_kwargs) || {};
+            const loopDetect = (req.path === '/v1/chat/completions' && process.env.V1_REASONING_LOOP_GUARD !== '0'
+                && upstreamKw.enable_thinking !== false && upstreamKw.reasoning_effort !== 'off')
+                ? makeReasoningLoopDetector() : null;
+            let reasoningSoFar = '';
+            let sawAnswer = false;
+            let loopSwitched = false;
+            let switching = false;
+            let lastChunkMeta = null;
+
+            const switchToNoThinking = async (reason) => {
+                switching = true;
+                loopSwitched = true;
+                const old = currentStream;
+                try { currentAbort.abort(); } catch (_) { /* ignore */ }
+                try { old.destroy(); } catch (_) { /* ignore */ }
+                console.log(`[Proxy] Reasoning loop on ${firstInstance && firstInstance.modelName} for ${authName} after ${reasoningSoFar.length} chars (${reason}) — re-sending with thinking off`);
+                try {
+                    broadcast({ type: 'log', message: `[omp/Loop] Thinking was repeating itself (${reason}) — answering again with thinking off`, level: 'warning', targetUserId: req.userId });
+                } catch (_) { /* ignore */ }
+                // Tell the client what happened inside its thinking block.
+                try {
+                    const note = {
+                        id: (lastChunkMeta && lastChunkMeta.id) || 'chatcmpl-loopguard',
+                        object: 'chat.completion.chunk',
+                        created: Math.floor(Date.now() / 1000),
+                        model: (lastChunkMeta && lastChunkMeta.model) || upstreamBody.model,
+                        choices: [{ index: 0, delta: { reasoning_content: '\n\n[model server: the thinking was repeating itself — stopped it and answering directly]\n' }, finish_reason: null }],
+                    };
+                    // The cut can land right after a `data:` line, before the
+                    // blank line that ends its event — end that event first,
+                    // or the note merges into it and the client's JSON parse
+                    // fails (omp then drops the connection).
+                    res.write(`\ndata: ${JSON.stringify(note)}\n\n`);
+                } catch (_) { /* ignore */ }
+                const body2 = { ...upstreamBody };
+                const kw2 = { ...(body2.chat_template_kwargs || {}) };
+                delete kw2.reasoning_effort;
+                delete body2.reasoning_effort;
+                kw2.enable_thinking = false;
+                kw2.thinking = false;
+                body2.chat_template_kwargs = kw2;
+                const ab2 = new AbortController();
+                currentAbort = ab2;
+                lineBuffer = '';
+                try {
+                    const r2 = await axios({
+                        method: req.method, url: targetUrl, data: body2,
+                        headers: { 'Content-Type': req.headers['content-type'] || 'application/json' },
+                        responseType: 'stream', decompress: false, signal: ab2.signal,
+                    });
+                    if (clientAborted) { try { r2.data.destroy(); } catch (_) {} return; }
+                    currentStream = r2.data;
+                    switching = false;
+                    attachUpstream(r2.data);
+                } catch (e) {
+                    upstreamDone = true;
+                    console.error('[Proxy] Thinking-off retry failed:', e.message);
+                    if (!res.writableEnded) { try { res.write('data: [DONE]\n\n'); } catch (_) {} res.end(); }
+                }
+            };
+
+            const onUpstreamData = (stream) => (chunk) => {
+                if (stream !== currentStream || switching) return;
                 try {
                     lineBuffer += chunk.toString('utf8');
                     let nlIdx;
                     while ((nlIdx = lineBuffer.indexOf('\n')) >= 0) {
-                        const line = lineBuffer.slice(0, nlIdx).trimEnd();
+                        const rawLine = lineBuffer.slice(0, nlIdx + 1);
+                        const line = rawLine.trimEnd();
                         lineBuffer = lineBuffer.slice(nlIdx + 1);
+                        try { res.write(rawLine); } catch (_) { /* client disconnected */ }
                         if (!line.startsWith('data:')) continue;
                         const payload = line.slice(5).trim();
                         if (!payload || payload === '[DONE]') continue;
@@ -33506,13 +33584,30 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                             const t = obj?.usage?.total_tokens;
                             if (typeof t === 'number') lastSeenTotalTokens = t;
                             if (obj && obj.timings) noteSpeedFromTimings(piInstanceName(firstInstance), obj);
+                            if (obj && obj.id) lastChunkMeta = { id: obj.id, model: obj.model };
+                            const d = obj && obj.choices && obj.choices[0] && obj.choices[0].delta;
+                            if (d) {
+                                if ((typeof d.content === 'string' && d.content.trim()) || (Array.isArray(d.tool_calls) && d.tool_calls.length)) sawAnswer = true;
+                                const rc = typeof d.reasoning_content === 'string' ? d.reasoning_content : (typeof d.reasoning === 'string' ? d.reasoning : '');
+                                if (rc) {
+                                    reasoningSoFar += rc;
+                                    if (loopDetect && !loopSwitched && !sawAnswer) {
+                                        const reason = loopDetect(reasoningSoFar);
+                                        if (reason) { switchToNoThinking(reason); return; }
+                                    }
+                                }
+                            }
                         } catch (_) { /* skip malformed chunk */ }
                     }
                 } catch (_) { /* parsing must never break the pipe */ }
-            });
+            };
+
+            function attachUpstream(stream) {
+            stream.on('data', onUpstreamData(stream));
 
             // Handle stream errors
-            response.data.on('error', (error) => {
+            stream.on('error', (error) => {
+                if (stream !== currentStream || switching) return;
                 upstreamDone = true;
                 // The abort/destroy we issue on client disconnect surfaces here
                 // as an AbortError/ECONNRESET — expected teardown, not a fault.
@@ -33532,7 +33627,9 @@ app.all('/v1/*', requireAuth, async (req, res) => {
             // Handle stream end — commit token usage now that we've seen the
             // final chunk. This is the missing leg that left /v1/* streaming
             // requests recording 0 tokens against the API key.
-            response.data.on('end', () => {
+            stream.on('end', () => {
+                if (stream !== currentStream || switching) return;
+                if (lineBuffer) { try { res.write(lineBuffer); } catch (_) {} lineBuffer = ''; }
                 upstreamDone = true;
                 // Silent-shift detection: llama.cpp with --context-shift can
                 // finish a generation whose total exceeds the window by
@@ -33572,6 +33669,8 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                     res.end();
                 }
             });
+            }
+            attachUpstream(response.data);
         } else {
             // Handle non-streaming response (for token counting)
             const response = await axios({

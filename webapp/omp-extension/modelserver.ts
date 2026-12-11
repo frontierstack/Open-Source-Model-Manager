@@ -885,7 +885,16 @@ export default async function (ompApi: ExtensionAPI) {
             const models = (payload.data || []).map((m) => ({
                 id: friendlyId(m.id),
                 name: m.name ?? friendlyId(m.id),
-                reasoning: false,
+                // Declared as a thinking model so omp SENDS its thinking level
+                // (with `reasoning: false` omp dropped --thinking entirely and
+                // every request ran at the template default, i.e. thinking ON).
+                // "chat-template" = the switch rides chat_template_kwargs
+                // (enable_thinking / reasoning_effort), which llama.cpp, Strata,
+                // SGLang and vLLM all read; templates ignore kwargs they do not
+                // declare, and the server maps the effort to the levels the
+                // model's template offers.
+                reasoning: process.env.MODELSERVER_REASONING === "0" ? false : true,
+                compat: { thinkingFormat: "chat-template" },
                 input: ["text"] as const,
                 cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
                 contextWindow: m.context_window ?? 32768,
