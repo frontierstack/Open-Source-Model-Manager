@@ -855,6 +855,7 @@ def _search_one_profile(engine, query, limit, timeout_s, freshness, profile):
 # Coverage below this → the engine answered something generic; try the next one
 # and return the best-covered set. ≥ this → good enough, stop.
 SEARCH_GOOD_COVERAGE = float(os.environ.get('SEARCH_GOOD_COVERAGE') or 0.5)
+SEARCH_HEDGE_S = float(os.environ.get('SEARCH_HEDGE_S') or 2.5)
 # Coverage under this with several results = the engine answered JUNK for the
 # first word ("Any" → AnyDesk downloads). Reported as `degraded` so the caller
 # cools that backend instead of asking it again a second later.
@@ -876,8 +877,29 @@ def search(query, limit=5, engines=None, timeout_s=8, freshness=None):
     tried = []
     best = None   # (coverage, engine, results, cov)
     pool = []     # all results from every engine, for the merge
-    for eng in order:
-        results, t = _search_one(eng, query, limit, timeout_s, freshness)
+    # Staggered, not one after another: the next engine starts as soon as the
+    # current one failed, or after SEARCH_HEDGE_S without an answer. One slow
+    # route (an 8 s Tor timeout per engine) used to add up to 20 s per search.
+    answers = queue.Queue()
+
+    def run(eng):
+        try:
+            answers.put((eng,) + _search_one(eng, query, limit, timeout_s, freshness))
+        except Exception as e:
+            answers.put((eng, [], {'engine': eng, 'status': None, 'blocked': False, 'error': str(e)[:160]}))
+
+    waiting = list(order)
+    running = 0
+    give_up = time.time() + max(10, timeout_s * 1.8)
+    while (waiting or running) and time.time() < give_up:
+        if waiting:
+            threading.Thread(target=run, args=(waiting.pop(0),), daemon=True).start()
+            running += 1
+        try:
+            eng, results, t = answers.get(timeout=SEARCH_HEDGE_S if waiting else max(0.1, give_up - time.time()))
+        except queue.Empty:
+            continue
+        running -= 1
         cov = coverage_of(results, query)
         t['coverage'] = cov['coverage']
         if results and len(results) >= 3 and cov['coverage'] < SEARCH_DEGRADED_COVERAGE:
