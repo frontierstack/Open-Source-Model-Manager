@@ -1049,6 +1049,10 @@ function gitSub(sub, tail = '') {
     return new RegExp(`${shell}|${list}`);
 }
 const DUP_TOOL_RULES = [
+    // Documents written by script (python-docx, python-pptx, reportlab, fpdf,
+    // WeasyPrint, pandoc) or a whole HTML page assembled in a string.
+    [/\b(?:from|import)\s+(?:docx|pptx|reportlab|fpdf|weasyprint|markdown2?|pypandoc|docxtpl|mistune)\b|\brequire\(\s*['"](?:docx|pptxgenjs|pdfkit|jspdf|marked|markdown-it)['"]\s*\)|\bpandoc\b|<!DOCTYPE html[\s\S]{1500,}<\/html>/i, 'create_report',
+        'build a report or document'],
     // OCR
     [/\bpytesseract\b|\bimage_to_(?:string|data|osd)\s*\(/, 'ocr_image',
         'read text out of an image (OCR)'],

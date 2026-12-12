@@ -348,6 +348,9 @@ const selfCorrect = require('./services/selfCorrect');
 const skillTimeout = require('./services/skillTimeout');
 const assistantQueue = require('./services/assistantQueue');
 const swarmBoard = require('./services/swarmBoard');
+const reportBuilder = require('./services/reportBuilder');
+// create_report / update_report; built where the native tools register.
+let reportToolsSvc = null;
 // Every live team board (one per turn that runs agents), for /api/router and
 // the Agents & routing card. Pruned by age; a board is only referenced here
 // and from its turn's job Map.
@@ -1604,7 +1607,8 @@ function buildChatRuntimePrelude({ delegate = true } = {}) {
         `FOLLOW-UPS: a follow-up continues the earlier work — it does not start over. Your earlier answers are above and a [WORK ALREADY DONE] note lists what earlier turns (and their agents) read, searched and found. Answer from that when it covers the question; call a tool only for what is genuinely missing (a new page, a detail the summary cut off, something newer). Never redo an earlier search, read or analysis to "refresh" it unless the user asks for fresh data.`,
         `WEB RESEARCH: a search query is 2–6 plain keywords — the exact name plus what you want ("Kubernetes release notes", "pandas latest version PyPI", "Steam Deck OLED battery life"). No OR chains, no stacked quotes, no past years; add the current year only when the ask is about recent events. Then READ the best one to three results (\`read:N\`, or \`url\`) — snippets are leads, not sources. For versions, releases, prices and specs go to the primary source (the official site, the registry, GitHub releases). Generic or off-topic results mean the QUERY was weak (\`relevance\`/\`hint\` say so): quote the exact name, add one distinguishing detail or a site:. When a search returns pages you already saw (noNewResults), stop searching: read one of them, or use find:"<name or number>" on an index page you already have. Try three genuinely different queries before calling something unavailable. Never guess or retype a URL — copy it from the user or a result.`,
         `EVIDENCE: copy identifiers, URLs, hashes, keys, paths, IPs, quoted strings and code exactly and in full — never "…" or "etc." inside a value; if a value is too long for a table cell, give it in full below the table. Never invent file contents, URLs, numbers or data you did not get from a tool, and say plainly when a tool failed. A result marked truncated means: ask for a narrower slice, do not guess the rest. When sources disagree, say which says what.`,
-        `RUNNING CODE (run_python / run_node) is a last resort, for what no tool does: parsing a format no tool reads (pcap, binary, dataset), numeric work, transforming data you already have. Never script what a tool does — web pages, searches and JSON APIs (\`web\`), DNS (dns_lookup), reputation (virustotal_lookup), custom HTTP (http_request), downloads (download_file), reading or searching files (read_file / grep_code), hashing, hex and base64, charts (render_chart), archives (extract_archive); hand-rolled HTTP/DNS scripts are refused. The sandbox has no web browser and cannot install one: test or preview a page you wrote with preview_html. When you do run code: one focused script, well under 80 lines, that prints a structured result — never one statement per keyword, never the same script again with one more regex. If it fails, read the traceback and fix that line; do not start over. Pass data between scripts through FILES: a script's large output is saved for you (stdoutFile in its result, e.g. /workspace/outputs/run-1.json) — the next script loads that file, or the script saves its own results with json.dump. Never paste a previous tool output back into code (retyping a large JSON costs minutes of generation and breaks on quoting). COUNTING the entries on a page (posts per month, releases per year, items per category) is never done by eye: call count_entries with the listing page's url — it counts the page's own data exactly and returns chartData for render_chart; for data already in /workspace, count with one run_python script. When a script you wrote WORKED and the same capability is likely to be needed again (a converter, a parser, a scraper for a site, an API client), offer it to the user or save it yourself with save_tool when that tool is available.`,
+        `RUNNING CODE (run_python / run_node) is a last resort, for what no tool does: parsing a format no tool reads (pcap, binary, dataset), numeric work, transforming data you already have. Never script what a tool does — web pages, searches and JSON APIs (\`web\`), DNS (dns_lookup), reputation (virustotal_lookup), custom HTTP (http_request), downloads (download_file), reading or searching files (read_file / grep_code), hashing, hex and base64, charts (render_chart), archives (extract_archive), reports and documents (create_report); hand-rolled HTTP/DNS scripts are refused. The sandbox has no web browser and cannot install one: test or preview a page you wrote with preview_html. When you do run code: one focused script, well under 80 lines, that prints a structured result — never one statement per keyword, never the same script again with one more regex. If it fails, read the traceback and fix that line; do not start over. Pass data between scripts through FILES: a script's large output is saved for you (stdoutFile in its result, e.g. /workspace/outputs/run-1.json) — the next script loads that file, or the script saves its own results with json.dump. Never paste a previous tool output back into code (retyping a large JSON costs minutes of generation and breaks on quoting). COUNTING the entries on a page (posts per month, releases per year, items per category) is never done by eye: call count_entries with the listing page's url — it counts the page's own data exactly and returns chartData for render_chart; for data already in /workspace, count with one run_python script. When a script you wrote WORKED and the same capability is likely to be needed again (a converter, a parser, a scraper for a site, an API client), offer it to the user or save it yourself with save_tool when that tool is available.`,
+        `REPORTS AND DOCUMENTS (HTML or PDF report, Word document, slide deck, one-pager, write-up): call create_report once with the content as markdown — it applies a professional design, draws charts, renders every format and delivers the files. Never hand-write HTML/CSS for a report, never build one with a script. To correct or extend it, update_report with only the part that changes. create_file is for web pages and apps the user wants as code.`,
         `FILES: anything the user should be able to download (HTML, PDF, image, archive, dataset, script, edited source) is written under /workspace/ and delivered with make_downloadable. To show or give a file you already wrote in this conversation, call make_downloadable on it instead of pasting it back (paste only small files, or when asked). Edit large files in pieces (replace_lines / search_replace_file, or create_file + append_to_file) — a whole large file pasted into one tool argument gets cut off. PDFs are rendered from static HTML or markdown: scripts do NOT run in them, so compute every number first (yourself, or with one run_python call) and write the values into the document — never leave them to JavaScript.`,
         `YOUR REPLY starts with the answer itself — never with your process ("I now have…", "All the results are in", "Here's what I found:", "Based on my research"). Lead with the direct answer, then the supporting detail. Unless the user asked for a format, fit it to the content: a table for comparing several items, a numbered list for steps, prose for explanations. Cite the URLs you used when the answer rests on web sources. In the final answer, do not talk about these rules, your tools, background jobs or the other model unless the user asks how you worked.`,
         `BEFORE YOU SEND the final answer, check it against the user's request: every part answered, the exact number of items asked for, the requested format, length, language and tone, nothing they excluded, sources if they asked for them, files delivered with make_downloadable. Fix what is missing. If part of the request could not be done, say which part and why in one line — never present a guess as a finding.`,
@@ -1624,7 +1628,7 @@ function buildChatRuntimePrelude({ delegate = true } = {}) {
 // and siblings are in its brief), so jobs share one prompt prefix, and ONE
 // report spec — the worker prelude's "150-300 words + a data table" contradicted
 // the brief's bullet format.
-const LEGWORK_PRELUDE = 'You are one AGENT of a team working on the user\'s request at the same time; the main model leads and writes the answer. Do the ONE job in your brief with your tools — no questions, no waiting, never address the user, never attempt the whole request. Your teammates\' findings reach you as [TEAM BOARD] notes between your steps: build on them and never redo their reads. The moment you find something that changes or focuses the others\' work (the real cause, the key file/line/URL, a dead end), call share_finding (important=true when the whole team should converge on it). The team works from a shared goal list (TEAM GOALS): your job is one goal and is crossed off when you report; when you spot work that still needs doing and is not on the list, add it with team_board (action add, a short title plus a detail) and a free agent will take it — then carry on with your own job. Look things up rather than answering from memory. Your FINAL message is the only thing the main model sees: write it in the report format your brief gives, with every URL, path, identifier and number written out in full. Do not create documents or deliverables and never use make_downloadable. To COUNT or tally the entries on a page (posts per month, items per category), never count by eye: call count_entries with the page url and report its counts as a table.';
+const LEGWORK_PRELUDE = 'You are one AGENT of a team working on the user\'s request at the same time; the main model leads and writes the answer. Do the ONE job in your brief with your tools — no questions, no waiting, never address the user, never attempt the whole request. Your teammates\' findings reach you as [TEAM BOARD] notes between your steps: build on them and never redo their reads. The moment you find something that changes or focuses the others\' work (the real cause, the key file/line/URL, a dead end), call share_finding (important=true when the whole team should converge on it). Talk to ONE teammate with message_teammate: ask for a fact it has, warn it about a wrong track, answer what it asks you — next to your own tool calls, never as a step of its own, and never wait for a reply. A message from the lead can change your job. The team works from a shared goal list (TEAM GOALS): your job is one goal and is crossed off when you report; when you spot work that still needs doing and is not on the list, add it with team_board (action add, a short title plus a detail) and a free agent will take it — then carry on with your own job. Look things up rather than answering from memory. Your FINAL message is the only thing the main model sees: write it in the report format your brief gives, with every URL, path, identifier and number written out in full. Do not create documents or deliverables and never use make_downloadable. To COUNT or tally the entries on a page (posts per month, items per category), never count by eye: call count_entries with the page url and report its counts as a table.';
 
 function buildDelegatePrelude(delegate) {
     const label = String((delegate && delegate.label) || 'worker').slice(0, 80);
@@ -21314,12 +21318,12 @@ const chatStreamHandlerInner = async (req, res) => {
         const turnEffort = requestedEffort || (handoff && handoff.easy && !req.delegate ? 'off' : null);
         if (turnEffort) await ensureTemplateInfo(targetInstance);
         else cachedTemplateInfo(targetInstance);
-        const effortDirectives = reasoningEffort.buildEffortDirectives({
+        let effortDirectives = reasoningEffort.buildEffortDirectives({
             effort: turnEffort, modelName: targetModel, backend: targetInstance.backend,
             loadedThinkingOff: disableThinking, supportsNoThinkPrefix: modelSupportsNoThinkPrefix,
             templateEfforts: templateEffortsFor(targetInstance),
         });
-        const effortActive = !!effortDirectives.effort;
+        let effortActive = !!effortDirectives.effort;
         const effortNoThink = effortDirectives.noThinkPrefix;
         // An instance loaded with reasoning off hides the reasoning stream
         // (display-only `disableThinking`). An explicit Low/Medium/High effort
@@ -21416,6 +21420,25 @@ const chatStreamHandlerInner = async (req, res) => {
         // The user's own instructions (their persona / system prompt), kept
         // verbatim so they can be restated next to the latest message below.
         let userInstructionText = '';
+        // An HTML report template inside the user's instructions (10-20k chars
+        // of markup) went through the model on every round and was typed out
+        // again, whole, for every report. It is kept aside for create_report;
+        // the model sees only what it has to fill in.
+        let reportTemplate = null;
+        if (!req.delegate && !req.sidecar && process.env.REPORT_TEMPLATES !== '0') {
+            try {
+                const sysMsg = chatMessages.find(m => m.role === 'system' && typeof m.content === 'string');
+                const found = sysMsg && reportBuilder.extractTemplate(sysMsg.content);
+                const info = found && reportBuilder.analyzeTemplate(found.html);
+                if (info && info.kind !== 'plain') {
+                    const tplPath = '/workspace/reports/template.html';
+                    reportTemplate = { html: found.html, info, path: tplPath };
+                    const tidy = (t) => t.replace(/^\s*`{3}\w*\s*(?:\[cite:[^\]]*\])?\s*$/gm, '');
+                    sysMsg.content = `${tidy(found.before).trimEnd()}\n\n${reportBuilder.templateOutline(info, tplPath, found.html)}\n${tidy(found.after).trim()}`.trim();
+                    console.log(`[Chat Stream] Report template in the instructions: ${found.html.length} chars (${info.kind}${info.data ? ` ${info.data.name}` : `, ${info.headings.length} sections`}) kept for create_report; instructions now ${sysMsg.content.length} chars`);
+                }
+            } catch (e) { console.warn('[Chat Stream] report template:', e.message); reportTemplate = null; }
+        }
         {
             const sysIdx = chatMessages.findIndex(m => m.role === 'system');
             if (sysIdx !== -1
@@ -23137,6 +23160,11 @@ const chatStreamHandlerInner = async (req, res) => {
         // The request itself (identity for worker turns) — non-enumerable so a
         // stringified/logged ctx never drags the whole request along.
         Object.defineProperty(toolCtx, '_req', { value: req, enumerable: false });
+        if (reportTemplate) {
+            Object.defineProperty(toolCtx, '_reportTemplate', { value: reportTemplate, enumerable: false });
+            // On disk too, where the instructions say it is.
+            if (reportToolsSvc) reportToolsSvc.saveTemplate(toolCtx).catch(() => {});
+        }
         // Team board: a job posts to its turn's board (req.delegate.board);
         // the lead owns the board of its job Map, created on first use so its
         // own reads before any job starts are on it too.
@@ -23166,7 +23194,26 @@ const chatStreamHandlerInner = async (req, res) => {
             pumpBoardGoals(jobs);
         };
         Object.defineProperty(toolCtx, '_swarmAgentName', { value: swarmAgentName, enumerable: false });
+        Object.defineProperty(toolCtx, '_team', { value: req.delegate ? (req.delegate.team || null) : (toolCtx._assistantJobs ? teamView(toolCtx._assistantJobs) : null), enumerable: false });
         if (req.delegate && typeof req.delegate.onDiscovery === 'function') toolCtx._onDiscovery = req.delegate.onDiscovery;
+        // A report was delivered: remember its files, and on a team turn have a
+        // free agent check it against what the team found while the lead
+        // writes its closing message.
+        toolCtx._onReportBuilt = (info) => {
+            toolCtx._deliveredFiles = toolCtx._deliveredFiles || new Set();
+            for (const f of (info.result.files || [])) toolCtx._deliveredFiles.add(path.basename(f));
+            // What is left is a closing line or a small edit: no reasoning pass
+            // (measured: 40 s of looping thought over a four-line message).
+            if (!requestedEffort && !disableThinking) {
+                effortDirectives = reasoningEffort.buildEffortDirectives({
+                    effort: 'off', modelName: targetModel, backend: targetInstance.backend,
+                    loadedThinkingOff: disableThinking, supportsNoThinkPrefix: modelSupportsNoThinkPrefix,
+                    templateEfforts: templateEffortsFor(targetInstance),
+                });
+                effortActive = !!effortDirectives.effort;
+            }
+            if (!req.delegate) reviewReportWithTeam(toolCtx, info, { request: toolCtx._docAsk || '' });
+        };
         // A saved conversation keeps one board across turns (shared reads,
         // the work log); its cursor for the lead starts at "now".
         if (!req.delegate && !req.sidecar && streamingConversationId && process.env.SWARM_BOARD !== '0') {
@@ -23182,6 +23229,47 @@ const chatStreamHandlerInner = async (req, res) => {
                 if (/\b(again|refresh|re-?check|re-?run|re-?fetch|re-?try|latest|up[- ]to[- ]date|right now|currently|fresh)\b/i.test(String(latestUserText || ''))) toolCtx._convBoard.invalidate('web');
             } catch (e) { console.warn('[Swarm] conversation board:', e.message); }
         }
+        // A lead that waits for its agents holds a model copy that does nothing
+        // (3 copies, 3 agents: the third agent queued 28-60 s behind a waiting
+        // lead). While it waits, its lane runs the next agent; when it
+        // continues it takes whichever copy is free. Returns the function that
+        // takes a lane back, or null when there is nothing to lend.
+        toolCtx._lendLane = (force = false) => {
+            const jobs = toolCtx._assistantJobs;
+            const q = jobs && jobs._queue;
+            if (req.delegate || req.sidecar || !q || jobs._leadAway || toolCtx.assistantPlacement !== 'pool' || !req._busy || process.env.SWARM_LEND_LANE === '0') return null;
+            if (!force && ![...jobs.values()].some(j => j.status === 'queued')) return null;
+            const before = q.parallel;
+            const busyKey = req._busy.key;
+            jobs._leadAway = true;
+            modelBusyDec(busyKey);
+            const started = q.setParallel(before + 1);
+            console.log(`[Swarm] the lead waits — its copy (${targetModel}) runs ${started ? 'the next agent' : 'agents'} meanwhile`);
+            return async () => {
+                q.setParallel(before);
+                const free = () => agentModelsInfo().filter(m => (m.name === targetModel || modelRolesSvc.sameBaseModel(m.name, targetModel)) && m.busy < (m.slots || 1) && (!m.ctx || !contextSize || m.ctx >= contextSize))
+                    .sort((a, b) => (b.name === targetModel) - (a.name === targetModel) || (b.tokensPerSecond || 0) - (a.tokensPerSecond || 0))[0];
+                const t0 = Date.now();
+                let lane = free();
+                while (!lane && Date.now() - t0 < 60000 && !streamAbortController.signal.aborted) {
+                    const run = [...jobs.values()].filter(j => j.status === 'running' && j.promise);
+                    await Promise.race([...run.map(j => j.promise.then(() => null, () => null)), new Promise(r => setTimeout(r, 1500))]);
+                    lane = free();
+                }
+                jobs._leadAway = false;
+                modelBusyInc(busyKey);
+                const inst = lane && lane.name !== targetModel ? modelInstances.get(lane.name) : null;
+                if (inst && inst.status === 'running') {
+                    console.log(`[Swarm] the lead continues on ${lane.name} (its copy is busy with an agent)`);
+                    targetModel = lane.name;
+                    targetInstance = inst;
+                    targetHost = instanceHost(targetInstance);
+                    targetPort = targetInstance.internalPort || targetInstance.port;
+                    retargetBusy(req, targetModel);
+                    toolCtx.model = targetModel;
+                }
+            };
+        };
         toolCtx.emitEvent = (ev) => {
             if (!ev || typeof ev !== 'object') return;
             if ((ev.type === 'delegate_progress' || ev.type === 'browser_agent_progress') && streamingConversationId && ev.tool_call_id) {
@@ -23702,6 +23790,44 @@ const chatStreamHandlerInner = async (req, res) => {
             console.warn('[Chat Stream] download pre-flight failed:', e.message);
         }
 
+        // --- A report or document to deliver: one tool call ---------------------
+        // The models hand-wrote the page (7-22k characters of HTML/CSS, retyped
+        // for every correction) or scripted it in Python. The note names the
+        // one tool and the blocks it understands; under the router the model
+        // sees only a tool's first sentence, so this is where the syntax lives.
+        try {
+            const docAsk = `${leadHandoff.cleanAsk(String(latestUserText || ''))}${redoInfo && redoInfo.original ? `\n${leadHandoff.cleanAsk(redoInfo.original)}` : ''}`;
+            toolCtx._docAsk = docAsk;
+            const names = new Set(fullToolCatalog.map(t => t && t.function && t.function.name));
+            if (!req.delegate && latestUserMsgIdx >= 0 && names.has('create_report')) {
+                const made = (conversationId && reportToolsSvc) ? await reportToolsSvc.describeReports({ userId: req.userId ?? null, conversationId, workspaceBucket: null }) : [];
+                const wants = reportBuilder.wantsDocument(docAsk);
+                const formats = reportBuilder.wantedFormats(docAsk);
+                toolCtx._docAsked = wants;
+                if (wants || reportTemplate || made.length) {
+                    preflightForcedTools.add('create_report');
+                    if (made.length) preflightForcedTools.add('update_report');
+                    const L = [];
+                    if (made.length) L.push(`REPORTS ALREADY MADE in this conversation: ${made.map(m => `"${m.title}" (${m.base}; ${m.formats.join(', ')}${m.sections.length ? `; sections: ${m.sections.join(' | ')}` : ''})`).join('; ')}. To continue, correct or extend one, call update_report with only the section or data that changes; never write it again from the start.`);
+                    if (reportTemplate) {
+                        L.push(`THE REPORT: deliver it with ONE create_report call — the user's own HTML template is already loaded and create_report fills it${reportTemplate.info.kind === 'data' ? ` from \`data\` (the ${reportTemplate.info.data.name} object in the instructions)` : ' from `markdown` (one ## section per template section) and `fields`'}. The design stays exactly as the user made it. Never type the template, any HTML or CSS, or a script that writes the file.${/\bpdf\b/i.test(userInstructionText) ? ' The instructions ask for a PDF too: format "html,pdf".' : ''}`);
+                    } else if (wants) {
+                        L.push(`DELIVER THE DOCUMENT WITH create_report — ONE call with title, subtitle, \`markdown\` (the whole body) and format "${formats.length ? formats.join(',') : 'html'}". The server applies a professional design, draws the charts and hands over the file${formats.length > 1 ? 's' : ''}; you write only the content. Never write HTML, CSS or a Python script for a document, and do not preview or publish it afterwards.`);
+                    }
+                    if (wants || reportTemplate) L.push('In the markdown: start with two or three sentences that give the conclusion, then one ## section per topic; tables for comparisons; `> [!WARNING] text` (or NOTE, TIP, DANGER) for a callout; and these fenced blocks: ```kpis with lines `Label | Value | short note | good` (or bad, warn); ```chart with JSON like {"type":"bar","title":"…","data":[{"name":"A","value":3}]}; ```stages with lines `Step | what happened | critical`. Use a chart or key figures only where real numbers support them.');
+                    const note = `[SYSTEM: ${L.join('\n')}]\n\n`;
+                    const um = chatMessages[latestUserMsgIdx];
+                    if (typeof um.content === 'string') um.content = note + um.content;
+                    else if (Array.isArray(um.content)) {
+                        const tIdx = um.content.findIndex(p => p?.type === 'text' && typeof p.text === 'string');
+                        if (tIdx >= 0) um.content[tIdx].text = note + um.content[tIdx].text;
+                        else um.content.unshift({ type: 'text', text: note });
+                    }
+                    console.log(`[Chat Stream] Report pre-flight: create_report offered (${wants ? `document asked, ${formats.join('+') || 'html'}` : 'not asked this turn'}${reportTemplate ? ', user template' : ''}${made.length ? `, ${made.length} earlier report(s)` : ''})`);
+                }
+            }
+        } catch (e) { console.warn('[Chat Stream] report pre-flight failed:', e.message); }
+
         // --- Tabular data: profile the file before the model touches it ------
         // Measured: CSV analysis turns ran run_python 7-10 times because the
         // model guessed the layout (title row above the header, US dates,
@@ -24010,7 +24136,7 @@ const chatStreamHandlerInner = async (req, res) => {
             return chip;
         };
         const closeHandoffChip = (chip, { result, purpose, query, failed } = {}) => {
-            if (!chip) return;
+            if (!chip || chip._closed) return;
             chip.status = failed ? 'failed' : 'success';
             if (result) chip.result = result;
             if (purpose) chip.purpose = purpose;
@@ -24051,6 +24177,11 @@ const chatStreamHandlerInner = async (req, res) => {
                 const rally = pendingDiscoveries.some(d => d.important && !d.rallied);
                 if (turnEnded || assistantDraining || assistantRevising || followUpMax <= 0 || followUpInFlight || followUpBatches >= followUpMax + (rally ? 1 : 0)) return;
                 if (req.delegate || !toolCtx || !toolCtx._assistantJobs || !toolCtx.assistantModel) return;
+                // The document is delivered: more digging cannot reach it. And
+                // once the lead has every report it is writing: it asks for more
+                // itself if something is missing (side batches started then kept
+                // a finished report open for another 75 s).
+                if (toolCtx._deliveredFiles || toolCtx._leadHasReports) return;
                 if (streamAbortController.signal.aborted) return;
                 const all = [...toolCtx._assistantJobs.values()];
                 if (all.length >= (toolCtx.assistantMaxJobs || ASSISTANT_MAX_JOBS)) return;
@@ -24058,6 +24189,9 @@ const chatStreamHandlerInner = async (req, res) => {
                 // follow-up behind running jobs just waits (measured 22-34 s),
                 // and its proposal call itself would take a job's slot.
                 const fq = toolCtx._assistantJobs._queue;
+                // Planned agents that have not started yet come first: a rally
+                // beside them did the same items twice.
+                if (all.some(j => j.status === 'queued' && j.origin === 'brief')) return;
                 if (!rally && (fq ? (fq.freeSlots() <= 0 || all.some(j => j.status === 'queued')) : all.filter(j => j.status === 'running').length >= effectiveAssistantParallel(toolCtx.assistantModel, undefined, toolCtx))) return;
                 const assistant = toolCtx.assistantModel;
                 const lead = targetModel;
@@ -24396,7 +24530,9 @@ const chatStreamHandlerInner = async (req, res) => {
         if (handoff.engaged && (handoff.legwork || handoff.singleRead) && !(modelRoles && modelRoles.legwork === false) && !handoff.toolsForbidden && toolCtx._assistantJobs
             && process.env.SWARM_SPLIT !== '0' && swarmBoard.wantsSplit(latestUserText)) {
             try {
-                const lanes = Math.min(SWARM_SPLIT_MAX, effectiveAssistantParallel(handoff.primary, undefined, toolCtx));
+                // The lead has nothing to integrate until the parts are in, so its
+                // own copy takes a part too (see _lendLane).
+                const lanes = Math.min(SWARM_SPLIT_MAX, effectiveAssistantParallel(handoff.primary, undefined, toolCtx) + (toolCtx.assistantPlacement === 'pool' && process.env.SWARM_LEND_LANE !== '0' ? 1 : 0));
                 if (lanes >= 2) {
                     const sandboxRunner = require('./services/sandboxRunner');
                     const ask = leadHandoff.cleanAsk(latestUserText);
@@ -24439,7 +24575,7 @@ const chatStreamHandlerInner = async (req, res) => {
                         if (urls.length === 1) {
                             const r = await Promise.race([
                                 requestModelCompletion({
-                                    messages: [{ role: 'user', content: swarmBoard.buildSplitTask({ ask, target: urls[0], lanes, context: handoffContext }) }],
+                                    messages: [{ role: 'user', content: swarmBoard.buildSplitTask({ ask, target: urls[0], lanes, context: handoffContext, instructions: userInstructionText }) }],
                                     model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
                                 }),
                                 new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_QUICK_BRIEF_MS)),
@@ -24456,6 +24592,10 @@ const chatStreamHandlerInner = async (req, res) => {
                 }
             } catch (e) { console.warn('[Swarm] split skipped:', e.message); swarmSplit = null; }
         }
+        // Several agents on one request: the planner may chain jobs, and on a
+        // report turn it hands out the report's sections.
+        const teamPlan = handoff.engaged && handoff.placement === 'pool' && effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }) >= 2;
+        const docPlan = teamPlan && !!toolCtx._docAsked && !(reportTemplate && reportTemplate.info.kind === 'data');
         const firstPassSkip = swarmSplit ? null : handoff.engaged
             ? (handoff.toolsForbidden ? 'the user ruled out tools or searching'
                 : (webSearchBanned(handoff.userInstructions) && !handoff.artifact) ? 'the user\'s instructions rule out web search'
@@ -24511,14 +24651,58 @@ const chatStreamHandlerInner = async (req, res) => {
                     fp = { status: 'ok', answer: `PLAN\n1. Agents each take one part of ${swarmSplit.target}; ${handoff.secondary} combines their findings into the answer.`, toolCalls: 0 };
                 } else if (quickBrief) {
                     try {
-                        const r = await Promise.race([
+                        const plan = (scouted = null) => Promise.race([
                             requestModelCompletion({
-                                messages: [{ role: 'user', content: leadHandoff.buildLegworkTask({ userText: redoInfo ? `${redoInfo.original}\n\nThe user says the previous attempt was wrong or unfinished: ${leadHandoff.cleanAsk(latestUserText)}` : latestUserText, leadModel: handoff.secondary, context: handoffContext , instructions: userInstructionText, maxJobs: handoff.placement === 'pool' ? Math.max(3, Math.min(COLLAB_AUTO_JOBS, effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }))) : 3 }) }],
+                                messages: [{ role: 'user', content: leadHandoff.buildLegworkTask({ userText: redoInfo ? `${redoInfo.original}\n\nThe user says the previous attempt was wrong or unfinished: ${leadHandoff.cleanAsk(latestUserText)}` : latestUserText, leadModel: handoff.secondary, context: handoffContext , instructions: userInstructionText, maxJobs: handoff.placement === 'pool' ? Math.max(3, Math.min(COLLAB_AUTO_JOBS, effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }))) : 3, team: teamPlan, document: docPlan, scouted }) }],
                                 model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
                             }),
                             new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_QUICK_BRIEF_MS)),
                             new Promise(resolve => streamAbortController.signal.addEventListener('abort', () => resolve(null), { once: true })),
                         ]);
+                        let r = await plan();
+                        // "The three most popular …": the planner asks for one
+                        // search first, so agents get real, current items
+                        // instead of remembered ones (a closed-source product
+                        // once took an agent and a third of the report).
+                        const scoutQuery = teamPlan ? leadHandoff.parseScoutQuery(r && r.content) : null;
+                        if (scoutQuery) {
+                            const st0 = Date.now();
+                            let found = null;
+                            try {
+                                const webTool = require('./services/chatTools').toolRegistry.get('web');
+                                // The list itself is often in the snippets; the top two
+                                // pages are read too, but never waited for long.
+                                const call = async () => {
+                                    const s = await webTool.execute({ query: scoutQuery }, toolCtx);
+                                    const top = (s && Array.isArray(s.results) ? s.results : []).filter(x => x && x.url && !x.blocked).slice(0, 2);
+                                    await Promise.race([
+                                        Promise.all(top.map(async (h) => { const p = await webTool.execute({ url: h.url }, toolCtx).catch(() => null); if (p && p.content && p.success !== false) h.content = p.content; })),
+                                        new Promise(resolve => setTimeout(resolve, 7000)),
+                                    ]);
+                                    return s;
+                                };
+                                const board = swarmOf();
+                                const key = board ? swarmBoard.cacheKey('web', { query: scoutQuery, read: 2 }) : null;
+                                found = await Promise.race([call(), new Promise(resolve => setTimeout(() => resolve(null), 20000))]);
+                                if (board && found) {
+                                    board.post({ from: 'lead', tool: 'web', target: scoutQuery, text: swarmBoard.summarizeResult(found), detail: swarmBoard.summarizeResult(found, 1200) });
+                                    if (key) board.shared(key, 'web', 'lead', async () => ({ role: 'tool', name: 'web', content: JSON.stringify(found) }));
+                                }
+                            } catch (e) { console.warn('[Swarm] scout search failed:', e.message); }
+                            const hits = (found && Array.isArray(found.results) ? found.results : []).slice(0, 8)
+                                .map(h => `- ${h.title || ''} (${h.url || ''})${h.date ? ` [${h.date}]` : ''}\n  ${String(h.content || h.snippet || '').replace(/\s+/g, ' ').slice(0, h.content ? 3200 : 260)}`).join('\n');
+                            console.log(`[Swarm] planner looked up "${scoutQuery}" — ${hits ? `${found.results.length} results` : 'nothing'} in ${Date.now() - st0}ms`);
+                            logChatActivity(`Agents: looked up "${scoutQuery}" to decide who covers what`);
+                            const count = leadHandoff.wantedCount(latestUserText);
+                            const scouted = { query: scoutQuery, text: hits || '(no results — plan one job that finds the list and reports on each item)', count };
+                            r = await plan(scouted);
+                            const got = leadHandoff.parseLegwork(r && r.content, COLLAB_AUTO_JOBS).length;
+                            if (hits && got < 2 && count !== 1) {
+                                const again = await plan({ ...scouted, retry: got || 'ONE' });
+                                if (leadHandoff.parseLegwork(again && again.content, COLLAB_AUTO_JOBS).length > got) r = again;
+                            }
+                            handoff.scoutQuery = scoutQuery;
+                        }
                         const text = r && typeof r.content === 'string' ? r.content.trim() : '';
                         fp = text ? { status: 'ok', answer: text, toolCalls: 0 } : { status: r ? 'empty' : 'timeout', answer: '', toolCalls: 0 };
                         if (!text) console.warn(`[Chat Stream] Hand-off quick brief ${r ? 'came back empty' : `timed out after ${HANDOFF_QUICK_BRIEF_MS}ms`}`);
@@ -24553,7 +24737,10 @@ const chatStreamHandlerInner = async (req, res) => {
                 // examples — measured: 9 of 11 auto-dispatches, ~1,100 s of 14B
                 // time, much of it re-fetching what the lead fetched itself.
                 const proposed = swarmSplit ? swarmSplit.items
-                    : (fp && fp.status === 'ok' && handoff.legwork) ? leadHandoff.parseLegwork(fp.answer) : [];
+                    : (fp && fp.status === 'ok' && handoff.legwork) ? leadHandoff.parseLegwork(fp.answer, teamPlan ? COLLAB_AUTO_JOBS : 3) : [];
+                // On a report turn each agent writes one finished section of it
+                // (a job others wait for, e.g. the shortlist, only informs them).
+                if (docPlan && !swarmSplit) for (const j of proposed) if (!proposed.some(o => (o.after || []).some(a => swarmBoard.sameName(a, j)))) j.docSection = true;
                     // START the proposed jobs ourselves rather than hoping the
                     // lead calls ask_assistant. Measured: the first pass named
                     // three good background jobs and the lead still did every
@@ -24632,6 +24819,46 @@ const chatStreamHandlerInner = async (req, res) => {
                             console.warn('[Chat Stream] Hand-off: auto-dispatch failed:', e.message);
                         }
                     }
+                // More agents than free copies, and the answer depends on what they
+                // find: the lead has nothing to write yet, so its copy works as
+                // an agent too and it starts with all the reports in hand.
+                if (teamPlan && toolCtx._assistantJobs && (swarmSplit || docPlan || leadHandoff.isRetrievalShaped(latestUserText))
+                    && [...toolCtx._assistantJobs.values()].some(j => j.status === 'queued')) {
+                    const laneBack = toolCtx._lendLane();
+                    if (laneBack) {
+                        const mine = [...toolCtx._assistantJobs.values()];
+                        const w0 = Date.now();
+                        closeHandoffChip(fpChip, {
+                            purpose: `Planned ${proposed.length} part${proposed.length === 1 ? '' : 's'}: ${proposed.map(j => j.name).join(', ').slice(0, 130)}`,
+                            query: (fp.answer || '').slice(0, 60),
+                            result: { model: handoff.primary, handedTo: handoff.secondary, seconds: fpSecs, toolCalls: 0, brief: String(fp.answer || '').slice(0, 4000), proposedJobs: proposed.map(j => j.name) },
+                        });
+                        fpChip._closed = true;
+                        const agentsFrame = { type: 'handoff', phase: 'agents', assistant: handoff.primary, helper: handoff.primary, lead: handoff.secondary, primary: handoff.secondary, firstPassSeconds: fpSecs };
+                        recordHandoffFrame(agentsFrame);
+                        updateJobPhase('waiting');
+                        if (clientConnected) { try { res.write(`data: ${JSON.stringify(agentsFrame)}\n\n`); if (res.flush) res.flush(); } catch (_) { clientConnected = false; } }
+                        try { await awaitJobsWindow(mine, { windowMs: swarmSplit ? 45000 : 25000, afterFirstMs: swarmSplit ? 45000 : 25000, maxMs: swarmSplit ? 150000 : 110000, isClosed: () => streamAbortController.signal.aborted }); } finally { await laneBack(); }
+                        toolCtx._deliverFirst = true;
+                        // Its agents did the looking and checking; putting finished
+                        // reports together needs light thinking (measured: 133 s
+                        // of thinking to re-check three reviews that were right).
+                        // An effort the user chose always wins.
+                        if (!requestedEffort && !disableThinking && mine.some(j => j.status === 'done')) {
+                            effortDirectives = reasoningEffort.buildEffortDirectives({
+                                effort: 'low', modelName: targetModel, backend: targetInstance.backend,
+                                loadedThinkingOff: disableThinking, supportsNoThinkPrefix: modelSupportsNoThinkPrefix,
+                                templateEfforts: templateEffortsFor(targetInstance),
+                            });
+                            effortActive = !!effortDirectives.effort;
+                        }
+                        const left = mine.filter(assistantQueue.isPending);
+                        toolCtx._leadHasReports = !left.length;
+                        handoff.autoJobs = left.map(j => j.name);
+                        handoff.autoJobBriefs = left.map(j => ({ name: j.name, task: j.task }));
+                        console.log(`[Swarm] all copies worked as agents for ${Math.round((Date.now() - w0) / 1000)}s: ${mine.length - left.length}/${mine.length} reports ready for the lead`);
+                    }
+                }
                 if (briefOk) {
                     const um = chatMessages[latestUserMsgIdx];
                     // The lead is told only what is RUNNING for it (no note at
@@ -26298,6 +26525,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     role: 'system',
                     content: `[ASSISTANT RESULTS — your assistant finished ${ready.length} job${ready.length === 1 ? '' : 's'}. Use ${ready.length === 1 ? 'it' : 'them'} as reported in the work you are doing now: do not re-fetch, re-search or re-check what ${ready.length === 1 ? 'it covers' : 'they cover'} unless two reports conflict or one says it could not find something.]\n`
                         + parts.join('\n\n')
+                        + (ready.some(j => j.docSection && j.status === 'done') ? `\n\n(${docSectionNote(ready)})` : '')
                         + (stillRunning.length ? `\n\n(Still running: ${stillRunning.map(j => `"${j.name}" (${j.id})`).join(', ')} — keep working, ${stillRunning.length === 1 ? 'it' : 'they'} will reach you when done.)` : '')
                         // Delegation is continuous: every delivery is the moment to
                         // hand over the NEXT thing the work has revealed — or to
@@ -26318,6 +26546,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             }
             let softDeadlineHit = false;
             let finalReportAsked = false;
+            if (toolCtx._deliverFirst) {
+                toolCtx._deliverFirst = false;
+                const first = deliverAssistantResults();
+                if (first) currentMessages = [...currentMessages, first];
+            }
             while (toolCallRound <= roundCap) {
                 // A bounded delegated turn (a background job) on its last
                 // allowed round, or past its soft deadline, is asked for its
@@ -26501,7 +26734,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // report round once ran 2,048 tokens to finish=length for a job
                 // that was only checking one detail.
                 const reportRound = !!(finalReportAsked && req.delegate);
-                finishReason = await streamOneRequest(currentMessages, reportRound ? Math.min(roundMaxTokens, JOB_REPORT_MAX_TOKENS) : roundMaxTokens, { priorAnswerGuard: true, noToolCalls: textOnlyRound });
+                finishReason = await streamOneRequest(currentMessages, reportRound ? Math.min(roundMaxTokens, (req.delegate && req.delegate.docSection) ? Math.round(JOB_REPORT_MAX_TOKENS * 1.7) : JOB_REPORT_MAX_TOKENS) : roundMaxTokens, { priorAnswerGuard: true, noToolCalls: textOnlyRound });
                 // A report / revision round cannot dispatch: a tool call that
                 // still came back (a textual <tool_call> the extractor caught)
                 // is dropped, and an empty report falls through to forced
@@ -26871,6 +27104,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         create_pdf:        a => a?.filename || a?.filePath || a?.outputPath,
                         create_xlsx:       a => a?.filename || a?.filePath || a?.outputPath,
                         html_to_pdf:       a => a?.outputName || a?.filePath || a?.outputPath,
+                        create_report:     a => a?.filename || a?.title,
                         make_downloadable: a => a?.filePath || a?.path,
                     };
                     const webSearchBlockedCount = historySnapshot.filter(
@@ -27659,9 +27893,17 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // call that dispatched it (on the shared ctx the id
                             // was never set, so every batch was filed under the
                             // auto-dispatched chip — "just 3 tasks").
-                            const execCall = () => chatTools.executeToolCall(call, /^(delegate|ask_assistant|await_assistant|browser_agent)$/.test(call.function.name)
+                            const execCall = () => {
+                                // create_report hands its files over itself; a publish
+                                // call right after it would only repeat the download.
+                                if (call.function.name === 'make_downloadable' && toolCtx._deliveredFiles) {
+                                    const src = (() => { try { const a = JSON.parse(call.function.arguments || '{}'); return path.basename(String(a.sourcePath || a.filePath || a.path || '')); } catch (_) { return ''; } })();
+                                    if (src && toolCtx._deliveredFiles.has(src)) return Promise.resolve({ tool_call_id: call.id, role: 'tool', name: 'make_downloadable', content: JSON.stringify({ success: true, filename: src, alreadyDelivered: true, note: 'create_report already gave the user this file as a download. Nothing more to do: write your closing message.' }) });
+                                }
+                                return chatTools.executeToolCall(call, /^(delegate|ask_assistant|await_assistant|browser_agent)$/.test(call.function.name)
                                 ? Object.assign(Object.create(toolCtx), { _toolCallId: call.id })
                                 : toolCtx);
+                            };
                             // Shared reads across the team: an identical
                             // read-only call another agent made (or is making)
                             // this turn returns ITS result instead of a second
@@ -27737,7 +27979,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         try {
                             const swarmPost = swarmOf(false);
                             if (swarmPost && resultMsg && !resultMsg._refusal && !resultMsg._swarmShared && call && call.function
-                                && !/^(ask_assistant|await_assistant|delegate|find_tools|record_learning)$/.test(call.function.name)) {
+                                && !/^(ask_assistant|await_assistant|delegate|find_tools|record_learning|message_teammate|share_finding|team_board)$/.test(call.function.name)) {
                                 swarmPost.post({ from: swarmAgentName, tool: call.function.name, target: swarmBoard.targetOf(call.function.name, call.function.arguments), text: swarmBoard.summarizeResult(resultMsg.content), detail: swarmBoard.summarizeResult(resultMsg.content, 1500) });
                             }
                         } catch (_) { /* board is best-effort */ }
@@ -27860,7 +28102,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // descriptor. Without this the model is told to use a
                             // tool the router didn't advertise and dead-ends
                             // ("I don't have download_file"). Same grow-only ride.
-                            const hasSteer = /"(note|hint)"\s*:/.test(resultMsg.content) && /\b(use|instead|switch to|then (call|use)|with)\b/i.test(resultMsg.content);
+                            const hasSteer = !/^(create|update)_report$/.test(call.function.name) && /"(note|hint)"\s*:/.test(resultMsg.content) && /\b(use|instead|switch to|then (call|use)|with)\b/i.test(resultMsg.content);
                             if (looksFailed || hasSteer) {
                                 try {
                                     const errText = resultMsg.content.slice(0, 4000);
@@ -28566,9 +28808,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             const since = toolCtx._turnStartAt || (req.delegate && req.delegate.turnStartAt) || 0;
                             const goals = swarmNote.taskList({ since }).length ? swarmNote.taskList({ since }) : null;
                             const activeGoals = swarmNote.activeTasks().length;
+                            const questions = swarmNote.openQuestions(swarmAgentName);
+                            const team = toolCtx._team ? toolCtx._team.list() : [];
                             const text = req.delegate
-                                ? swarmBoard.renderForAgent(fresh, { goals, me: swarmAgentName })
-                                : ((running > 0 || activeGoals > 0) ? swarmBoard.renderForLead(fresh, { running, goals }) : '');
+                                ? swarmBoard.renderForAgent(fresh, { goals, me: swarmAgentName, questions, team: [...team, { name: 'lead', status: 'running', doing: 'writing the answer' }] })
+                                : ((running > 0 || activeGoals > 0 || questions.length) ? swarmBoard.renderForLead(fresh, { running, goals, questions, team }) : '');
                             if (text) {
                                 teamMsg = { role: 'system', content: text };
                                 console.log(`[Swarm] ${swarmAgentName}: ${fresh.length} teammate update(s) before round ${toolCallRound + 1}`);
@@ -29031,7 +29275,12 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         const swarmTurn = !!(modelRoles && modelRoles.mode === 'always');
                         // Goals on the team board are the team's to-do list: the turn
                         // keeps going until they are done, queued ones included.
-                        const drop = (j) => assistantQueue.isPending(j) && j.origin !== 'board' && (j.origin === 'followup' || (j.origin === 'rally' && !swarmTurn) || j.status === 'queued');
+                        // A delivered document is the end of the work: side jobs
+                        // still digging (measured: 200 s after the file was
+                        // finished) are stopped, only what the plan or the lead
+                        // asked for before it is waited for.
+                        const delivered = !!toolCtx._deliveredFiles;
+                        const drop = (j) => assistantQueue.isPending(j) && (delivered || j.origin !== 'board') && ((delivered && (j.origin === 'board' || j.origin === 'rally')) || j.origin === 'followup' || (j.origin === 'rally' && !swarmTurn) || j.status === 'queued');
                         const unrequested = [...toolCtx._assistantJobs.values()].filter(drop);
                         if (q && unrequested.length) {
                             q.cancelPending('the answer was already written', drop);
@@ -29048,7 +29297,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     // them now, waiting first only if something is still running.
                     // A settled follow-up rides along with a requested result but
                     // never triggers a revision on its own.
-                    const undelivered = [...toolCtx._assistantJobs.values()].filter(j => assistantQueue.isSettled(j) && !j.delivered && j.status !== 'cancelled' && j.origin !== 'followup');
+                    const undelivered = [...toolCtx._assistantJobs.values()].filter(j => assistantQueue.isSettled(j) && !j.delivered && j.status !== 'cancelled' && j.origin !== 'followup' && !(toolCtx._deliveredFiles && (j.origin === 'board' || j.origin === 'rally')));
                     if (pending.length || undelivered.length) {
                         assistantDrains += 1;
                         // A job settling during this wait must not start a new
@@ -29062,7 +29311,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             updateJobPhase('waiting');
                             const waited = await Promise.race([
                                 Promise.all(pending.map(j => j.promise).filter(Boolean)).then(() => true),
-                                new Promise(resolve => setTimeout(() => resolve(false), ASSISTANT_DRAIN_MS)),
+                                // With the document delivered, a late result can only
+                                // change the closing message: wait less for it.
+                                new Promise(resolve => setTimeout(() => resolve(false), toolCtx._deliveredFiles ? Math.min(25000, ASSISTANT_DRAIN_MS) : ASSISTANT_DRAIN_MS)),
                             ]);
                             if (!waited) console.warn('[Chat Stream] Hand-off: drain timed out — answering with what landed');
                         } else {
@@ -29124,6 +29375,10 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         }
                     }
                 }
+
+                // The reviewer is usually done before the lead's closing words;
+                // give it a moment so the file is final when the turn ends.
+                if (toolCtx._reportReview && !streamAbortController.signal.aborted) await Promise.race([toolCtx._reportReview, new Promise(r => setTimeout(r, SWARM_REVIEW_MS + 2000))]);
 
                 // Normal end — no tool calls. Exit outer loop.
                 break;
@@ -30258,10 +30513,10 @@ const ASSISTANT_AWAIT_MAX_MS = Math.max(10000, parseInt(process.env.ASSISTANT_AW
 // measured, the 27B lead sat idle 45 s on one await, ~31 s of it with a result
 // already in hand. A short window after the first finish still collects the
 // ones that land close together (why the window exists: 8 awaits in one Pi task).
-async function awaitJobsWindow(wanted, { windowMs = ASSISTANT_AWAIT_WINDOW_MS, maxMs = ASSISTANT_AWAIT_MAX_MS, isClosed = null } = {}) {
+async function awaitJobsWindow(wanted, { windowMs = ASSISTANT_AWAIT_WINDOW_MS, maxMs = ASSISTANT_AWAIT_MAX_MS, isClosed = null, afterFirstMs = null } = {}) {
     const start = Date.now();
     const ready = () => wanted.some(j => assistantQueue.isSettled(j) && !j.delivered && j.status !== 'cancelled');
-    const afterFirst = Math.min(windowMs, ASSISTANT_AWAIT_AFTER_FIRST_MS);
+    const afterFirst = Math.min(windowMs, afterFirstMs || ASSISTANT_AWAIT_AFTER_FIRST_MS);
     let firstReadyAt = null;
     for (;;) {
         const pending = wanted.filter(assistantQueue.isPending);
@@ -30286,7 +30541,7 @@ const LEGWORK_SALVAGE_EVIDENCE_CHARS = Math.max(2000, parseInt(process.env.LEGWO
 // own file-analysis calls (see scheduleArtifactLegwork).
 const ARTIFACT_PRODUCER_RE = /^(?:extract_archive|tar_extract|unzip_file|git_clone_shallow|download_file)$/;
 const ARTIFACT_FILE_WORK_RE = /^(?:run_python|run_node|run_bash|grep_code|read_file|list_directory|extract_strings|hex_dump|outline_file|scan_source_files|search_files|extract_archive|tar_extract|unzip_file|read_pdf)$/;
-const LEGWORK_TOOLS = ['share_finding', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_upx'];
+const LEGWORK_TOOLS = ['share_finding', 'message_teammate', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_upx'];
 // Output cap for a background job's report round.
 const JOB_REPORT_MAX_TOKENS = Math.max(256, parseInt(process.env.JOB_REPORT_MAX_TOKENS || '900', 10) || 900);
 const ASSISTANT_AWAIT_AFTER_DELIVERY_MS = Math.max(0, parseInt(process.env.ASSISTANT_AWAIT_AFTER_DELIVERY_MS || '20000', 10) || 0);
@@ -30306,7 +30561,7 @@ const SWARM_SPLIT_SHARD_LINES = Math.max(120, parseInt(process.env.SWARM_SPLIT_S
 const SWARM_SPLIT_MIN_LINES = Math.max(60, parseInt(process.env.SWARM_SPLIT_MIN_LINES || '250', 10) || 250);
 const SWARM_SPLIT_MAX_BYTES = Math.max(100000, parseInt(process.env.SWARM_SPLIT_MAX_BYTES || String(8 * 1024 * 1024), 10) || 8 * 1024 * 1024);
 const COLLAB_AUTO_JOBS = Math.max(1, parseInt(process.env.COLLAB_AUTO_JOBS || '6', 10) || 6);
-const COLLAB_FOLLOWUP_MAX = Math.max(0, parseInt(process.env.COLLAB_FOLLOWUP_MAX || '4', 10) || 4);
+const COLLAB_FOLLOWUP_MAX = Math.max(0, parseInt(process.env.COLLAB_FOLLOWUP_MAX || '2', 10) || 2);
 const PERSONA_RESTATE_MAX_CHARS = Math.max(200, parseInt(process.env.PERSONA_RESTATE_MAX_CHARS || '2500', 10) || 2500);
 // Analysis-job proposals per turn over supplied files (scheduleArtifactLegwork);
 // 0 disables. After an extraction the proposal needs at least
@@ -30359,11 +30614,16 @@ function teamBoardFeed(jobs, max = 14) {
     try {
         const b = jobs && jobs._board;
         if (!b) return [];
-        return b.since(jobs._boardFrom || 0).filter(e => e.kind !== 'task').slice(-max).map(e => ({
+        // What agents told each other is never pushed out by their reads.
+        const all = b.since(jobs._boardFrom || 0).filter(e => e.kind !== 'task');
+        const talk = all.filter(e => e.kind === 'message' || e.kind === 'discovery').slice(-Math.max(10, Math.round(max * 0.8)));
+        const rest = all.filter(e => e.kind !== 'message' && e.kind !== 'discovery').slice(-max);
+        return [...talk, ...rest].sort((x, y) => x.seq - y.seq).map(e => ({
             from: e.from, kind: e.kind, at: e.at,
             ...(e.tool ? { tool: e.tool } : {}),
             ...(e.target ? { target: String(e.target).slice(0, 240) } : {}),
-            text: String(e.text || '').slice(0, e.kind === 'discovery' ? 600 : e.kind === 'report' ? 700 : 400),
+            ...(e.to ? { to: e.to } : {}), ...(e.question ? { question: true } : {}), ...(e.reply ? { reply: true } : {}),
+            text: String(e.text || '').slice(0, e.kind === 'discovery' ? 600 : e.kind === 'report' ? 700 : e.kind === 'message' ? 600 : 400),
         }));
     } catch (_) { return []; }
 }
@@ -30376,7 +30636,9 @@ function teamGoals(jobs) {
         // who is on it and for how long.
         return b.taskList({ since }).filter(t => t.status !== 'dropped' || t.result).slice(-20).map((t) => {
             const job = t.jobId ? jobs.get(t.jobId) : null;
-            return { ...t, ...(job && job.model ? { model: job.model } : {}), ...(job && typeof job.calls === 'number' ? { calls: job.calls } : {}) };
+            // Its agent is queued behind others: nobody works on it yet.
+            if (job && job.status === 'queued' && t.status === 'claimed') return { ...t, status: 'open', claimedAt: null };
+            return { ...t, ...(job && job.startedAt && t.status === 'claimed' ? { claimedAt: job.startedAt } : {}), ...(job && job.model ? { model: job.model } : {}), ...(job && typeof job.calls === 'number' ? { calls: job.calls } : {}) };
         });
     } catch (_) { return []; }
 }
@@ -30509,7 +30771,7 @@ function pickPoolModel(pool, jobs, lead, self = null, placement = 'assistant') {
     const cap = new Map(chatCapacity().models.map(m => [m.name, m]));
     const usedOf = (name) => {
         const row = cap.get(name) || {};
-        const ours = [...jobs.values()].filter(j => j !== self && j.status === 'running' && j.model === name).length + (name === lead ? 1 : 0);
+        const ours = [...jobs.values()].filter(j => j !== self && j.status === 'running' && j.model === name).length + (name === lead && !jobs._leadAway ? 1 : 0);
         return Math.max(row.busy || 0, ours);
     };
     if (placement === 'pool') {
@@ -30541,6 +30803,17 @@ function pickPoolModel(pool, jobs, lead, self = null, placement = 'assistant') {
 // Gaps a report could not confirm become at most this many goals per turn.
 const SWARM_GAP_GOALS = Math.max(0, parseInt(process.env.SWARM_GAP_GOALS || '3', 10) || 0);
 const BOARD_MAX_SPAWN = Math.max(0, parseInt(process.env.BOARD_MAX_SPAWN || '8', 10) || 0);
+// The team as one agent sees it: who is on it, what each is doing right now,
+// and what a finished one reported. For [TEAMMATES NOW] and message_teammate.
+function teamView(jobs) {
+    return {
+        list: () => [...jobs.values()].filter(j => !j.duplicateOf).map(j => {
+            const waits = j.status === 'queued' && jobs._queue ? jobs._queue.waitingOn(j).map(o => o.name).join(' and ') : '';
+            return { name: j.name, status: j.status, ...(j.status === 'running' && j.current ? { doing: j.current } : {}), ...(waits ? { waitsFor: waits } : {}) };
+        }),
+        report: (name) => { const j = [...jobs.values()].find(x => x.name === name && x.status === 'done'); return j && j.result ? String(j.result.answer || '') : ''; },
+    };
+}
 function attachJobsToGoals(jobs, list, ctx, model) {
     const b = jobs && jobs._board;
     if (!b) return;
@@ -30560,6 +30833,69 @@ function attachJobsToGoals(jobs, list, ctx, model) {
         if (t.status === 'open') b.claimTask(t.id, job.name, job.id);
         Promise.resolve(job.promise).then(() => settleGoal(jobs, job), () => settleGoal(jobs, job));
     }
+}
+// The team's last look at a finished report: an agent that did not write it
+// compares it with the agents' findings and fixes facts in place (the file the
+// user downloads is rebuilt). Once per turn, never blocks the lead.
+const SWARM_REVIEW_MS = Math.max(0, parseInt(process.env.SWARM_REVIEW_MS || '16000', 10) || 0);
+function reviewReportWithTeam(ctx, { state }, { request }) {
+    const jobs = ctx._assistantJobs;
+    if (!SWARM_REVIEW_MS || ctx._reportReview || !jobs || !jobs._swarmMode || !state.markdown || state.markdown.length < 600) return;
+    const found = [...jobs.values()].filter(j => j.status === 'done' && !j.duplicateOf && j.result && j.result.answer);
+    if (found.length < 2) return;
+    const board = jobs._board;
+    const goal = board ? board.addTask({ title: 'Check the report against the findings', by: 'lead', owner: 'Reviewer' }) : null;
+    const t0 = Date.now();
+    // What the lead looked up itself counts as much as the agents' reports.
+    const own = board ? board.since(jobs._boardFrom || 0).filter(e => e.from === 'lead' && e.tool && !/_report$/.test(e.tool)).map(e => `${e.tool} ${e.target}: ${e.detail || e.text}`).join('\n').slice(0, 9000) : '';
+    const evidence = [...found.map(j => j.result.answer), own, ...(board ? board.since(jobs._boardFrom || 0).map(e => e.detail || e.text) : [])].join('\n');
+    ctx._reportReview = (async () => {
+        let done = 'no corrections needed';
+        try {
+            const model = pickPoolModel(assistantPoolFor(ctx.assistantModel, ctx.model, true, 'pool'), jobs, ctx.model, null, 'pool') || ctx.assistantModel;
+            const r = await Promise.race([
+                requestModelCompletion({
+                    model, temperature: 0, maxTokens: 1100, disableThinking: true,
+                    messages: [{ role: 'user', content: leadHandoff.buildReportReviewTask({ request, report: state.markdown, findings: [...found.map(j => ({ name: j.name, text: j.result.answer })), ...(own ? [{ name: 'the writer\'s own lookups', text: own }] : [])] }) }],
+                }),
+                new Promise(resolve => setTimeout(() => resolve(null), SWARM_REVIEW_MS)),
+            ]);
+            const out = String((r && r.content) || '');
+            if (!r) done = 'not finished in time';
+            else if (/<{5,}\s*SEARCH/.test(out)) {
+                const e = leadHandoff.applyReviewEdits(state.markdown, out, evidence);
+                if (e.rejected) console.log(`[Swarm] reviewer: ${e.rejected} suggested change(s) not backed by the findings — ignored`);
+                if (e.applied) {
+                    for (const c of e.changes) console.log(`[Swarm] reviewer: "${c.from.replace(/\s+/g, ' ').slice(0, 160)}" → "${c.to.replace(/\s+/g, ' ').slice(0, 160)}"`);
+                    const built = await reportToolsSvc.patchReport(state.base, ctx, (s) => (s.markdown === state.markdown ? { ...s, markdown: e.text } : null));
+                    done = built && built.success ? `${e.applied} correction${e.applied === 1 ? '' : 's'} made: ${e.notes.join('; ').slice(0, 170)}` : 'corrections could not be applied';
+                }
+            }
+        } catch (e) { done = 'check skipped'; console.warn('[Swarm] report review:', e.message); }
+        if (goal) board.completeTask(goal.id, { by: 'Reviewer', result: done });
+        console.log(`[Swarm] report review: ${done} (${Math.round((Date.now() - t0) / 100) / 10}s)`);
+        return done;
+    })();
+}
+// How the lead puts an agent's finished section into the document without
+// retyping it.
+function docSectionNote(list) {
+    const d = (list || []).filter(j => j.docSection && j.status === 'done' && !j.duplicateOf);
+    if (!d.length) return '';
+    return `${d.length === 1 ? 'This report is a finished SECTION' : 'These reports are finished SECTIONS'} of the document. DO NOT RETYPE ${d.length === 1 ? 'IT' : 'THEM'}: in create_report's markdown write one line per section, exactly like this — ${d.map(j => `{{section: ${j.name}}}`).join(' then ')} — and the server inserts the agent's text under its own heading. You write only what joins them: the opening summary, a comparison table, key figures or a chart, the conclusions. Leave out a section that does not belong. An agent still running can be referenced too: create_report waits for it.`;
+}
+const ctxOf = (jobs) => (jobs && jobs._boardCtx) || {};
+const SWARM_GAP_MIN_SIM = Number(process.env.SWARM_GAP_MIN_SIM) || 0.42;
+async function gapMatters(ask, gap) {
+    if (!ask) return true;
+    try {
+        const r = await Promise.race([
+            embeddingEngine.call('/similarity', { a: [gap.title.replace(/^Confirm:\s*/, '')], b: [String(ask).slice(0, 600)] }),
+            new Promise(resolve => setTimeout(() => resolve(null), 2500)),
+        ]);
+        const v = r && Array.isArray(r.scores) && r.scores[0] ? Number(r.scores[0][0]) : null;
+        return v == null ? true : v >= SWARM_GAP_MIN_SIM;
+    } catch (_) { return true; }
 }
 // One progress frame per burst of goal changes, so the chat's checklist moves
 // as goals are added and crossed off.
@@ -30597,11 +30933,17 @@ function settleGoal(jobs, job) {
         if (jobs._swarmMode && !jobs._closed && job.origin !== 'board' && !job.duplicateOf
             && (jobs._gapGoals || 0) < SWARM_GAP_GOALS && !/\b(confirm|verif|double-?check|cross-?check)/i.test(`${job.name} ${String(job.task || '').slice(0, 80)}`)) {
             const gap = leadHandoff.reportGapGoal((job.result && job.result.answer) || '');
+            const ask = (ctxOf(jobs)._handoffGoal && ctxOf(jobs)._handoffGoal.userText) || '';
             if (gap) jobs._gapGoals = (jobs._gapGoals || 0) + 1;
-            if (gap) {
+            // Only a gap in what the USER asked for is work for the team
+            // ("exact pricing tiers" of one product in a question about
+            // licences held a lane for 28 s while a wrong item went unfixed).
+            if (gap) gapMatters(ask, gap).then((ok) => {
+                if (!ok) { console.log(`[Swarm] ${job.name}: gap not needed for the request — "${gap.title}"`); return; }
+                if (jobs._closed) return;
                 const g = b.addTask({ title: gap.title, detail: gap.detail, by: job.name });
                 if (g && g.status === 'open') console.log(`[Swarm] ${job.name} left work on the board: ${g.id} "${g.title}"`);
-            }
+            }).catch(() => {});
         }
     } else if (job.status === 'cancelled' || jobs._closed) {
         b.dropTask(t.id, { by: job.name, why: job.status === 'cancelled' ? 'stopped — the answer was finished' : 'not finished' });
@@ -30624,7 +30966,7 @@ function pumpBoardGoals(jobs) {
             if ((jobs._boardSpawned || 0) >= BOARD_MAX_SPAWN) { console.log(`[Swarm] goal "${t.title}" left open — ${BOARD_MAX_SPAWN} goal agents already started this turn`); break; }
             if (jobs.size >= (ctx.assistantMaxJobs || ASSISTANT_MAX_JOBS)) break;
             jobs._boardSpawned = (jobs._boardSpawned || 0) + 1;
-            const started = startAssistantJobs(ctx, [{ name: t.title.slice(0, 60), task: t.detail || t.title, boardTaskId: t.id }], jobs._boardModel || ctx.assistantModel, { origin: 'board' });
+            const started = startAssistantJobs(ctx, [{ name: t.title.replace(/^Confirm:\s*/, 'Check: ').slice(0, 60), task: t.detail || t.title, boardTaskId: t.id }], jobs._boardModel || ctx.assistantModel, { origin: 'board' });
             if (started.length) console.log(`[Swarm] open goal ${t.id} "${t.title}" (added by ${t.by}) → agent ${started[0].id}`);
             else b.dropTask(t.id, { why: 'no agent could take it (job budget spent)' });
         }
@@ -30651,7 +30993,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
             // Other turns' jobs (a second conversation, a Pi task) use the same
             // slots: start a queued job only when a pool model really has one free.
             canStart: () => (ctx.assistantSpread !== undefined && !(ctx.assistantMaxParallel > 0))
-                ? !!pickPoolModel(assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false, ctx.assistantPlacement), jobs, ctx.model, null, ctx.assistantPlacement)
+                ? !!pickPoolModel(assistantPoolFor(model, jobs._leadAway ? null : ctx.model, ctx.assistantSpread !== false, ctx.assistantPlacement), jobs, ctx.model, null, ctx.assistantPlacement)
                 : ((chatCapacity().models.find(m => m.name === model) || {}).free || 0) > 0,
             maxJobs: ctx.assistantMaxJobs || ASSISTANT_MAX_JOBS,
             jobs,
@@ -30661,7 +31003,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                 // other loaded models (and the lead's own).
                 if ((!job.model || job.model === model) && ctx.assistantSpread !== undefined && !(ctx.assistantMaxParallel > 0)) {
                     const collab = ctx.assistantPlacement === 'pool';
-                    const pick = pickPoolModel(assistantPoolFor(model, ctx.model, ctx.assistantSpread !== false, ctx.assistantPlacement), jobs, ctx.model, job, ctx.assistantPlacement);
+                    const pick = pickPoolModel(assistantPoolFor(model, jobs._leadAway ? null : ctx.model, ctx.assistantSpread !== false, ctx.assistantPlacement), jobs, ctx.model, job, ctx.assistantPlacement);
                     if (pick && pick !== model) {
                         job.model = pick;
                         console.log(`[Assistant] "${job.name}" runs on ${pick} (${collab ? 'freest, fastest slot' : `${model} has no free slot`})`);
@@ -30714,7 +31056,9 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                         plan: (ctx._handoffGoal && ctx._handoffGoal.plan) || [],
                         leadModel: ctx.model,
                         siblings: [...jobs.values()].map(j => ({ id: j.id, name: j.name, task: j.task, status: j.status })),
-                        findings: [...jobs.values()].filter(j => j.status === 'done' && !j.duplicateOf && j.result && j.result.answer).map(j => ({ name: j.name, text: j.result.answer })),
+                        // Results this job was told to wait for, in full.
+                        inputs: (job.after || []).map(a => [...jobs.values()].find(j => j !== job && j.status === 'done' && j.result && j.result.answer && swarmBoard.sameName(a, j))).filter(Boolean).map(j => ({ name: j.name, text: j.result.answer })),
+                        findings: [...jobs.values()].filter(j => j.status === 'done' && !j.duplicateOf && j.result && j.result.answer && !(job.after || []).some(a => swarmBoard.sameName(a, j))).map(j => ({ name: j.name, text: j.result.answer })),
                         instructions: (ctx._handoffGoal && ctx._handoffGoal.instructions) || '',
                         budgetLine: `[BACKGROUND JOB — budget: at most ${ASSISTANT_JOB_MAX_ROUNDS} rounds, about ${Math.round(ASSISTANT_JOB_TIMEOUT_MS / 60000)} minute(s); aim for 2-4 tool calls in all (one search plus the one or two pages that answer it). Then reply with your report. Do not attempt the user's whole request.]`,
                     }),
@@ -30726,6 +31070,8 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     siblings: [...jobs.values()].filter(j => j.status !== 'failed' && j.status !== 'cancelled').map(j => j.name),
                     handoffGoal: ctx._handoffGoal || null,
                     board: jobs._board || null,
+                    team: teamView(jobs),
+                    docSection: !!job.docSection,
                     boardSince: (jobs._boardCtx && jobs._boardCtx._turnStartAt) || (ctx && ctx._turnStartAt) || 0,
                     onDiscovery: (text, from, important) => { try { if (typeof ctx._onDiscovery === 'function') ctx._onDiscovery(text, from || job.name, important); } catch (_) { /* best-effort */ } },
                     model: job.model || model,
@@ -30774,7 +31120,11 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     },
                 }).then((r) => {
                     logUserActivity(ctx.userId, `Assistant: "${job.name}" finished in ${r && r.seconds}s on ${job.model || model} (${(r && r.toolCalls) || 0} tool calls)`);
-                    try { if (jobs._board && r && r.answer) jobs._board.post({ from: job.name, kind: 'report', text: r.answer }); } catch (_) { /* best-effort */ }
+                    try {
+                        if (jobs._board && r && r.answer) jobs._board.post({ from: job.name, kind: 'report', text: r.answer });
+                        // Teammates still waiting on a question to it get its report.
+                        if (jobs._board) jobs._board.closeQuestions(job.name, (r && r.answer) || '');
+                    } catch (_) { /* best-effort */ }
                     // The assistant proposes the next batch the moment a job
                     // settles — not when the lead next reads its results —
                     // so it never idles behind a long lead generation.
@@ -30791,7 +31141,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     // chipId so each chip shows ITS batch — patching the whole list onto
     // whichever chip was current showed only the first batch ("just 3 tasks").
     jobs._batchSeq = (jobs._batchSeq || 0) + 1;
-    const { accepted, rejected } = q.add(items, { batch: jobs._batchSeq, model, from: ctx.model || null, dispatchCallId: ctx._toolCallId || null, chipId: ctx._assistantChipId || ctx._toolCallId || null, origin: origin || (ctx._toolCallId ? 'lead' : 'brief'), priority: origin === 'rally' ? 1 : 0 });
+    const { accepted, rejected } = q.add(items, { batch: jobs._batchSeq, model, from: ctx.model || null, dispatchCallId: ctx._toolCallId || null, chipId: ctx._assistantChipId || ctx._toolCallId || null, origin: origin || (ctx._toolCallId ? 'lead' : 'brief'), priority: origin === 'rally' ? 1 : origin === 'board' ? -1 : 0 });
     if (rejected.length) console.warn(`[Chat Stream] Hand-off: ${rejected.length} job(s) refused — per-turn budget of ${ASSISTANT_MAX_JOBS} reached`);
     // Every job is a goal on the team board: claimed by its agent, crossed off
     // when it reports, reopened once if it fails.
@@ -30809,7 +31159,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     return dispatched;
 }
 
-async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null, onDiscovery = null, boardSince = 0 }) {
+async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null, onDiscovery = null, boardSince = 0, team = null, docSection = false }) {
     const controller = new AbortController();
     const forwardAbort = () => controller.abort();
     if (signal) {
@@ -30845,6 +31195,8 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
             handoffGoal: handoffGoal || null,
             userInstructions: userInstructions || (handoffGoal && handoffGoal.instructions) || null,
             board: board || null,
+            team: team || null,
+            docSection: !!docSection,
             onDiscovery: typeof onDiscovery === 'function' ? onDiscovery : null,
             turnStartAt: boardSince || 0,
             // With an explicit time limit (background jobs), stop tools early
@@ -30858,6 +31210,10 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
     };
 
     let content = '';
+    // Where the text after the latest tool call starts: everything before it is
+    // the agent talking to itself ("I'll search… let me read both"), which used
+    // to open every report and hid reports that were never written.
+    let reportFrom = 0;
     let error = null;
     let httpError = null;
     let finished = false;
@@ -30884,8 +31240,9 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
 
     const handleEvent = (ev) => {
         if (!ev || typeof ev !== 'object') return;
-        if (ev.type === 'content_rewind' && typeof ev.content === 'string') { content = ev.content; emitText(); return; }
+        if (ev.type === 'content_rewind' && typeof ev.content === 'string') { content = ev.content; reportFrom = Math.min(reportFrom, content.length); emitText(); return; }
         if (ev.type === 'tool_executing') {
+            reportFrom = content.length;
             pending.set(ev.tool_call_id, { name: ev.name, purpose: ev.purpose, at: Date.now() });
             try {
                 const a = typeof ev.arguments === 'string' ? JSON.parse(ev.arguments) : (ev.arguments || {});
@@ -30963,6 +31320,7 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
     const aborted = controller.signal.aborted;
     const timedOut = aborted && !(signal && signal.aborted) && Date.now() - startedAt >= turnTimeoutMs - 1000;
     let answer = String(content || '').trim();
+    if (kind === 'legwork' && reportFrom > 0) { const tail = String(content).slice(reportFrom).trim(); if (tail.length >= 200 || evidence.length) answer = tail; }
     // A legwork job that did its lookups but wrote (almost) no report: one
     // short tools-free call over what its tools returned. Measured on the fast
     // model: with its own tool-call history in the prompt it answered the
@@ -36616,6 +36974,21 @@ app.use((req, res) => {
         },
     });
 
+    // ── create_report / update_report ─────────────────────────────────────────
+    // Finished documents from content (services/reportTool.js).
+    reportToolsSvc = require('./services/reportTool').createReportTools({
+        ensureWorkspace: (...a) => require('./services/sandboxRunner').ensureWorkspace(...a),
+        runSkill: async (name, params, ctx) => {
+            const skill = (await loadSkills()).find(k => k.name === name && !k.userId);
+            if (!skill) return { success: false, error: `${name} is not installed` };
+            return executePythonSkill(skill, params, { userId: ctx?.userId ?? null, conversationId: ctx?.conversationId || null, workspaceBucket: ctx?.workspaceBucket || null });
+        },
+        playwright: playwrightEnabled ? playwrightService : null,
+        onBuilt: (info) => { if (typeof info.ctx?._onReportBuilt === 'function') info.ctx._onReportBuilt(info); },
+    });
+    tools.registerTool(reportToolsSvc.create);
+    tools.registerTool(reportToolsSvc.update);
+
     // Hidden alias: models asked for a screenshot sometimes invent a
     // `screenshot` tool call (observed live) — route it to take_screenshot.
     tools.registerTool({
@@ -39485,7 +39858,8 @@ app.use((req, res) => {
                 const fallback = task
                     ? task.replace(/^(please\s+|go\s+|now\s+)/i, '').split(/(?<=[.;:])\s|\n/)[0].trim().replace(/[.;:,]$/, '').slice(0, 48)
                     : `job ${jobs.size + i + 1}`;
-                const name = String(o.name || o.label || o.id || o.job || o.title || fallback || `job ${jobs.size + i + 1}`)
+                const named = [o.name, o.label, o.id, o.job, o.title].find(x => x && !/^(?:[a-z]{0,4}[-_ ]?\d+|job|task|agent)$/i.test(String(x).trim()));
+                const name = String(named || fallback || `job ${jobs.size + i + 1}`)
                     .trim().replace(/_/g, ' ').slice(0, 60);
                 return { name, task };
             }).filter(x => x.task);
@@ -39619,11 +39993,66 @@ app.use((req, res) => {
             if (action === 'done' || action === 'drop') {
                 const t = board.findTask(goal);
                 if (!t) return { success: false, error: `no goal "${goal}" on the board`, goals: goals() };
+                // Someone is on it: it is crossed off when that agent reports.
+                if (action === 'done' && t.status === 'claimed' && t.owner && t.owner !== me && t.owner !== 'lead') return { success: true, goal: { id: t.id, title: t.title, status: t.status, owner: t.owner }, note: `${t.owner} is working on it and it is crossed off automatically when it finishes. Nothing to do here.` };
                 if (action === 'done') board.completeTask(t.id, { by: me, result: String((args && args.result) || '') });
                 else board.dropTask(t.id, { by: me, why: String((args && args.result) || 'not needed') });
                 return { success: true, goal: { id: t.id, title: t.title, status: t.status }, goals: goals() };
             }
             return { success: true, goals: goals() };
+        },
+    });
+
+    // ── message_teammate ──────────────────────────────────────────────────────
+    // One agent writes to another (or to the lead / everyone) while both work.
+    // Delivered at the top of the recipient's next step; a question to an agent
+    // that has finished is answered at once from its report.
+    tools.registerTool({
+        name: 'message_teammate',
+        build(ctx) {
+            if (!ctx || typeof ctx._swarmOf !== 'function' || !ctx._team) return null;
+            const depth = ctx.delegateDepth || 0;
+            if (depth === 0 && !ctx.assistantModel) return null;
+            if (depth > 0 && !ctx._swarmOf(false)) return null;
+            return {
+                type: 'function',
+                function: {
+                    name: 'message_teammate',
+                    description: 'Write to a teammate working on this request right now: ask for a fact it has, answer its question, or tell it to change course. ' +
+                        'Only for something that changes THAT teammate\'s own part (what everybody should know goes to share_finding). It reads the message at its next step; a teammate that already finished answers at once from its report. Send it together with your other tool calls and keep working.',
+                    parameters: {
+                        type: 'object',
+                        properties: {
+                            to: { type: 'string', description: 'The teammate\'s name, "lead", or "all".' },
+                            message: { type: 'string', description: 'One or two sentences with the exact names, values or URLs.' },
+                        },
+                        required: ['to', 'message'],
+                    },
+                },
+            };
+        },
+        async execute(args, ctx) {
+            const board = ctx && typeof ctx._swarmOf === 'function' ? ctx._swarmOf() : null;
+            const me = (ctx && ctx._swarmAgentName) || 'agent';
+            const text = String((args && (args.message || args.text || args.question)) || '').trim();
+            const wantTo = String((args && (args.to || args.teammate || args.name)) || '').trim();
+            const team = ctx && ctx._team ? ctx._team.list().filter(t => t.name !== me) : [];
+            const people = [...(me === 'lead' ? [] : [{ name: 'lead', status: 'running' }]), ...team];
+            if (!board || !people.length) return { success: false, error: 'nobody else is working on this right now — just carry on' };
+            if (text.length < 4) return { success: false, error: 'the message is empty' };
+            const all = /^(all|everyone|team|everybody)$/i.test(wantTo);
+            const hit = all ? null : swarmBoard.findTeammate(wantTo, people);
+            if (!all && !hit) return { success: false, error: `no teammate "${wantTo}"`, teammates: people.map(p => ({ name: p.name, status: p.status })) };
+            const question = /\?\s*$|\?\s|^(?:what|which|who|when|where|how|did|do|does|is|are|can|could|have|has)\b/i.test(text);
+            if (hit && hit.status === 'done') {
+                const rep = ctx._team.report(hit.name);
+                return { success: true, to: hit.name, status: 'finished', note: `${hit.name} has finished; this is its report. Use it and carry on.`, report: rep.slice(0, 2500) };
+            }
+            if (hit && (hit.status === 'failed' || hit.status === 'cancelled')) return { success: false, error: `${hit.name} stopped without a result — find it yourself or add a goal with team_board` };
+            const e = board.send({ from: me, to: all ? 'all' : hit.name, text, question });
+            console.log(`[Swarm] ✉ ${me} → ${all ? 'all' : hit.name}${question ? ' (question)' : ''}: ${text.replace(/\s+/g, ' ').slice(0, 160)}`);
+            try { if (typeof ctx._onTeamMessage === 'function') ctx._onTeamMessage(e); } catch (_) { /* best-effort */ }
+            return { success: true, to: all ? 'everyone' : hit.name, note: question && !all ? 'Sent. The answer comes to you as a message between your steps — keep working, do not wait for it.' : 'Sent. Keep working.' };
         },
     });
 
@@ -39732,10 +40161,15 @@ app.use((req, res) => {
             // Same round as the lead's own calls: stop waiting when those are
             // done (ctx._roundOthersDone) — the lead continues with what it has.
             const sameRound = ctx._roundOthersDone === false;
-            await awaitJobsWindow(wanted, {
+            const laneBack = (!sameRound && typeof ctx._lendLane === 'function') ? ctx._lendLane() : null;
+            // Agents of the plan still at work: one more moment gets all their
+            // reports in one step instead of one step each.
+            const planned = !alreadyDelivered && wanted.some(j => assistantQueue.isPending(j) && j.origin === 'brief');
+            try { await awaitJobsWindow(wanted, {
+                ...(planned && ctx.assistantPlacement === 'pool' ? { afterFirstMs: 22000 } : {}),
                 ...(alreadyDelivered ? { maxMs: ASSISTANT_AWAIT_AFTER_DELIVERY_MS, windowMs: Math.min(ASSISTANT_AWAIT_WINDOW_MS, ASSISTANT_AWAIT_AFTER_DELIVERY_MS) } : {}),
                 ...(sameRound ? { isClosed: () => ctx._roundOthersDone === true } : {}),
-            });
+            }); } finally { if (laneBack) await laneBack(); }
             if (sameRound && ctx._roundOthersDone === true) console.log(`[Swarm] lead: await_assistant returned with its own calls (${wanted.filter(assistantQueue.isPending).length} job(s) still running)`);
             // Partial findings of jobs still running, from the team board.
             let liveFindings = '';
@@ -39756,8 +40190,10 @@ app.use((req, res) => {
                 };
             });
             if (typeof ctx._onAssistantDelivered === 'function' && reports.length) ctx._onAssistantDelivered('await_assistant');
+            const secNote = docSectionNote(settled);
             return {
                 success: true, reports,
+                ...(secNote ? { useTheSections: secNote } : {}),
                 ...(stillRunning.length ? { stillRunning: stillRunning.map(j => ({ id: j.id, name: j.name, status: j.status })) } : {}),
                 ...(liveFindings ? { liveFindings } : {}),
                 note: (stillRunning.length && alreadyDelivered)

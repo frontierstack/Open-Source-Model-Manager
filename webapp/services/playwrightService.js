@@ -4126,6 +4126,52 @@ async function screenshotPageImages(url, options = {}) {
 
 
 /**
+ * Print a local HTML file and/or photograph elements of it, for generated
+ * documents: `pdf` → a PDF buffer rendered by the browser itself (scripts run,
+ * so a page that draws itself from data prints correctly — WeasyPrint cannot
+ * do that), `clips` (a CSS selector) → one PNG buffer per matching element.
+ * Also reports script errors and how much text the page shows, so the caller
+ * can tell a blank page from a good one.
+ */
+async function renderDocument({ filePath, pdf = false, clips = null, waitMs = 600, timeout = 20000, pdfOptions = {} } = {}) {
+    if (!filePath) throw new Error('renderDocument: filePath required');
+    const fileUrl = 'file://' + require('path').resolve(filePath);
+    let poolEntry = null, context = null;
+    const lease = armDeadline('renderDocument', fileUrl, hardDeadlineFor(timeout, 15000));
+    const pageErrors = [];
+    try {
+        poolEntry = await getBrowser(lease, 'legacy');
+        context = await poolEntry.browser.newContext({ viewport: { width: 1180, height: 900 }, ignoreHTTPSErrors: true, deviceScaleFactor: clips ? 2 : 1 });
+        lease.context = context;
+        // The document may use files next to it (images in its workspace) and
+        // the web, never other files on this machine.
+        const root = 'file://' + require('path').resolve(filePath).split('/').slice(0, -2).join('/') + '/';
+        await context.route((u) => u.protocol === 'file:', (route) => (decodeURIComponent(route.request().url()).startsWith(root) ? route.continue() : route.abort()));
+        const page = await context.newPage();
+        page.on('pageerror', (e) => { if (pageErrors.length < 10) pageErrors.push(String((e && e.message) || e).slice(0, 300)); });
+        await page.goto(fileUrl, { waitUntil: 'load', timeout }).catch((e) => { pageErrors.push(`load: ${String(e.message).split('\n')[0].slice(0, 200)}`); });
+        await page.waitForTimeout(waitMs);
+        const text = await page.evaluate(() => (document.body ? document.body.innerText.trim() : '')).catch(() => '');
+        const out = { pageErrors, textLength: text.length, text: text.slice(0, 6000) };
+        if (clips) {
+            out.clips = [];
+            for (const el of (await page.$$(clips)).slice(0, 30)) out.clips.push(await el.screenshot({ type: 'png' }).catch(() => null));
+        }
+        if (pdf) {
+            // A template that declares its own page size keeps it.
+            out.pdf = await page.pdf({ printBackground: true, preferCSSPageSize: true, format: 'Letter', ...pdfOptions });
+        }
+        return out;
+    } catch (e) {
+        throw new Error(lease.errorOf(e));
+    } finally {
+        lease.clear();
+        if (context) await context.close().catch(() => {});
+        if (poolEntry) releaseBrowser(poolEntry);
+    }
+}
+
+/**
  * Render a LOCAL HTML document (a file the model wrote into the workspace, or
  * inline markup) in a real headless Chromium and report what a developer
  * would read off DevTools: console errors/warnings, uncaught exceptions,
@@ -4631,6 +4677,7 @@ module.exports = {
     extractPageImages,
     screenshotPageImages,
     renderLocalPage,
+    renderDocument,
     cleanup,
     getPoolStatus,
     // test hooks

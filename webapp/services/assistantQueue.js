@@ -27,10 +27,18 @@ function createAssistantQueue({ maxParallel = 3, maxJobs = 12, run, onChange, jo
     // The caller may hand in the Map its other consumers already read (the
     // chat turn's `_assistantJobs`); otherwise the queue owns a fresh one.
     const jobs = existing instanceof Map ? existing : new Map();
-    const parallel = Math.max(1, maxParallel | 0);
+    let parallel = Math.max(1, maxParallel | 0);
     const budget = Math.max(1, maxJobs | 0);
     const notify = () => { try { if (typeof onChange === 'function') onChange(jobs); } catch (_) { /* observer */ } };
 
+    const key = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    // Jobs this one waits for ("compare them" after "find the three"): names or
+    // ids of other jobs. Only unfinished ones block; a failed one does not.
+    function waitingOn(j) {
+        if (!Array.isArray(j.after) || !j.after.length) return [];
+        const want = new Set(j.after.map(key));
+        return [...jobs.values()].filter(o => o !== j && isPending(o) && (want.has(key(o.id)) || want.has(key(o.name))));
+    }
     function runningCount() { let n = 0; for (const j of jobs.values()) if (j.status === 'running') n++; return n; }
     // Higher `priority` first (a rally on a teammate's discovery jumps the queue), then FIFO.
     function queuedList() { return [...jobs.values()].filter(j => j.status === 'queued').sort((a, b) => (b.priority || 0) - (a.priority || 0)); }
@@ -41,7 +49,10 @@ function createAssistantQueue({ maxParallel = 3, maxJobs = 12, run, onChange, jo
     // settle, so the queue drains itself with no external ticking.
     function pump() {
         let started = 0;
-        for (const j of queuedList()) {
+        let ready = queuedList().filter(j => !waitingOn(j).length);
+        // Jobs waiting for each other in a ring: start the first one.
+        if (!ready.length && !runningCount()) ready = queuedList().slice(0, 1);
+        for (const j of ready) {
             if (runningCount() >= parallel) break;
             if (runningCount() > 0 && typeof canStart === 'function') {
                 let ok = true;
@@ -90,7 +101,7 @@ function createAssistantQueue({ maxParallel = 3, maxJobs = 12, run, onChange, jo
             const name = String((t && t.name) || `job ${jobs.size + 1}`).slice(0, 60);
             let resolve;
             const promise = new Promise(res => { resolve = res; });
-            const job = { id, name, task, status: 'queued', queuedAt: Date.now(), promise, _resolve: resolve, ...extra, ...(t && t.effort ? { effort: t.effort } : {}), ...(t && t.boardTaskId ? { boardTaskId: t.boardTaskId } : {}) };
+            const job = { id, name, task, status: 'queued', queuedAt: Date.now(), promise, _resolve: resolve, ...extra, ...(t && t.effort ? { effort: t.effort } : {}), ...(t && t.boardTaskId ? { boardTaskId: t.boardTaskId } : {}), ...(t && Array.isArray(t.after) && t.after.length ? { after: t.after } : {}), ...(t && t.docSection ? { docSection: true } : {}) };
             jobs.set(id, job);
             accepted.push(job);
         }
@@ -115,7 +126,10 @@ function createAssistantQueue({ maxParallel = 3, maxJobs = 12, run, onChange, jo
         return hit.map(j => j.id);
     }
 
-    return { jobs, add, pump, pending, freeSlots, runningCount, cancelPending, maxParallel: parallel, maxJobs: budget };
+    // More lanes for a while (the lead lends its own while it waits) or back.
+    function setParallel(n) { parallel = Math.max(1, n | 0); return pump(); }
+
+    return { jobs, add, pump, setParallel, get parallel() { return parallel; }, waitingOn, pending, freeSlots, runningCount, cancelPending, maxParallel: parallel, maxJobs: budget };
 }
 
 module.exports = { createAssistantQueue, isPending, isSettled };

@@ -13,14 +13,14 @@
 // Tools whose arguments carry source the user wants to watch being written.
 export const CODE_WRITE_TOOLS = new Set([
     'create_file', 'write_file', 'update_file', 'append_to_file', 'replace_lines',
-    'run_python', 'run_node', 'html_to_pdf', 'create_pdf',
+    'run_python', 'run_node', 'html_to_pdf', 'create_pdf', 'create_report',
 ]);
 // Whole-file writers — safe to surface as a committed artifact after the call
 // (an append/replace chunk would be a misleading "file").
 export const WHOLE_FILE_TOOLS = new Set(['create_file', 'write_file', 'update_file', 'run_python', 'run_node']);
 
 const CODE_KEYS = ['content', 'code', 'newContent', 'html', 'htmlContent', 'markdown', 'text'];
-const PATH_KEYS = ['filePath', 'path', 'filename', 'fileName', 'outputName', 'codeFile', 'outputPath'];
+const PATH_KEYS = ['filePath', 'path', 'filename', 'fileName', 'outputName', 'codeFile', 'outputPath', 'title'];
 
 function unescapeJson(s) {
     return s.replace(/\\(u[0-9a-fA-F]{4}|.)/g, (m, g) => {
@@ -53,7 +53,7 @@ export function languageForTool(name, filePath, langFromName) {
     if (name === 'run_python') return 'python';
     if (name === 'run_node') return 'javascript';
     if (name === 'html_to_pdf') return 'html';
-    if (name === 'create_pdf') return 'markdown';
+    if (name === 'create_pdf' || name === 'create_report') return 'markdown';
     return filePath && typeof langFromName === 'function' ? langFromName(filePath) : 'text';
 }
 

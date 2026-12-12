@@ -72,6 +72,11 @@ const TOOL_VERBS = {
     grep_code: 'Searching code',
     outline_file: 'Outlining file',
     create_pdf: 'Creating PDF',
+    create_report: 'Building the report',
+    update_report: 'Updating the report',
+    message_teammate: 'Writing to a teammate',
+    share_finding: 'Sharing a finding with the team',
+    team_board: 'Updating the team goals',
     create_docx: 'Creating document',
     create_xlsx: 'Creating spreadsheet',
     read_xlsx: 'Reading spreadsheet',
@@ -191,6 +196,7 @@ function describeHandoff(handoff, now = Date.now(), startsRef = null) {
         }
         return `${assistant || 'The primary'} is planning background lookups…${clock}`;
     }
+    if (phase === 'agents') { const n = runningJobsOf(handoff).length; return n ? `${n} agent${n === 1 ? ' is' : 's are'} working on this together` : 'The agents are working on this together'; }
     if (handoff.reviewing) return `${reviewer || assistant || lead} is reviewing the answer`;
     if (phase === 'revising') {
         const who = lead || assistant || 'The lead';
@@ -226,7 +232,7 @@ function handoffRows({ handoff, toolCalls, now, startsRef }) {
     // has in flight.
     if (phase !== 'first_pass' && lead) {
         const running = runningToolsOf(toolCalls);
-        const parts = [handoff.reviewing ? 'answer written' : phase === 'revising' ? 'revising with background results' : 'writing the answer'];
+        const parts = [handoff.reviewing ? 'answer written' : phase === 'revising' ? 'revising with background results' : phase === 'agents' ? 'working as an agent until the reports are in' : 'writing the answer'];
         if (running.length) {
             const elapsedOf = (t) => (t.startedAt ? now - t.startedAt : 0);
             const oldest = running.reduce((a, b) => (elapsedOf(b) > elapsedOf(a) ? b : a), running[0]);
@@ -592,7 +598,7 @@ function fmtClock(ms) {
 // The team's goal list: what is being worked on, by which agent, what is
 // waiting for a free agent, and what got done (with its result). `compact`
 // is the live strip shown above the folded notes while a turn runs.
-function TeamGoals({ goals, live = false, compact = false }) {
+function TeamGoals({ goals, live = false, compact = false, lastMessage = null }) {
     const list = (Array.isArray(goals) ? goals : []).filter(g => g && g.title);
     const [showDone, setShowDone] = useState(!compact);
     const [showDropped, setShowDropped] = useState(false);
@@ -643,6 +649,9 @@ function TeamGoals({ goals, live = false, compact = false }) {
                 <span className="team-goals-count">{done.length} of {total} done</span>
                 <span className="team-goals-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} /></span>
             </div>
+            {compact && lastMessage && (
+                <div className="team-chat-last"><b>{personLabel(lastMessage.from)} → {personLabel(lastMessage.to)}</b> {lastMessage.text}</div>
+            )}
             {section('In progress', working, 'w')}
             {section('Waiting for a free agent', waiting, 'q')}
             {done.length > 0 && (showDone ? section('Done', done, 'd') : (
@@ -651,6 +660,33 @@ function TeamGoals({ goals, live = false, compact = false }) {
             {dropped.length > 0 && (showDropped ? section('Dropped', dropped, 'x') : (
                 <button type="button" className="team-goal-more" onClick={() => setShowDropped(true)}>{dropped.length} dropped — show</button>
             ))}
+        </div>
+    );
+}
+
+const personLabel = (n) => (n === 'lead' ? 'Lead' : n === 'all' ? 'everyone' : String(n || ''));
+const messagesOf = (entries) => (Array.isArray(entries) ? entries : []).filter(e => e && e.kind === 'message' && e.to);
+// What the agents wrote to each other while they worked.
+function TeamChat({ entries }) {
+    const list = messagesOf(entries);
+    const [all, setAll] = useState(false);
+    if (!list.length) return null;
+    const shown = all ? list : list.slice(-5);
+    return (
+        <div className="team-board team-chat">
+            <div className="team-board-head">
+                <span className="team-goals-title">Agent conversation</span>
+                <span className="team-goals-count">{list.length} message{list.length === 1 ? '' : 's'}</span>
+            </div>
+            {list.length > shown.length && <button type="button" className="team-goal-more" onClick={() => setAll(true)}>Show {list.length - shown.length} earlier</button>}
+            <ul className="team-feed">
+                {shown.map((e, i) => (
+                    <li key={`m${e.at || 0}-${i}`} className="team-msg" data-lead={e.from === 'lead' ? 'true' : undefined}>
+                        <div className="team-msg-who"><b>{personLabel(e.from)}</b> to {personLabel(e.to)}{e.question ? <span className="team-msg-tag">question</span> : e.reply ? <span className="team-msg-tag">reply</span> : null}</div>
+                        <div className="team-msg-text">{e.text}</div>
+                    </li>
+                ))}
+            </ul>
         </div>
     );
 }
@@ -693,7 +729,7 @@ function BoardEntry({ e }) {
 }
 function TeamBoard({ entries, goals, live = false }) {
     const [open, setOpen] = useState(false);
-    const list = Array.isArray(entries) ? entries.filter(e => e && e.from && e.kind !== 'task') : [];
+    const list = Array.isArray(entries) ? entries.filter(e => e && e.from && e.kind !== 'task' && e.kind !== 'message') : [];
     const disc = list.filter(e => e.kind === 'discovery');
     const feed = list.filter(e => e.kind !== 'discovery');
     const agents = new Set(list.map(e => e.from));
@@ -701,6 +737,7 @@ function TeamBoard({ entries, goals, live = false }) {
     return (
         <>
             <TeamGoals goals={goals} live={live} />
+            <TeamChat entries={entries} />
             {list.length > 0 && (
                 <div className="team-board">
                     <div className="team-board-head">
@@ -1273,7 +1310,7 @@ export default React.memo(function ChatMessage({
                         goals being claimed, ticked off and picked up by the next
                         free agent can be watched as it happens. */}
                     {isStreaming && notesLayout && !bodyCollapsed && !notesOpen && teamGoalsOf(toolCalls, handoff).length > 0 && (
-                        <TeamGoals goals={teamGoalsOf(toolCalls, handoff)} live compact />
+                        <TeamGoals goals={teamGoalsOf(toolCalls, handoff)} live compact lastMessage={messagesOf(teamBoardOf(toolCalls, handoff)).slice(-1)[0] || null} />
                     )}
                     {notesLayout && !bodyCollapsed && (
                         <WorkingNotes

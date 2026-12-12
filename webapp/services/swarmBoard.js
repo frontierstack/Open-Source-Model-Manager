@@ -28,7 +28,7 @@ const FILE_READ_TOOLS = new Set([
     'read_email_file', 'ocr_image',
 ]);
 // Calls that change files: after one, cached file reads are stale.
-const MUTATING_RE = /^(create_file|append_to_file|replace_lines|move_file|copy_file|delete_file|extract_archive|tar_extract|unzip_file|run_python|run_node|run_npm|sandbox_bash|download_file|download_html|download_video|download_vsix|git_clone_shallow|create_pdf|html_to_pdf|create_docx|create_xlsx|transform_image|unpack_upx|query_sqlite|workspace_db|make_downloadable)$/;
+const MUTATING_RE = /^(create_file|append_to_file|replace_lines|move_file|copy_file|delete_file|extract_archive|tar_extract|unzip_file|run_python|run_node|run_npm|sandbox_bash|download_file|download_html|download_video|download_vsix|git_clone_shallow|create_pdf|html_to_pdf|create_docx|create_xlsx|create_report|update_report|transform_image|unpack_upx|query_sqlite|workspace_db|make_downloadable)$/;
 const VOLATILE_ARGS = new Set(['purpose', 'timeoutSeconds']);
 
 function stableStringify(v) {
@@ -119,7 +119,7 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
     function post({ from, kind = 'finding', tool = '', target = '', text = '', detail = '' }) {
         if (!from) return null;
         const flat = String(text || '').replace(/\s+/g, ' ').trim();
-        const e = { seq: ++seq, at: Date.now(), from: String(from).slice(0, 60), kind, tool: String(tool || ''), target: String(target || '').slice(0, 160), text: flat.slice(0, kind === 'report' ? 900 : kind === 'discovery' ? 600 : ENTRY_CHARS), detail: String(detail || flat).slice(0, 2500) };
+        const e = { seq: ++seq, at: Date.now(), from: String(from).slice(0, 60), kind, tool: String(tool || ''), target: String(target || '').slice(0, 160), text: flat.slice(0, kind === 'report' ? 900 : kind === 'discovery' ? 600 : kind === 'message' ? 900 : ENTRY_CHARS), detail: String(detail || flat).slice(0, 2500) };
         if (kind === 'discovery') stats.discoveries += 1;
         entries.push(e);
         if (entries.length > MAX_ENTRIES) entries.splice(0, entries.length - MAX_ENTRIES);
@@ -132,12 +132,45 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
         return entries.filter(e => e.seq > (cursor || 0) && (!exclude || e.from !== exclude));
     }
 
+    const forMe = (e, agent) => e.kind !== 'message' || e.to === agent || e.to === 'all';
     // New entries for `agent` since it last looked; advances its cursor.
+    // A message between two others is not its business.
     function takeFor(agent) {
         const cur = cursors.get(agent) || 0;
-        const list = since(cur, { exclude: agent });
+        const list = since(cur, { exclude: agent }).filter(e => forMe(e, agent));
         cursors.set(agent, seq);
         return list;
+    }
+
+    // ── Direct messages ──────────────────────────────────────────────────
+    // One agent to another, to the lead, or to everyone. A question stays
+    // open — and is shown to its recipient at every step — until the recipient
+    // writes back or finishes (then its report answers it).
+    const questions = [];
+    function send({ from, to, text, question = false }) {
+        const body = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 900);
+        if (!from || !to || body.length < 2) return null;
+        const open = questions.filter(q => !q.answered && q.to === from && (q.from === to || to === 'all'));
+        open.forEach((q) => { q.answered = true; });
+        const e = post({ from, kind: 'message', text: body });
+        if (!e) return null;
+        e.to = String(to).slice(0, 60); e.text = body;
+        if (open.length) e.reply = true;
+        stats.messages = (stats.messages || 0) + 1;
+        // A reply is not itself a question, however it is worded.
+        if (question && !open.length && to !== 'all') { e.question = true; questions.push({ from, to: e.to, text: body, at: e.at, answered: false }); }
+        return e;
+    }
+    const openQuestions = (agent) => questions.filter(q => !q.answered && q.to === agent);
+    // `agent` is done: whoever still waits for its answer gets its report.
+    function closeQuestions(agent, report) {
+        const list = openQuestions(agent);
+        for (const q of list) {
+            q.answered = true;
+            const e = post({ from: agent, kind: 'message', text: report ? `(finished — from its report) ${String(report).replace(/\s+/g, ' ').trim().slice(0, 700)}` : 'finished without an answer to your question' });
+            if (e) { e.to = q.from; e.reply = true; e.text = e.text.slice(0, 800); }
+        }
+        return list.length;
     }
 
     // Single flight: the first caller runs fn; identical calls while it runs
@@ -174,6 +207,9 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
     function findTask(ref) {
         if (!ref) return null;
         if (tasks.has(ref)) return tasks.get(ref);
+        // "g5 Hosting tiers" / "goal g5" — the id a model copied with the title.
+        const id = (String(ref).match(/\bg\d+\b/) || [])[0];
+        if (id && tasks.has(id)) return tasks.get(id);
         const n = norm(ref);
         for (const t of tasks.values()) if (norm(t.title) === n) return t;
         for (const t of tasks.values()) if (n.length >= 6 && norm(t.title).includes(n)) return t;
@@ -240,14 +276,14 @@ function createBoard({ id = null, ttlMs = CACHE_TTL_MS } = {}) {
 
     function snapshot() {
         return {
-            id, posts: stats.posts, sharedHits: stats.sharedHits, sharedJoins: stats.sharedJoins, discoveries: stats.discoveries,
+            id, posts: stats.posts, sharedHits: stats.sharedHits, sharedJoins: stats.sharedJoins, discoveries: stats.discoveries, messages: stats.messages || 0,
             agents: [...stats.agents], cached: cache.size, lastAt: entries.length ? entries[entries.length - 1].at : null,
             goals: { total: tasks.size, done: [...tasks.values()].filter(t => t.status === 'done').length, open: [...tasks.values()].filter(t => t.status === 'open' || t.status === 'claimed').length },
         };
     }
 
     return {
-        id, post, since, takeFor, shared, invalidate, snapshot, entries: () => entries.slice(), get seq() { return seq; },
+        id, post, since, takeFor, send, openQuestions, closeQuestions, shared, invalidate, snapshot, entries: () => entries.slice(), get seq() { return seq; },
         addTask, claimTask, completeTask, reopenTask, dropTask, findTask, taskList, openTasks, activeTasks, onTask, get taskRev() { return taskRev; },
     };
 }
@@ -256,6 +292,7 @@ function entryLine(e) {
     if (e.kind === 'task') return `- ${e.from} ${e.text}`;
     if (e.kind === 'discovery') return `- ‼ ${e.from} FOUND (team priority): ${e.text}`;
     if (e.kind === 'report') return `- ${e.from} FINISHED: ${e.text}`;
+    if (e.kind === 'message') return `- ✉ ${e.from}${e.to === 'all' ? ' to everyone' : ''}${e.question ? ' ASKS' : e.reply ? ' REPLIES' : ''}: ${e.text}`;
     if (e.kind === 'note') return `- ${e.from}: ${e.text}`;
     return `- ${e.from} ran ${e.tool}${e.target ? ` on ${e.target}` : ''} → ${e.text || '(no output)'}`;
 }
@@ -264,7 +301,7 @@ function fitLines(list, maxChars) {
     // Discoveries always make it in, first; the other entries fill the rest
     // of the budget newest-first and are shown in time order.
     const disc = list.filter(e => e.kind === 'discovery');
-    const rest = list.filter(e => e.kind !== 'discovery');
+    const rest = list.filter(e => e.kind !== 'discovery' && e.kind !== 'message');
     const top = disc.map(entryLine);
     let used = top.reduce((a, l) => a + l.length + 1, 0);
     const kept = [];
@@ -307,16 +344,40 @@ function nextGoalLine(goals, me) {
     return open.length ? `Open goals waiting for an agent: ${open.map(t => t.id).join(', ')}.` : '';
 }
 
+// Messages addressed to this agent, and the questions it still owes an answer.
+function messageLines(list, open, me) {
+    const fresh = (list || []).filter(e => e.kind === 'message');
+    const owed = (open || []).filter(q => !fresh.some(e => e.from === q.from && e.text === q.text));
+    if (!fresh.length && !owed.length) return [];
+    const asks = [...new Set([...fresh.filter(e => e.question).map(e => e.from), ...owed.map(q => q.from)])];
+    return [
+        'MESSAGES TO YOU:',
+        ...fresh.map(entryLine),
+        ...owed.map(q => `- ✉ ${q.from} is still waiting for your answer: ${q.text}`),
+        ...(asks.length ? [`Answer ${asks.map(a => `"${a}"`).join(' and ')} with message_teammate in this step, next to your own tool calls (one short message; say so if you do not know).`] : []),
+        ...(fresh.some(e => e.from === 'lead') && me !== 'lead' ? ['The lead directs the team: what it asks for replaces your brief where the two differ.'] : []),
+    ];
+}
+// "Teammates now" — who is doing what at this moment.
+function statusLines(team, me) {
+    const rows = (team || []).filter(t => t && t.name && t.name !== me && t.status !== 'cancelled').slice(0, 8);
+    if (!rows.length) return [];
+    return [`TEAMMATES NOW: ${rows.map(t => `${t.name} — ${t.status === 'running' ? (t.doing ? `working: ${String(t.doing).slice(0, 90)}` : 'working') : t.status === 'queued' ? (t.waitsFor ? `waiting for ${t.waitsFor}` : 'waiting to start') : t.status === 'done' ? 'finished' : t.status}`).join('; ')}.`];
+}
+
 // For a background job, before its next round.
-function renderForAgent(list, { maxChars = 1800, goals = null, me = null } = {}) {
-    if (!list || !list.length) return '';
-    const { lines, dropped } = fitLines(list.filter(e => e.kind !== 'task'), maxChars);
+function renderForAgent(list, { maxChars = 1800, goals = null, me = null, questions = [], team = [] } = {}) {
+    const mail = messageLines(list, questions, me);
+    if ((!list || !list.length) && !mail.length) return '';
+    const { lines, dropped } = fitLines((list || []).filter(e => e.kind !== 'task'), maxChars);
     const updates = goalUpdateLines(list, me);
     const g = goals ? renderGoals(goals, { me }) : '';
     const next = goals ? nextGoalLine(goals, me) : '';
-    if (!lines.length && !updates.length) return '';
+    if (!lines.length && !updates.length && !mail.length) return '';
     return [
+        ...mail,
         ...(g ? [g] : []),
+        ...statusLines(team, me),
         ...(updates.length ? ['Goal updates since your last step:', ...updates] : []),
         ...(next ? [next] : []),
         '',
@@ -325,25 +386,28 @@ function renderForAgent(list, { maxChars = 1800, goals = null, me = null } = {})
             ...lines,
             ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
         ] : ['[TEAM BOARD — no new findings from teammates since your last step.']),
-        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered or a goal marked [x], and keep to YOUR goal — unless a ‼ FOUND entry changes what matters: then follow it where it touches your part. When YOU find something the whole team should act on, call share_finding. When you spot work that still needs doing and nobody has it, add it with team_board (action "add") — a free agent will take it.]',
+        'Build on this: do not repeat a read or search listed here (an identical call returns the shared result instantly anyway), skip anything a teammate already covered or a goal marked [x], and keep to YOUR goal — unless a ‼ FOUND entry changes what matters: then follow it where it touches your part. When YOU find something the whole team should act on, call share_finding; when ONE teammate has or needs something, write to it with message_teammate (next to your other calls, never instead of working). When you spot work that still needs doing and nobody has it, add it with team_board (action "add") — a free agent will take it.]',
     ].join('\n');
 }
 
 // For the lead, while jobs are still running.
-function renderForLead(list, { maxChars = 2400, running = 0, goals = null } = {}) {
-    if (!list || !list.length) return '';
-    const { lines, dropped } = fitLines(list.filter(e => e.kind !== 'report' && e.kind !== 'task'), maxChars);
+function renderForLead(list, { maxChars = 2400, running = 0, goals = null, questions = [], team = [] } = {}) {
+    const mail = messageLines(list, questions, 'lead');
+    if ((!list || !list.length) && !mail.length) return '';
+    const { lines, dropped } = fitLines((list || []).filter(e => e.kind !== 'report' && e.kind !== 'task'), maxChars);
     const updates = goalUpdateLines(list, 'lead');
     const g = goals ? renderGoals(goals) : '';
-    if (!lines.length && !updates.length) return '';
+    if (!lines.length && !updates.length && !mail.length) return '';
     return [
+        ...mail,
         ...(g ? [g] : []),
+        ...statusLines(team, 'lead'),
         ...(updates.length ? ['Goal updates since your last step:', ...updates] : []),
         '',
         `[LIVE FROM YOUR AGENTS — ${running ? `${running} still working; ` : ''}what they have found so far (their full reports arrive when they finish):`,
         ...lines,
         ...(dropped ? [`(+${dropped} older entries not shown)`] : []),
-        'Use these now — keep working and writing, do not wait for them, and do not re-read pages or files listed here. A ‼ FOUND entry is a lead worth the team\'s attention: if it changes the picture, add it as a goal with team_board. Open goals are picked up by free agents; your answer is final once the goals are done.]',
+        'Use these now — keep working and writing, do not wait for them, and do not re-read pages or files listed here. When a finding changes what an agent should do (a wrong candidate, a better source, work already done), tell it at once with message_teammate. A ‼ FOUND entry is a lead worth the team\'s attention: if it changes the picture, add it as a goal with team_board. Open goals are picked up by free agents; your answer is final once the goals are done.]',
     ].join('\n');
 }
 
@@ -378,11 +442,15 @@ function buildShardJobs({ path, shards, ask, lines }) {
 }
 
 // Model prompt: split one page / repo / document by PART or ANGLE.
-function buildSplitTask({ ask, target, lanes, context = '' }) {
+function buildSplitTask({ ask, target, lanes, context = '', instructions = '' }) {
     return [
         `Several agents will work on the request below AT THE SAME TIME, each taking one part. Split it into at most ${lanes} jobs that do NOT overlap.`,
         'You have NO tools in this step and must not answer the request.',
         ...(context ? ['', 'CONVERSATION SO FAR (context only):', String(context).slice(0, 1200)] : []),
+        // What kind of work this is often stands only in the user's standing
+        // instructions: "analyze <url>" under a malware-analyst persona was split
+        // into visual design, messaging and usability.
+        ...(String(instructions || '').trim() ? ['', 'THE USER\'S STANDING INSTRUCTIONS — they say what kind of work this is; split THAT work:', String(instructions).trim().slice(0, 2500)] : []),
         '', 'THE REQUEST:', String(ask || '').slice(0, 2500),
         '', `THE THING TO WORK ON: ${target}`,
         '',
@@ -394,7 +462,26 @@ function buildSplitTask({ ask, target, lanes, context = '' }) {
     ].join('\n');
 }
 
+const bare = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+// Does `ref` (a name or id a model wrote) mean this job?
+const sameName = (ref, job) => !!job && (bare(ref) === bare(job.name) || bare(ref) === bare(job.id));
+// The teammate a model means: exact name, else the one name that contains it
+// or shares most of its words.
+function findTeammate(ref, people) {
+    const n = bare(String(ref || '').replace(/\b(?:agent|the|job)\b/gi, ''));
+    if (!n) return null;
+    if (/^(?:main(?:model)?|leader|lead)$/.test(n)) return people.find(p => p.name === 'lead') || null;
+    const exact = people.find(p => bare(p.name) === n);
+    if (exact) return exact;
+    const part = people.filter(p => { const b = bare(p.name); return b.length > 2 && (b.includes(n) || n.includes(b)); });
+    if (part.length === 1) return part[0];
+    const w = new Set(String(ref).toLowerCase().split(/[^a-z0-9]+/).filter(x => x.length > 2));
+    const scored = people.map(p => ({ p, s: String(p.name).toLowerCase().split(/[^a-z0-9]+/).filter(x => w.has(x)).length })).filter(x => x.s).sort((a, b) => b.s - a.s);
+    return scored.length && (scored.length === 1 || scored[0].s > scored[1].s) ? scored[0].p : null;
+}
+
 module.exports = {
+    sameName, findTeammate,
     createBoard, cacheKey, cacheKind, isMutating, targetOf, summarizeResult, stableStringify,
     renderForAgent, renderForLead, renderGoals, wantsSplit, fileShards, buildShardJobs, buildSplitTask,
 };

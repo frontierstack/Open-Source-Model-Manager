@@ -6146,3 +6146,16 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
   .team-goals, .team-board { padding: 9px 10px; }
   .team-goals-bar { flex-basis: 100%; max-width: none; margin-left: 0; }
 }
+
+/* ── Agents writing to each other (2026-12-12) ─────────────────────────── */
+.team-chat .team-feed { gap: 10px; }
+.team-msg { min-width: 0; }
+.team-msg-who { --fs: 11.5px; color: var(--text-tertiary); margin-bottom: 3px; }
+.team-msg-who b { font-weight: 600; color: var(--text-secondary); }
+.team-msg-tag { margin-left: 6px; padding: 0 7px; border-radius: 999px; --fs: 10.5px; color: var(--accent, var(--accent-primary));
+  background: color-mix(in srgb, var(--accent, var(--accent-primary)) 12%, transparent); }
+.team-msg-text { display: inline-block; max-width: 100%; padding: 7px 11px; border-radius: 4px 12px 12px 12px; --fs: 13px; line-height: 1.5;
+  color: var(--ink, var(--text-primary)); background: var(--bg-3, var(--bg-tertiary)); }
+.team-msg[data-lead] .team-msg-text { background: color-mix(in srgb, var(--accent, var(--accent-primary)) 12%, transparent); }
+.team-chat-last { margin-top: 6px; --fs: 12px; line-height: 1.45; color: var(--text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.team-chat-last b { font-weight: 600; color: var(--ink, var(--text-primary)); }

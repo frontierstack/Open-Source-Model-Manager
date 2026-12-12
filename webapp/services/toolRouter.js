@@ -85,6 +85,7 @@ const CORE = [
     // router hid the tool behind the embedding of "find me the canvas docs".
     'ask_assistant',
     'share_finding',
+    'message_teammate',
     'team_board',
     'await_assistant',
 ];
@@ -201,7 +202,10 @@ const INTENT_RULES = [
     // PUBLISH an existing file, and a catalog with the publisher but no creator
     // strands the model (observed: 4 failed make_downloadable calls on a nonexistent
     // .html, 20 web loops, then "I don't have a create_file tool" — no PDF delivered).
-    [/\b(make|create|generate|write|produce|prepare|give|format|turn|convert|export|save|download|render|compile)\b[\s\S]{0,80}?\b(pdf|docx|word document)\b|\bpdf\b[\s\S]{0,40}?\b(report|version|file|document|copy)\b/i, ['create_pdf', 'html_to_pdf', 'create_docx', 'create_file', 'append_to_file']],
+    [/\b(make|create|generate|write|produce|prepare|give|format|turn|convert|export|save|download|render|compile)\b[\s\S]{0,80}?\b(pdf|docx|word document)\b|\bpdf\b[\s\S]{0,40}?\b(report|version|file|document|copy)\b/i, ['create_report', 'html_to_pdf', 'create_file']],
+    // Reports, write-ups, decks in any format -> the one tool that turns
+    // content into a finished document (and edits one already made).
+    [/\b(?:html|pdf|word|docx|pptx?|power ?point|summary|analysis|status|incident|research|executive)?\s*(?:reports?|write-?ups?|one-?pagers?|white ?papers?|slide ?decks?|slides|presentations?|memos?|proposals?|fact ?sheets?)\b/i, ['create_report', 'update_report']],
     // READING an existing PDF (extract/parse/summarize its text), distinct from
     // the CREATION rule above. Without this the model hand-rolls pypdf/pdfplumber
     // in run_python because read_pdf has no deterministic recall.

@@ -837,25 +837,55 @@ const LEGWORK_RULE = [
 // brief with a LEGWORK section it wrote "- none" under a plan full of searches
 // on every ask tried — and the lead no longer reads a brief, so the only thing
 // this call has to produce is the jobs.
-function buildLegworkTask({ userText, leadModel, context = '', hostNote = '', instructions = '', maxJobs = 3 }) {
+function buildLegworkTask({ userText, leadModel, context = '', hostNote = '', instructions = '', maxJobs = 3, team = false, document = false, scouted = null }) {
+    const swarm = team ? [
+        '',
+        'THE JOBS RUN AT THE SAME TIME AS ONE TEAM. Plan them so that together they cover the whole request:',
+        ...(scouted
+            ? ['- WHICH ITEMS: use the search results below. Pick items that meet EVERY condition of the request (a closed-source product is not an open-source one; check the words in the results), name each job after its item, and say in the job what to find about it. ' + (scouted.count ? `The request asks for ${scouted.count}: write ${Math.min(scouted.count, Math.max(1, maxJobs))} job lines${scouted.count > maxJobs ? ', grouping items so every one is covered' : ', one per item'}.` : 'Write one job line per item.') + ' Never one job for several items while others are missing.' + (scouted.retry ? ` YOUR LAST PLAN HAD ONLY ${scouted.retry} JOB: write a line for EVERY item this time.` : '')]
+            : ['- If the request asks for a set it does not name ("the top 3…", "the most popular…", "the best…", "recent…"), you do NOT know the items: your knowledge is out of date. Then reply with ONLY this one line and nothing else: `SEARCH: <2-7 plain search keywords that find that list>`. The search is run for you at once and you plan the jobs with its results.']),
+        '- A job that needs another job\'s result ends with `(after: <that job\'s name>)`. Use it only when it truly cannot start before; everything else starts at once.',
+        ...(document ? ['- The result is a written report: give each job ONE section of it (a topic or an item), never the summary, the comparison or the conclusion — the main model writes those.'] : []),
+    ] : [];
     return [
         `${leadModel || 'The main model'} is about to answer the request below. You are the faster model of the pair and will run background LOOKUPS for it while it writes.`,
         'You have NO tools in this step and must not answer the request.',
         ...(context ? ['', 'THE CONVERSATION SO FAR (context only — the request is the LAST message):', context] : []),
         '',
-        'THE REQUEST:',
+        `THE REQUEST (today is ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}):`,
         askForFirstPass(userText, 3000),
         '',
         ...(instructions && String(instructions).trim() ? ['', 'THE USER\'S STANDING INSTRUCTIONS (jobs must respect their limits on tools, sources and scope):', String(instructions).trim().slice(0, 1500)] : []),
         '',
         `List one background job for each DISTINCT question in the request that needs LOOKING UP on the web now (current facts, versions, releases, prices, news, what several sources say) — at most ${Math.max(1, maxJobs)}. A request for ONE fact is ONE job; a request naming three products is up to three jobs, one per product. Never add a job for something the user did not ask about (a changelog, specs, benchmarks, alternatives, background) and never split one fact into several jobs. Each job is a web search plus reading the pages that answer it — not the writing, not code the main model will write. When the request is about ONE big thing (one long page, one repository, one document), split it: each job takes a DIFFERENT part or angle, never two jobs doing the same reading and reporting.`,
         JOB_RULE,
+        ...swarm,
+        ...(scouted ? ['', `SEARCH RESULTS for "${scouted.query}" (today's web):`, String(scouted.text || '').slice(0, 9000)] : []),
         ...(hostNote ? [hostNote] : []),
         'Reply with ONLY this section, nothing else:',
         'LEGWORK',
         '- <short name>: <what to find and what to report back>',
         'If nothing needs looking up, reply exactly: LEGWORK\n- none',
     ].join('\n');
+}
+
+// How many items a request asks for ("the three most popular", "top 5").
+const COUNT_WORDS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+function wantedCount(text) {
+    const s = cleanAsk(String(text || '')).toLowerCase();
+    const n = '(two|three|four|five|six|seven|eight|nine|ten|\\d{1,2})';
+    const m = s.match(new RegExp(`\\btop[- ]${n}\\b|\\b${n}\\s+(?:of the\\s+)?(?:most|best|top|latest|newest|leading|biggest|largest|cheapest|popular|recent|main|major|different)\\b|\\b(?:most|best|latest|leading)\\s+${n}\\b`));
+    const w = m && (m[1] || m[2] || m[3]);
+    const v = w ? (COUNT_WORDS[w] || parseInt(w, 10)) : 0;
+    return v >= 2 && v <= 20 ? v : 0;
+}
+
+// The planner's `SEARCH: …` line (it needs the list before it can plan), or null.
+function parseScoutQuery(text) {
+    const m = String(text || '').replace(/[`*]/g, '').match(/^\s*SEARCH\s*:\s*(.+)$/mi);
+    if (!m) return null;
+    const q = m[1].trim().replace(/^["'<]|["'>]$/g, '').slice(0, 120);
+    return q.length >= 4 ? q : null;
 }
 
 // Rescue for a background job that did its lookups but wrote no report: a
@@ -893,7 +923,7 @@ function buildFollowUpLegworkTask({ userText, leadModel, jobs = [], leadSteps = 
         `Propose the NEXT background jobs (at most ${maxJobs}) ONLY if the answer to the user's question still has a gap: a fact the results left open, or two results that contradict each other and need a third source. Each job must answer part of THE USER'S question — never a side topic the results happened to mention (a tool, a library or a product one report named in passing), never a check of code or text the main model is writing, and never a repeat of a job already done or a step the main model already took.`,
         ...(discoveries.length
             ? ['A TEAMMATE FOUND SOMETHING THE TEAM SHOULD CONVERGE ON:', ...discoveries.map(d => `- ${d.from}: ${String(d.text).slice(0, 500)}`),
-                `Propose jobs that dig into THIS from different angles (confirm it, trace its cause or source, find what else it affects, check related places) — up to ${maxJobs}, each a different angle, each naming the exact URL/path/line from the finding.`]
+                `Does it change what the answer must say or cover (a wrong item, a contradiction, a cause, a risk, a place nobody looked)? Then propose jobs that follow it from different angles — up to ${maxJobs}, each naming the exact URL/path/line from the finding. If it only confirms or adds detail to what the team already has, or the user already gave the fact, reply \`- none\`: agents digging for detail nobody asked for hold the answer back.`]
             : swarm
                 ? [`SWARM MODE: the agents work as one team. If the reports surfaced a LEAD the answer would be stronger for following — a specific name, cause, file, line, URL, version or claim — propose jobs that dig into it from different angles (up to ${maxJobs}). Otherwise \`- none\`.`]
                 : ['Most of the time the answer is `- none`: say so rather than inventing work.']),
@@ -937,7 +967,7 @@ function parseFoundLine(text) {
 // GHSA-xxxx", "Not found: ...") as a follow-up goal for the board, or null.
 function reportGapGoal(report) {
     const text = String(report || '');
-    const m = text.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:could not (?:confirm|find|verify|determine|locate|retrieve)|unable to (?:confirm|find|verify|determine)|not (?:confirmed|found|verified)|unconfirmed|missing)(?:\*\*)?[:\s]+([^\n]{20,300})/i);
+    const m = text.match(/(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(?:could not (?:confirm|find|verify|determine|locate|retrieve)|unable to (?:confirm|find|verify|determine)|not (?:confirmed|found|verified)|unconfirmed|unverified|missing)(?:\*\*)?[:\s]+([^\n]{20,300})/i);
     if (!m) return null;
     const what = m[1].replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().replace(/[.;]+$/, '');
     if (/^(?:anything|nothing|n\/a|none)\b/i.test(what) || what.length < 20) return null;
@@ -1166,7 +1196,7 @@ function parsePlan(brief) {
 // it did not know the user's goal, the lead's plan, what its sibling jobs
 // cover (so two jobs researched the same thing) or what was already found
 // (so it re-found it). This frames the task as ONE part of shared work.
-function buildJobBrief({ job, goal, plan = [], siblings = [], findings = [], leadModel, budgetLine, context = '', instructions = '' }) {
+function buildJobBrief({ job, goal, plan = [], siblings = [], findings = [], leadModel, budgetLine, context = '', instructions = '', inputs = [] }) {
     const L = [];
     if (budgetLine) L.push(budgetLine);
     L.push(`You are running ONE background job for ${leadModel || 'the main model'}, which is writing the answer to the user's request while you work. Your report is the only thing it will see from you.`);
@@ -1188,8 +1218,13 @@ function buildJobBrief({ job, goal, plan = [], siblings = [], findings = [], lea
     if (others.length) L.push('', 'OTHER JOBS COVER THESE (do not repeat them):', ...others.map(sb => `- ${sb.name}${sb.task ? `: ${String(sb.task).slice(0, 140)}` : ''}${sb.status === 'done' ? ' (done)' : ' (in progress)'}`));
     const found = findings.filter(f => f && f.text).slice(-4);
     if (found.length) L.push('', 'ALREADY FOUND (build on it, do not re-find it):', ...found.map(f => `- ${f.name ? `${f.name}: ` : ''}${String(f.text).replace(/\s+/g, ' ').trim().slice(0, 300)}`));
-    L.push('', `TEAMWORK: you are the "${job.name}" agent; the other jobs run AT THE SAME TIME as you toward the same goal. Between your steps you get [TEAM BOARD] notes with what they just found — use them, never redo a read or search listed there (an identical call returns the shared result anyway), and keep to your own part unless a ‼ FOUND entry changes what matters. When you find something the others should act on, call share_finding at once (important=true if the team should converge on it). Work that still needs doing and is not on the TEAM GOALS list: add it with team_board (action add) so a free agent takes it.`);
+    if (inputs.length) L.push('', 'RESULT YOUR JOB BUILDS ON (a teammate finished it for you — take your item from it, do not look it up again):', ...inputs.map(f => `--- ${f.name} ---\n${String(f.text || '').trim().slice(0, 2200)}`));
+    L.push('', `TEAMWORK: you are the "${job.name}" agent; the other jobs run AT THE SAME TIME as you toward the same goal. Between your steps you get [TEAM BOARD] notes with what they just found — use them, never redo a read or search listed there (an identical call returns the shared result anyway), and keep to your own part unless a ‼ FOUND entry changes what matters. When you find something the others should act on, call share_finding at once (important=true if the team should converge on it). Need a fact a teammate has, or see that a teammate is on a wrong track? Write to it with message_teammate next to your own calls; answer any message you get the same way. Work that still needs doing and is not on the TEAM GOALS list: add it with team_board (action add) so a free agent takes it.`);
     L.push('', 'YOUR JOB:', String(job.task || '').trim().slice(0, 1500));
+    if (job.docSection) {
+        L.push('', 'YOUR FINAL MESSAGE IS ONE FINISHED SECTION OF THE REPORT — it is placed in the document exactly as you write it. Format, in markdown: first line `## ` and a heading a reader understands (the subject, not your job name). Then 90-220 words of clear prose for the user\'s reader, with a table when there are three or more figures or attributes; every figure, date and version with its source as a [link](URL). State facts only, no first person, nothing about your job, your searches or the team. If something asked for could not be found, add one last line: `Unverified: …`.');
+        return L.join('\n');
+    }
     L.push('', 'Report format: 3-10 bullets of facts with a source for each (URL or file path), then one line on anything you could not confirm. Only what THIS job asked for — no introduction, no advice on the rest of the request.');
     return L.join('\n');
 }
@@ -1202,7 +1237,7 @@ function jobNameFromTask(task) {
 // Pull the LEGWORK lines back out of the brief so the note can tell the primary
 // to dispatch exactly those. Tolerant of the shapes a small model produces
 // (numbered or bare heading, "- name: brief" or "name — brief").
-function parseLegwork(brief) {
+function parseLegwork(brief, max = 3) {
     // Models write the section as markdown — `**4. LEGWORK**`, `### LEGWORK`,
     // and job names in backticks; briefSection strips the decoration (a bolded
     // heading silently produced zero jobs). The heading may carry the first job
@@ -1214,8 +1249,11 @@ function parseLegwork(brief) {
         .replace(/\s+-\s+(?=[^\n]{1,60}?\s*[:—–-]\s+)/g, '\n- ');
     const jobs = [];
     for (const raw of body.split('\n')) {
-        const line = raw.replace(/^\s*[-*•]\s*/, '').trim();
+        let line = raw.replace(/^\s*[-*•]\s*/, '').trim();
         if (!line) continue;
+        // "(after: Shortlist)" — this job waits for that one.
+        let after = [];
+        line = line.replace(/[\s*_`]*[([]\s*after\s*:?\s*([^)\]]{2,120})[)\]][\s*_`.]*/gi, (_, names) => { after.push(...names.split(/\s*(?:,|&|\band\b)\s*/i).map(x => x.replace(/["'`*]/g, '').trim()).filter(Boolean)); return ' '; }).trim();
         if (/^none\b/i.test(line) || /^n\/a\b/i.test(line)) continue;
         const split = line.match(/^(.{2,60}?)\s*[:—–-]\s+(.+)$/);
         let name = split ? split[1].trim() : line.slice(0, 50);
@@ -1225,11 +1263,14 @@ function parseLegwork(brief) {
         // write a real brief after it (seen live: every job of a brief dropped
         // as "no legwork proposed"). Name it from its task instead.
         if (/^<[^>]{2,40}>$/.test(name)) name = jobNameFromTask(task);
-        const job = { name: name.replace(/[."]+$/, ''), task };
+        const job = { name: name.replace(/[."]+$/, ''), task, ...(after.length ? { after } : {}) };
         if (!isWorkableJob(job)) continue;
         jobs.push(job);
-        if (jobs.length >= 3) break;
+        if (jobs.length >= Math.max(1, max)) break;
     }
+    // A dependency on a job that is not in the list would never be met.
+    const k = (n) => String(n).toLowerCase().replace(/[^a-z0-9]+/g, '');
+    for (const j of jobs) if (j.after) { j.after = j.after.filter(a => jobs.some(o => o !== j && k(o.name) === k(a))); if (!j.after.length) delete j.after; }
     return jobs;
 }
 
@@ -1324,6 +1365,70 @@ function locateText(hay, needle) {
 }
 
 // → { kind: 'none'|'edits'|'full'|'invalid', text, applied, failed }
+// The reviewer's prompt: a finished report against what the agents found.
+function buildReportReviewTask({ request, report, findings = [] }) {
+    const each = Math.max(900, Math.min(3000, Math.floor(16000 / Math.max(1, findings.length))));
+    return [
+        'You are the reviewer of a team. The report below was just written from the findings of several agents. Check it against those findings and fix FACTS only.',
+        'Fix: a number, date, version, name or licence that differs from the findings; a claim the findings contradict; an item that does not meet the request (for example a closed-source product in a list of open-source ones) — correct the wording so it is true; a sentence about agents, jobs, searches or tools.',
+        'Never replace a stated fact with "unconfirmed" or "unknown": a fact the findings do not mention is fine as it is (the writer looked things up too). When two findings disagree, leave the report as it is.',
+        'Do not touch style, structure or anything the findings do not settle. Do not add new sections. At most 5 edits, each as small as possible.',
+        '',
+        'THE REQUEST:', String(request || '').trim().slice(0, 1500),
+        '',
+        'WHAT THE AGENTS FOUND:', ...findings.slice(0, 8).map(f => `--- ${f.name} ---\n${String(f.text || '').trim().slice(0, each)}`),
+        '',
+        'THE REPORT:', String(report || '').slice(0, 24000),
+        '',
+        'If it is right, reply exactly: OK',
+        'Otherwise reply ONLY with edit blocks in this form (SEARCH is copied exactly from the report, a whole line or sentence):',
+        '<<<<<<< SEARCH', 'the exact text from the report', '=======', 'the corrected text', '>>>>>>> REPLACE',
+    ].join('\n');
+}
+// Figures, versions, dates and names — what a factual correction swaps.
+function factTokens(s) {
+    const t = String(s || '').replace(/[*_`|]/g, ' ');
+    return new Set([...(t.match(/\$?\d[\d.,:]*\d%?|\d%?/g) || []).map(x => x.replace(/[.,:]+$/, '')), ...(t.match(/\b[A-Z][A-Za-z0-9]+(?:[-.][A-Za-z0-9]+)*\b/g) || [])]);
+}
+// Is this correction backed by the evidence? Measured: a reviewer that had not
+// seen the lead's own lookup replaced a verified version with "Unconfirmed".
+// So: what it puts in must be in the evidence, what it takes out must NOT be,
+// and "unconfirmed" is never a correction.
+function reviewEditBacked(from, to, evidence) {
+    const ev = String(evidence || '').toLowerCase();
+    if (/\b(?:unconfirmed|unverified|unknown|not (?:confirmed|verified|available|published)|could not|no longer)\b/i.test(to) && !/\b(?:unconfirmed|unverified|unknown|not (?:confirmed|verified)|could not)\b/i.test(from)) return false;
+    const a = factTokens(from), b = factTokens(to);
+    const added = [...b].filter(x => !a.has(x)), gone = [...a].filter(x => !b.has(x));
+    if (!added.length && !gone.length) return /\b(?:agents?|jobs?|teammates?|searche[sd]|tool)\b/i.test(from) || from.length > to.length;
+    if (added.some(x => !ev.includes(x.toLowerCase()))) return false;
+    const goneNumbers = gone.filter(x => /\d/.test(x));
+    if (!added.length && !goneNumbers.length) return /\b(?:agents?|jobs?|teammates?|searche[sd])\b/i.test(from) && !/\b(?:agents?|jobs?|teammates?)\b/i.test(to);
+    // A correction swaps something; words merely added to a right statement
+    // ("Weaviate License" → "Weaviate Enterprise License") are not one.
+    return gone.length > 0 && !goneNumbers.some(x => ev.includes(x.toLowerCase()));
+}
+// Reviewer edits, each on its own: one that does not match, deletes a lot,
+// balloons or is not backed by the evidence is skipped; the others still count.
+function applyReviewEdits(text, output, evidence = null) {
+    let cur = String(text || ''), applied = 0;
+    let rejected = 0;
+    const notes = [], changes = [];
+    for (const b of [...String(output || '').matchAll(EDIT_BLOCK_RE)].slice(0, 5)) {
+        const from = b[1].trim(), to = b[2].trim();
+        if (from.length < 4 || from === to || from.length > 1500 || to.length > from.length * 2.5 + 200 || /^\s*```/m.test(from) !== /^\s*```/m.test(to)) continue;
+        if (evidence != null && !reviewEditBacked(from, to, evidence)) { rejected++; continue; }
+        const loc = locateText(cur, b[1]);
+        if (!loc) continue;
+        cur = cur.slice(0, loc.start) + b[2] + cur.slice(loc.end);
+        applied++;
+        changes.push({ from, to });
+        const a = from.split(/\s+/), c = to.split(/\s+/);
+        let i = 0; while (i < a.length && i < c.length && a[i] === c[i]) i++;
+        notes.push(to ? `“${c.slice(Math.max(0, i - 2), i + 6).join(' ')}”` : `removed “${a.slice(0, 6).join(' ')}…”`);
+    }
+    return { text: cur, applied, notes, changes, rejected };
+}
+
 function applyRevisionEdits(draft, output) {
     const base = String(draft || '');
     const out = String(output || '').replace(/^\s*```[a-z]*\s*\n/i, '').replace(/\n```\s*$/, '').trim();
@@ -1481,7 +1586,7 @@ module.exports = {
     buildArtifactLegworkTask,
     REVISION_EDITS_PROMPT,
     REVISION_EDITS_RETRY,
-    applyRevisionEdits,
+    applyRevisionEdits, applyReviewEdits, reviewEditBacked, buildReportReviewTask, parseScoutQuery, wantedCount,
     stripEditBlocks,
     buildDuplicateJudgeTask,
     parseDuplicateVerdict,
