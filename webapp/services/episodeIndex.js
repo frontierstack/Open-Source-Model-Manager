@@ -260,16 +260,6 @@ async function archiveEpisode(userId, { episode, theme, convId = null, taskKey =
 // Recall
 // ---------------------------------------------------------------------------
 
-function ago(iso) {
-    const ms = Date.now() - Date.parse(iso || '');
-    if (!Number.isFinite(ms) || ms < 0) return '';
-    const d = Math.floor(ms / 86400000);
-    if (d >= 60) return `${Math.round(d / 30)} months ago`;
-    if (d >= 1) return `${d} day${d === 1 ? '' : 's'} ago`;
-    const h = Math.floor(ms / 3600000);
-    return h >= 1 ? `${h} hour${h === 1 ? '' : 's'} ago` : 'just now';
-}
-
 /**
  * The past tasks most similar to `query`: [{...record, score}], best first.
  * `excludeConvId` skips episodes of the current conversation (they are in the
@@ -319,22 +309,24 @@ async function recallSimilar(userId, { query, theme = null, excludeConvId = null
 
 function estimateTokens(s) { return Math.ceil(String(s || '').length / 3.5); }
 
+const OWN_TOOLS = new Set(['team_board', 'message_teammate', 'share_finding', 'ask_assistant', 'await_assistant', 'delegate', 'record_learning', 'update_report', 'find_tools', 'first_pass']);
 /** Render matches within a token budget (drops the weakest first). */
 function renderSimilar(matches, tokenBudget = 400, { standalone = false } = {}) {
     let list = (matches || []).slice();
+    // Only HOW such tasks went: which tools, in which order, how long. The
+    // task text, notes, targets and errors of another conversation are details
+    // of THAT case, and in a new chat they read as findings about this one.
     const head = standalone
-        ? 'PAST TASKS LIKE THIS ONE — your own earlier runs for this account, matched by similarity. Reuse what worked and adapt to what differs; this is runtime context, not part of the user\'s message, and the user\'s request always takes precedence.'
-        : 'Similar past tasks (matched by similarity — reuse what worked, adapt to what differs):';
+        ? 'HOW SIMILAR TASKS WERE DONE BEFORE — the tool order that worked in earlier, unrelated conversations. Method only: it says nothing about the current request and must never appear in an answer or a report.'
+        : 'Tool order that worked in similar earlier tasks (other conversations; method only, no facts about this request):';
     const line = (m) => {
         const oc = [];
         if (m.calls != null) oc.push(`${m.calls} call${m.calls === 1 ? '' : 's'}`);
         if (m.seconds) oc.push(`${m.seconds} s`);
-        const when = ago(m.at);
-        if (when) oc.push(when);
-        let s = `• "${m.task}" (${oc.join(', ')}): ${m.approach}`;
-        if (m.pitfalls && m.pitfalls.length) s += ` — watch out: ${m.pitfalls.join('; ')}`;
-        return s;
+        const steps = [...new Set((m.tools || []).filter(t => /^[a-z0-9_]+$/i.test(t) && !OWN_TOOLS.has(t)))].slice(0, 8);
+        return steps.length ? `• ${steps.join(' → ')}${oc.length ? ` (${oc.join(', ')})` : ''}` : '';
     };
+    list = list.filter(m => line(m));
     while (list.length) {
         const text = [head, ...list.map(line)].join('\n');
         if (estimateTokens(text) <= tokenBudget || list.length === 1) return { text, used: list };

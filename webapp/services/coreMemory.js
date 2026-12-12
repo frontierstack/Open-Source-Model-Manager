@@ -455,6 +455,43 @@ function isUsefulAvoid(a) {
     return !!(a && a.text) && !TRANSIENT_AVOID_RE.test(a.text);
 }
 
+// ---------------------------------------------------------------------------
+// Case details never leave their chat
+// ---------------------------------------------------------------------------
+// Memory is injected into every later chat of the same theme. It may say HOW
+// to work; anything that identifies ONE case (a malware family, a host, a
+// hash, a file name, a key scheme) reads as a finding about the new one
+// (2026-12-12: new chats were handed lessons about two other malware cases).
+const PUBLIC_SERVICE_RE = /\b(?:[a-z0-9-]+\.)*(?:archive\.org|virustotal\.com|abuse\.ch|github\.com|githubusercontent\.com|gitlab\.com|pypi\.org|npmjs\.(?:com|org)|wikipedia\.org|bbb\.org|joesandbox\.com|any\.run)\b/gi;
+const CASE_FILE_RE = /\b[\w@.-]+\.(?:exe|dll|sys|msi|bin|ps1|bat|cmd|vbs|hta|js|py|sh|zip|rar|7z|tar|gz|xz|iso|img|jar|apk|docx?|xlsx?|pdf|csv|txt|html?|png|jpe?g|svg|json|log|pcapng?|evtx)\b/i;
+const CASE_HOST_RE = /\b(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|net|org|io|one|online|xyz|top|info|biz|ru|cn|me|app|dev|site|shop|club|co|us|uk|de|fr|nl|ro|eu|ch|sh|cc|tv|gg|cloud|tech|live|life|pro|ai|to|in|su|pw|icu|lol|space|store|link)\b/i;
+const CASE_ID_RE = /https?:\/\/|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[a-f0-9]{12,}\b|\bCVE-\d{4}-\d+|\b[\w.+-]+@[\w-]+\.\w+|\b\d{5,}\b|@@\w+/i;
+const CASE_KIND_RE = /\b[A-Z][\w-]+ (?:family|campaign|gang|stealer|loader|botnet|ransomware|implant|backdoor|trojan)\b/;
+// Ordinary technical names that look like invented ones (inner capitals, digits).
+const COMMON_NAMES = new Set(('github gitlab virustotal javascript typescript powershell youtube malwarebazaar threatfox urlhaus openai ios ipados macos webgl websocket websockets ' +
+    'postgresql mysql sqlite nosql graphql duckduckgo wikipedia linkedin stackoverflow nodejs npm pypi ocring pyinstaller innosetup nsis msix dotnet ilspy dnspy ghidra sha256 sha1 sha512 md5 ' +
+    'base64 base32 utf8 utf16le x86 x64 win32 win64 amd64 arm64 mp4 mp3 h264 http2 http3 ipv4 ipv6 oauth oauth2 devtools filenotfounderror syntaxerror typeerror nameerror valueerror unicodedecodeerror ' +
+    'keyerror indexerror importerror modulenotfounderror attributeerror oserror jsondecodeerror timeouterror connectionerror runtimeerror zerodivisionerror').split(' '));
+function isCaseSpecific(text) {
+    const t = String(text || '').replace(PUBLIC_SERVICE_RE, ' ');
+    if (CASE_ID_RE.test(t) || CASE_HOST_RE.test(t) || CASE_FILE_RE.test(t) || CASE_KIND_RE.test(t)) return true;
+    for (const w of t.match(/\b[A-Za-z][A-Za-z0-9]{3,}\b/g) || []) {
+        const named = /[a-z][A-Z]/.test(w) || /^[A-Z]{2,}[a-z]{2,}/.test(w) || /[A-Za-z]\d+[A-Za-z]/.test(w);
+        if (named && !COMMON_NAMES.has(w.toLowerCase())) return true;
+    }
+    return false;
+}
+/** A playbook without the sentences that name a case. */
+function withoutCaseDetails(text) {
+    return String(text || '').split(/(?<=[.!?;])\s+(?=\S)|\n+/).filter(s => !isCaseSpecific(s)).join(' ').trim();
+}
+// What a past failure of the platform's own team/report tools says ("the text
+// to find is not in the report") describes a report of another chat.
+const OWN_TOOL_AVOID_RE = /^(?:team_board|message_teammate|share_finding|create_report|update_report|ask_assistant|await_assistant|delegate|record_learning)\b/;
+/** What recall may show: general method only. The user's own words always stay. */
+function shareableLesson(l) { return isUsefulLesson(l) && (l.source === 'user' || !isCaseSpecific(l.text)); }
+function shareableAvoid(a) { return isUsefulAvoid(a) && !OWN_TOOL_AVOID_RE.test(a.text) && !isCaseSpecific(a.text); }
+
 function addUnique(arr, text, cap, extra = {}) {
     const t = clean(text, LESSON_MAX_CHARS);
     if (!t) return arr;
@@ -804,7 +841,7 @@ const REFINE_PROMPT = [
     'You maintain ONE core memory for how an AI assistant does a THEME of work for one account.',
     'You will get the current playbook (may be empty), run statistics, the proven best approach, the lessons and the observed failures gathered so far, and the most recent tasks with the tool path each one took.',
     'Rewrite the playbook so the assistant does the NEXT task of this theme faster and better. It must GENERALIZE across the tasks: describe the method that works for this kind of work, never one task.',
-    'Hard rules: (1) never name a specific website, domain, product, person or topic that appears in only one task — a pattern needs at least two tasks; (2) only name tools that appear in the evidence; (3) a lesson must be supported by what happened in the tasks or be a lesson marked source "model" or "user" (keep those unless contradicted); do not invent causes; (4) never write a step for the user to do on their own device; (5) prefer the approach with the fewest tool calls that still converged, and say what to do when a call fails (retry differently, then move on) rather than "never retry"; (6) no placeholders, no praise, no restating the statistics; (7) a task marked ROUGH RUN is evidence of what went wrong, never of a method to repeat.',
+    'Hard rules: (1) never name a case: no malware family, campaign, sample, file name, website, domain, address, hash, product, person or topic — this text is read in unrelated conversations, where such a detail is mistaken for a finding; (2) only name tools that appear in the evidence; (3) a lesson must be supported by what happened in the tasks or be a lesson marked source "model" or "user" (keep those unless contradicted, reworded without case details); do not invent causes; (4) never write a step for the user to do on their own device; (5) prefer the approach with the fewest tool calls that still converged, and say what to do when a call fails (retry differently, then move on) rather than "never retry"; (6) no placeholders, no praise, no restating the statistics; (7) a task marked ROUGH RUN is evidence of what went wrong, never of a method to repeat.',
     'Output ONLY JSON: {"playbook": "<≤900 chars, imperative, 3-7 short sentences or bullets>", "lessons": ["<≤160 chars each, at most 6, the most useful first>"]}',
 ].join(' ');
 
@@ -817,7 +854,7 @@ function refinementInput(rec) {
     if (rec.correction && rec.correction.note) lines.push(`ACTIVE CORRECTION (measured — keep addressing it): ${rec.correction.note}`);
     // The theme's leanest run is a trivial task; showing it as THE proven
     // approach pulled every rewrite toward "one search and stop".
-    const ls = rec.lessons.filter(isUsefulLesson), av = rec.avoid.filter(isUsefulAvoid);
+    const ls = rec.lessons.filter(shareableLesson), av = rec.avoid.filter(shareableAvoid);
     if (ls.length) lines.push('LESSONS:\n' + ls.map(l => `- [${l.source || 'auto'}] ${l.text}`).join('\n'));
     if (av.length) lines.push('AVOID:\n' + av.map(a => `- ${a.text}`).join('\n'));
     const eps = rec.episodes.slice(-6);
@@ -839,9 +876,9 @@ function parseRefinement(raw) {
         try { const { jsonrepair } = require('jsonrepair'); obj = JSON.parse(jsonrepair(text.slice(a, b + 1))); } catch (_e) { return null; }
     }
     if (!obj || typeof obj !== 'object') return null;
-    const playbook = clean(obj.playbook, PLAYBOOK_MAX_CHARS);
+    const playbook = withoutCaseDetails(clean(obj.playbook, PLAYBOOK_MAX_CHARS));
     const arr = (v, max, cap) => (Array.isArray(v) ? v : []).map(x => clean(x, max)).filter(Boolean).slice(0, cap);
-    const lessons = arr(obj.lessons, 160, 6);
+    const lessons = arr(obj.lessons, 160, 6).filter(l => !isCaseSpecific(l));
     if (!playbook && !lessons.length) return null;
     // A model that echoes the template is not a refinement.
     if (/<≤|<placeholder|\bTODO\b/i.test(playbook)) return null;
@@ -871,7 +908,7 @@ async function applyRefinement(userId, id, ref) {
             noteChange(shard, { kind: 'refine', theme: rec.theme, label: rec.label, v: rec.playbookVersion });
         }
         if (ref.lessons && ref.lessons.length) {
-            const keep = rec.lessons.filter(l => l.source === 'user' || l.source === 'model');
+            const keep = rec.lessons.filter(l => l.source === 'user' || (l.source === 'model' && !isCaseSpecific(l.text)));
             const merged = [];
             for (const l of ref.lessons) {
                 const low = l.toLowerCase();
@@ -896,17 +933,18 @@ function renderBlock(rec, tokenBudget) {
     const s = rec.stats || {};
     const head = `CORE MEMORY — ${rec.label.toUpperCase()}: how you have done this kind of work for this account before` +
         (s.runs ? ` (${s.runs} task${s.runs === 1 ? '' : 's'})` : '') +
-        '. This is your own working experience — use it to work efficiently and skip what already failed. It is runtime context, not part of the user\'s message; the user\'s request always takes precedence.';
+        '. This is your own working experience — use it to work efficiently and skip what already failed. It is about METHOD only: it holds no facts about the current request, comes from other conversations, and must never appear in an answer or a report. It is runtime context, not part of the user\'s message; the user\'s request always takes precedence.';
     const parts = [head];
     if (rec.notes) parts.push(`User guidance for this theme (follow it): ${rec.notes}`);
-    if (rec.playbook) parts.push(`Playbook: ${rec.playbook}`);
+    const playbook = withoutCaseDetails(rec.playbook);
+    if (playbook) parts.push(`Playbook: ${playbook}`);
     // No theme-wide "proven approach": the leanest run of a theme is always a
     // trivial task ("latest Node LTS, one line" for research, "hold this
     // script" for coding) and was injected, tools force-advertised, into
     // unrelated work. Approaches now come only from SIMILAR past tasks
     // (episodeIndex, matched by embedding), which the caller appends.
-    let lessons = rec.lessons.filter(isUsefulLesson).reverse();
-    let avoid = rec.avoid.filter(isUsefulAvoid).reverse();
+    let lessons = rec.lessons.filter(shareableLesson).reverse();
+    let avoid = rec.avoid.filter(shareableAvoid).reverse();
     const build = () => {
         const out = parts.slice();
         if (lessons.length) out.push('Lessons: ' + lessons.map(l => `• ${l.text}`).join(' '));
@@ -937,7 +975,7 @@ async function recall(userId, { userText = '', attachmentKinds = new Set(), tool
     const shard = await readShard(userId);
     const rec = findByTheme(shard, cls.theme);
     if (!rec || rec.enabled === false) return null;
-    const hasContent = rec.notes || rec.playbook || rec.lessons.some(isUsefulLesson);
+    const hasContent = rec.notes || withoutCaseDetails(rec.playbook) || rec.lessons.some(shareableLesson);
     if (!hasContent) return null;
     const block = renderBlock(rec, Math.max(200, tokenBudget));
     return {
@@ -1236,7 +1274,7 @@ module.exports = {
     recordEpisode, summarizeToolUse, recalledFor, backfillTiming, markCorrection, addLesson, setNotes, setEnabled, remove, clearAll,
     getCursor, setCursor,
     REFINE_PROMPT, refinementInput, parseRefinement, applyRefinement,
-    recall, renderBlock,
+    recall, renderBlock, isCaseSpecific, withoutCaseDetails,
     estimateTokens, userIdSafe, STORE_DIR, PAIR_TOOLS, scrubPairTools,
     PLAYBOOK_MAX_CHARS, NOTES_MAX_CHARS, MAX_LESSONS, MIN_REFINE_RUNS,
 };

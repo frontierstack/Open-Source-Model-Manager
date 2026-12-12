@@ -152,7 +152,7 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
         state.formats = formats; state.at = new Date().toISOString();
         await write(path.join(root, REPORT_DIR, `${base}.report.json`), JSON.stringify(state));
         if (body) await write(path.join(root, REPORT_DIR, `${base}.md`), body);
-        const convQ = ctx?.conversationId ? `?conv=${encodeURIComponent(String(ctx.conversationId))}` : '';
+        const convQ = require('./chatScope').convQuery(ctx);
         const artifacts = [];
         for (const n of files) { const st = await fs.stat(art(n)).catch(() => null); const runId = crypto.randomBytes(8).toString('hex'); if (st) artifacts.push({ name: n, size: st.size, url: `/api/tool-artifacts/${runId}/${encodeURIComponent(n)}${convQ}`, runId }); }
         const broken = check && (!check.rendersText || check.scriptErrors.length);

@@ -26,6 +26,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const attachmentStore = require('./attachmentStore');
+const { sameConversation } = require('./chatScope');
 
 const INDEX_VERSION = 1;
 const DEFAULT_CHUNK_CHARS = 3500;
@@ -305,11 +306,12 @@ async function listIndexes(userId) {
 //      sanely mean, and this makes the model's id-copying ability moot.
 //   2. Otherwise honour a valid, loadable requested id (a correct
 //      cross-turn reference).
-//   3. Otherwise fall back to the user's MOST RECENT indexed document —
-//      the newest upload is what a follow-up question is almost always
-//      about.
+//   3. Otherwise fall back to THIS CONVERSATION's most recent indexed
+//      document — the newest upload is what a follow-up question is almost
+//      always about. Never a document of another conversation: that put one
+//      chat's file into another chat's answer.
 // Returns { id, index, resolvedFrom? } or { error }.
-async function resolveIndex(userId, requestedId, activeDocumentId = null) {
+async function resolveIndex(userId, requestedId, activeDocumentId = null, conversationId = null) {
     if (activeDocumentId && attachmentStore.isValidId(activeDocumentId)) {
         const index = await loadIndex(userId, activeDocumentId);
         if (index) {
@@ -320,11 +322,14 @@ async function resolveIndex(userId, requestedId, activeDocumentId = null) {
     }
     if (attachmentStore.isValidId(requestedId)) {
         const index = await loadIndex(userId, requestedId);
-        if (index) return { id: requestedId, index };
+        if (index) {
+            const owner = ((await listIndexes(userId)).find(d => d.id === requestedId) || {}).conversationId || null;
+            if (!owner || !conversationId || sameConversation(owner, conversationId)) return { id: requestedId, index };
+        }
     }
-    const list = await listIndexes(userId); // most-recent first
+    const list = conversationId ? (await listIndexes(userId)).filter(d => sameConversation(d.conversationId, conversationId)) : []; // most-recent first
     if (list.length === 0) {
-        return { error: `No indexed documents are available in this session for documentId "${requestedId}".` };
+        return { error: `No indexed documents are available in this conversation for documentId "${requestedId}".` };
     }
     const index = await loadIndex(userId, list[0].id);
     if (index) return { id: list[0].id, index, resolvedFrom: requestedId };
@@ -418,8 +423,9 @@ async function queryDocument(userId, attachmentId, query, {
     topK = 3,
     snippetChars = 1500,
     activeDocumentId = null,
+    conversationId = null,
 } = {}) {
-    const resolved = await resolveIndex(userId, attachmentId, activeDocumentId);
+    const resolved = await resolveIndex(userId, attachmentId, activeDocumentId, conversationId);
     if (resolved.error) return { error: resolved.error };
     const { index, id: realId, resolvedFrom } = resolved;
     const text = await loadText(userId, realId);
@@ -532,8 +538,9 @@ async function readChunk(userId, attachmentId, chunkIndex, {
     count = 1,
     maxChars = 12000,
     activeDocumentId = null,
+    conversationId = null,
 } = {}) {
-    const resolved = await resolveIndex(userId, attachmentId, activeDocumentId);
+    const resolved = await resolveIndex(userId, attachmentId, activeDocumentId, conversationId);
     if (resolved.error) return { error: resolved.error };
     const { index, id: realId, resolvedFrom } = resolved;
     const text = await loadText(userId, realId);

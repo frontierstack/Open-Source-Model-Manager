@@ -393,6 +393,7 @@ function workLogOwner(req) { return (req && (req.userId || (req.apiKeyData && re
 // comparing its tensor table against the real file size.
 const downloadState = require('./services/downloadState');
 const ggufInspect = require('./services/ggufInspect');
+const chatScope = require('./services/chatScope');
 const ngramOffload = require('./services/ngramOffload');
 
 // Scrapling service for captcha-evading web scraping
@@ -7962,18 +7963,21 @@ async function resolveWorkspaceArtifact(userId, safeName, conv) {
     // Sanitize the conv hint EXACTLY like ensureWorkspace sanitizes the
     // conversationId, so the bucket name matches what skills wrote to.
     if (typeof conv === 'string' && conv.length > 0 && conv.length <= 128) {
-        const hit = await tryBucket('conv-' + conv.replace(/[^A-Za-z0-9_-]/g, '_'));
-        if (hit) return hit;
+        // The link names its chat: serve that chat's file or nothing. Falling
+        // through to the other buckets served another chat's report whenever
+        // two chats used the same file name.
+        return tryBucket('conv-' + conv.replace(/[^A-Za-z0-9_-]/g, '_'));
     }
+    // A link saved before chats were stamped on it: only an unambiguous match.
     let buckets;
     try { buckets = await fs.readdir(ownerDir, { withFileTypes: true }); } catch (_) { return null; }
-    let best = null;
+    const hits = [];
     for (const b of buckets) {
         if (!b.isDirectory()) continue;
         const hit = await tryBucket(b.name);
-        if (hit && (!best || hit.stat.mtimeMs > best.stat.mtimeMs)) best = hit;
+        if (hit) hits.push(hit);
     }
-    return best;
+    return hits.length === 1 ? hits[0] : null;
 }
 
 // Security: runId is a crypto-random 24-hex string; unguessable per run.
@@ -13385,9 +13389,7 @@ async function executePythonSkillOnce(skill, params, ctx = null) {
                     // route can re-resolve the file from the conversation's
                     // workspace bucket after the sandbox staging copy is
                     // swept (SANDBOX_ARTIFACT_TTL_MS, default 1h).
-                    const convQ = (ctx && ctx.conversationId)
-                        ? '?conv=' + encodeURIComponent(String(ctx.conversationId))
-                        : '';
+                    const convQ = chatScope.convQuery(ctx);
                     run.result._artifacts = run.artifacts.map(a => ({
                         name: a.name,
                         size: a.size,
@@ -20285,6 +20287,21 @@ async function materializeAttachmentsToWorkspace(workspaceUserId, attachmentOwne
                 } catch (_) { /* fall through to text fallback */ }
             }
 
+            // 2b. Archives: the bytes are in the archive store; `content` is
+            //     only the marker sentence. Writing that sentence as
+            //     "<name>.zip" gave the model a fake archive — agents could not
+            //     open it and reports quoted its size and hash as the upload's.
+            if (!wrote && att && typeof att.content === 'string' && /^\s*\[Archive uploaded:/.test(att.content)) {
+                const [archiveId] = chatScope.archiveIdsIn([{ content: att.content }]);
+                const owner = String(workspaceUserId || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_');
+                const dir = path.join('/tmp/modelserver-archives', owner, archiveId || 'none');
+                const names = archiveId ? await fs.readdir(dir).catch(() => []) : [];
+                if (!names.length) throw new Error('the uploaded archive has expired');
+                await fs.copyFile(path.join(dir, names[0]), targetPath);
+                await fs.chmod(targetPath, 0o666);
+                wrote = true;
+            }
+
             // 3. Text content fallback — paste-as-file, csv, json, code,
             //    eml/docx extract, xlsx-without-bytes, etc. The content the
             //    model would have inlined anyway, now on disk so disk-read
@@ -21855,7 +21872,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     if (!text || scaledEstimateFromLength(text.length) < bigShare) continue;
                     const contentHash = crypto.createHash('sha1').update(text).digest('hex');
                     if (!existing) existing = await documentIndex.listIndexes(req.userId || userId);
-                    let doc = existing.find(d => d.contentHash === contentHash);
+                    let doc = existing.find(d => d.contentHash === contentHash && (d.conversationId || null) === (streamingConversationId || null));
                     if (!doc) {
                         const saved = await documentIndex.saveAndIndex(req.userId || userId, {
                             text, filename: `earlier-message-${contentHash.slice(0, 8)}.txt`,
@@ -23078,8 +23095,12 @@ const chatStreamHandlerInner = async (req, res) => {
         // answered alone, otherwise the user cannot tell which one replied.
         const pairedTurn = !!(handoff.engaged || (modelRoles.primary && modelRoles.secondary));
 
+        // Uploads this conversation may open (the archive store is per account);
+        // its agents inherit the list.
+        req._archiveIds = new Set([...(req._archiveIds || []), ...chatScope.archiveIdsIn(req.body && req.body.messages), ...chatScope.archiveIdsIn(chatMessages)]);
         const toolCtx = {
             userId: req.userId,
+            _archiveIds: req._archiveIds,
             apiKeyData: req.apiKeyData,
             agentId: req.body?.agentId || null,
             conversationId: conversationId || null,
@@ -23606,7 +23627,13 @@ const chatStreamHandlerInner = async (req, res) => {
                 const ws = inProcBucket
                     ? await sbRunner.describeWorkspaceBucket(req.userId, inProcBucket)
                     : await sbRunner.describeConversationWorkspace(req.userId, conversationId);
-                if (ws) {
+                // The platform's own report bookkeeping is not the user's material.
+                if (ws) ws.files = ws.files.filter(f => !/^reports\/(?:template\.html|[^/]+\.report\.json)$/.test(f.rel));
+                // The first message of a chat has no earlier turns: its files
+                // are what the user just attached. Saying otherwise sent the
+                // model looking for "artifacts from earlier turns" in new chats.
+                const firstTurn = !inProcBucket && chatMessages.filter(m => m.role === 'user').length <= 1 && !chatMessages.some(m => m.role === 'assistant');
+                if (ws && (ws.files.length || ws.repos.length || ws.dirs.length)) {
                     const fmtSize = (n) => !Number.isFinite(n) ? ''
                         : n >= 1048576 ? ` (${(n / 1048576).toFixed(1)} MB)`
                         : n >= 1024 ? ` (${Math.round(n / 1024)} KB)`
@@ -23639,7 +23666,9 @@ const chatStreamHandlerInner = async (req, res) => {
                     } catch (_) { /* advisory */ }
                     handoffWorkspaceLines = lines.map(l => l.replace(/ — do NOT git_clone_shallow.*$/, '').replace(/ \(list_directory to browse\)/, ''));
                     const wsNote =
-                        '[SYSTEM: This conversation\'s sandbox workspace (/workspace) still contains the files below, created in EARLIER turns. They persist across turns — reuse them directly with read_file / grep_code / list_directory' +
+                        (firstTurn
+                            ? '[SYSTEM: This is a NEW conversation. Its sandbox workspace (/workspace) holds only the files below, attached with this request — use them directly with read_file / grep_code / list_directory'
+                            : '[SYSTEM: This conversation\'s sandbox workspace (/workspace) still contains the files below, created in EARLIER turns. They persist across turns — reuse them directly with read_file / grep_code / list_directory') +
                         (ws.repos.length || ws.dirs.length ? ' / scan_source_files' : '') +
                         (ws.repos.length ? ' / git_log' : '') +
                         ' instead of re-cloning or re-downloading, unless the user explicitly asks for a fresh copy.\n' +
@@ -31184,6 +31213,7 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
         user: parentReq.user,
         userId: parentReq.userId,
         apiKeyData: parentReq.apiKeyData,
+        _archiveIds: parentReq._archiveIds || null,
         headers: {},
         socket: null,
         setTimeout() {},
@@ -36951,7 +36981,7 @@ app.use((req, res) => {
                 await fs.writeFile(path.join(dir, name), shot.buffer);
                 await fs.chmod(path.join(dir, name), 0o666).catch(() => {});
                 savedTo = `/workspace/artifacts/${name}`;
-                const convQ = ctx?.conversationId ? `?conv=${encodeURIComponent(String(ctx.conversationId))}` : '';
+                const convQ = chatScope.convQuery(ctx);
                 // The download route serves a run's staging copy or, when there
                 // is none (this file was written straight into the workspace),
                 // the workspace's artifacts/ — any 16-hex run id resolves it.
@@ -37151,7 +37181,7 @@ app.use((req, res) => {
                     const name = `browser-agent-${host}-${result.runId.slice(0, 6)}.jpg`;
                     await fs.copyFile(src, path.join(dir, name));
                     await fs.chmod(path.join(dir, name), 0o666).catch(() => {});
-                    const convQ = ctx?.conversationId ? `?conv=${encodeURIComponent(String(ctx.conversationId))}` : '';
+                    const convQ = chatScope.convQuery(ctx);
                     const st = await fs.stat(path.join(dir, name));
                     artifacts = [{ name, size: st.size, url: `/api/tool-artifacts/${crypto.randomBytes(8).toString('hex')}/${encodeURIComponent(name)}${convQ}` }];
                 } catch (e) { console.warn('[browser_agent] final screenshot save failed:', e.message); }
@@ -37165,7 +37195,7 @@ app.use((req, res) => {
                     const sbRunner = require('./services/sandboxRunner');
                     ws = await sbRunner.ensureWorkspace(ctx?.userId ?? null, ctx?.conversationId || null, ctx?.workspaceBucket || null);
                 } catch (e) { console.warn('[browser_agent] workspace unavailable for downloads:', e.message); }
-                const convQ = ctx?.conversationId ? `?conv=${encodeURIComponent(String(ctx.conversationId))}` : '';
+                const convQ = chatScope.convQuery(ctx);
                 const seenSha = new Set();
                 for (const f of result.files) {
                     if (f.sha256 && seenSha.has(f.sha256)) { await fs.unlink(f.path).catch(() => {}); continue; }   // the same file twice
@@ -38587,14 +38617,20 @@ app.use((req, res) => {
     // /api/chat/upload's sweep). Used both for auto-select when the model
     // calls extract_archive without an id and to produce a helpful error
     // listing valid ids when it passes a wrong/missing one.
-    async function listUserArchives(userId) {
-        const safeUser = String(userId || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_');
+    //
+    // The store is per ACCOUNT, so the list is limited to the uploads this
+    // conversation's messages mention (ctx._archiveIds): auto-select and fuzzy
+    // matching must never reach an archive that was uploaded in another chat.
+    async function listUserArchives(ctx) {
+        const mine = ctx?._archiveIds;
+        if (!mine || !mine.size) return [];
+        const safeUser = String(ctx.userId || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_');
         const root = `${ARCHIVE_STORE_ROOT}/${safeUser}`;
         const fsp = require('fs').promises;
         const ids = await fsp.readdir(root).catch(() => []);
         const out = [];
         for (const id of ids) {
-            if (!/^[a-f0-9]{32}$/.test(id)) continue;
+            if (!/^[a-f0-9]{32}$/.test(id) || !mine.has(id)) continue;
             const entries = await fsp.readdir(`${root}/${id}`).catch(() => []);
             if (entries.length) out.push({ archiveId: id, filename: entries[0] });
         }
@@ -38617,7 +38653,7 @@ app.use((req, res) => {
         const sandboxRunner = require('./services/sandboxRunner');
         let workspace;
         try {
-            workspace = await sandboxRunner.ensureWorkspace(ctx?.userId ?? null, ctx?.conversationId ?? null);
+            workspace = await chatScope.workspaceFor(ctx);
         } catch (_) { return { workspace: null, files: [] }; }
         const fsp = require('fs').promises;
         const pathMod = require('path');
@@ -38644,7 +38680,7 @@ app.use((req, res) => {
     // sandbox tools report so the model can pass paths verbatim.
     async function resolveArchiveByPath(rawPath, ctx) {
         const sandboxRunner = require('./services/sandboxRunner');
-        const workspace = await sandboxRunner.ensureWorkspace(ctx?.userId ?? null, ctx?.conversationId ?? null);
+        const workspace = await chatScope.workspaceFor(ctx);
         const pathMod = require('path');
         const fsp = require('fs').promises;
         const rel = String(rawPath).trim().replace(/^\/workspace\/?/, '').replace(/^\/+/, '');
@@ -38683,9 +38719,11 @@ app.use((req, res) => {
                     return w ? files.find(f => f.split('/').pop() === w) : null;
                 })()
                 // Nothing matched by similarity, but there is exactly ONE
-                // archive in the workspace and the model asked for something
-                // archive-shaped — that is what it means.
-                || (files.length === 1 && ARCHIVE_EXT_RE.test(base) ? files[0] : null);
+                // archive in the workspace and its name shares a distinctive
+                // word with the one asked for. An unrelated name is an error:
+                // opening a different file instead turned "extract app-64.7z"
+                // into a report about whatever archive happened to be there.
+                || (files.length === 1 && ARCHIVE_EXT_RE.test(base) && chatScope.namesRelated(base, files[0].split('/').pop()) ? files[0] : null);
             if (!hit) {
                 const hint = files.length ? ` Archives in the workspace: ${files.join(', ')}` : '';
                 throw new Error(`No file at workspace path "${rel}".${hint}`);
@@ -38842,8 +38880,10 @@ app.use((req, res) => {
             const valid = /^[a-f0-9]{32}$/.test(archiveId);
             const b64Given = !!String(args?.base64Data || '').trim();
             if (!valid && !wsPath && !b64Given) {
-                const available = await listUserArchives(ctx?.userId).catch(() => []);
                 const ws = await listWorkspaceArchives(ctx).catch(() => ({ files: [] }));
+                const available = await listUserArchives(ctx).catch(() => []);
+                // An upload is also on disk in uploads/ — one archive, not two.
+                ws.files = ws.files.filter(f => !available.some(a => f === `uploads/${sanitizeUploadName(a.filename)}`));
                 if (archiveId) {
                     // A non-hex archiveId is usually a filename — match it.
                     const base = archiveId.split('/').pop().toLowerCase();
@@ -38869,9 +38909,12 @@ app.use((req, res) => {
                 }
                 if (!/^[a-f0-9]{32}$/.test(archiveId) && !wsPath) {
                     const candidates = available.length + ws.files.length;
-                    if (available.length === 1 && !ws.files.length) {
+                    // A named archive that is not here must not become the one that is.
+                    const named = archiveId && ARCHIVE_EXT_RE.test(archiveId);
+                    const meant = (name) => !named || chatScope.namesRelated(archiveId, name);
+                    if (available.length === 1 && !ws.files.length && meant(available[0].filename)) {
                         archiveId = available[0].archiveId;
-                    } else if (ws.files.length === 1 && !available.length) {
+                    } else if (ws.files.length === 1 && !available.length && meant(ws.files[0])) {
                         wsPath = ws.files[0];
                     } else if (candidates === 0) {
                         return { error: `No archives found — none uploaded by the user (${Math.round(ARCHIVE_TTL_MS / 3600000)}h TTL) and none in the conversation workspace. Download one first (download_file/fetch_url) and pass its path, or ask the user to upload it.` };
@@ -38900,12 +38943,13 @@ app.use((req, res) => {
                 archiveId = ''; // extraction dir gets a random suffix below
             } else if (archiveId) {
                 try {
+                    if (ctx?._archiveIds && !ctx._archiveIds.has(archiveId)) throw new Error(`No archive with id ${archiveId} was uploaded in this conversation.`);
                     const resolved = await resolveArchiveById(archiveId, ctx?.userId);
                     sourcePath = resolved.sourcePath;
                     sourceSize = resolved.size;
                     filename = resolved.filename;
                 } catch (e) {
-                    const available = await listUserArchives(ctx?.userId).catch(() => []);
+                    const available = await listUserArchives(ctx).catch(() => []);
                     // A 32-hex id that passed the format check but doesn't exist
                     // is a garble that landed back at 32 chars — fuzzy-resolve it
                     // against the real ids before erroring (same treatment the
@@ -38924,7 +38968,7 @@ app.use((req, res) => {
                     if (!buffer) {
                         const hint = available.length
                             ? ` Pass ONE of these EXACT archiveIds (copy character-for-character, do not retype from memory): ${available.map(a => `${a.archiveId} (${a.filename})`).join('; ')}`
-                            : ' No uploaded archives are currently on disk for this user.';
+                            : ' No archive was uploaded in this conversation; use path for a file in /workspace.';
                         return { error: e.message + hint };
                     }
                 }
@@ -38959,10 +39003,7 @@ app.use((req, res) => {
                 const sandboxRunner = require('./services/sandboxRunner');
                 let workspace;
                 try {
-                    workspace = await sandboxRunner.ensureWorkspace(
-                        ctx?.userId ?? null,
-                        ctx?.conversationId ?? null,
-                    );
+                    workspace = await chatScope.workspaceFor(ctx);
                 } catch (wsErr) {
                     // Fall back to legacy inline-extraction mode if no workspace
                     // (e.g. /v1 passthrough callers without conv plumbing).
@@ -39364,7 +39405,7 @@ app.use((req, res) => {
                     parameters: {
                         type: 'object',
                         properties: {
-                            lesson: { type: 'string', description: 'The concrete, generalizable lesson about HOW to do this kind of work (one or two sentences): what worked best and what to do next time.' },
+                            lesson: { type: 'string', description: 'The concrete, generalizable lesson about HOW to do this kind of work (one or two sentences): what worked best and what to do next time. Never name the case: no sample, malware family, site, address, hash or file name.' },
                             theme: {
                                 type: 'string',
                                 enum: coreMemory.allThemes().map(t => t.key),
@@ -39384,6 +39425,11 @@ app.use((req, res) => {
             const lesson = String(args?.lesson || '').trim();
             if (!lesson) return { success: false, error: 'lesson is required' };
             if (lesson.length > 400) return { success: false, error: 'lesson too long — one or two sentences (≤400 chars)' };
+            // Memory is read in every later chat of this kind: it may carry how
+            // to work, never what one case contained.
+            if (coreMemory.isCaseSpecific(lesson)) {
+                return { success: false, error: 'case_details_not_allowed: a lesson is reused in unrelated chats, so it must not name this case (no sample, family, campaign, product, site, address, hash or file name). Say the method in general words, or skip it.' };
+            }
             try {
                 let theme = String(args?.theme || '').trim();
                 if (!coreMemory.allThemes().some(t => t.key === theme)) {
@@ -39591,6 +39637,7 @@ app.use((req, res) => {
                 return await documentIndex.queryDocument(ctx?.userId, documentId, query, {
                     topK,
                     activeDocumentId: ctx?.activeDocumentId || null,
+                    conversationId: chatScope.conversationOf(ctx),
                 });
             } catch (e) {
                 return { error: `query_document failed: ${e.message || String(e)}` };
@@ -39645,6 +39692,7 @@ app.use((req, res) => {
                 return await documentIndex.readChunk(ctx?.userId, documentId, chunkIndex, {
                     count,
                     activeDocumentId: ctx?.activeDocumentId || null,
+                    conversationId: chatScope.conversationOf(ctx),
                 });
             } catch (e) {
                 return { error: `read_document_chunk failed: ${e.message || String(e)}` };
