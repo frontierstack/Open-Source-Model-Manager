@@ -161,6 +161,8 @@ const extractQuantization = (filename) => {
 // and the loader must never auto-select one as the primary model.
 const classifyGgufFile = (rfilename) => {
     const lower = rfilename.toLowerCase();
+    // A Strata build (.strata): the label and the files it needs come from the server.
+    if (lower.endsWith('.strata')) return { kind: 'strata', quant: null, label: rfilename.split('/').pop().replace(/\.strata$/i, '') };
     const base = rfilename.split('/').pop().replace(/\.gguf$/i, '');
     const quant = extractQuantization(rfilename);
     if (lower.includes('mmproj') || /(vision|audio|text)-?encoder|-encoder\.gguf$/.test(lower)) {
@@ -6495,7 +6497,7 @@ console.log(chip);`
             '/api/agent/file/list':             { method: 'POST',   path: '/api/agent/file/list', body: { dirPath: '/models/.modelserver/agents/sandbox' }, note: 'Needs the agents permission and allowFileRead. Returns { path, files:[{name,isDirectory,isFile}] }. Allowed roots: /models, /data, the app directory, $HOME' },
             '/api/agent/file/move':             { method: 'POST',   path: '/api/agent/file/move', body: { sourcePath: '/models/.modelserver/agents/sandbox/old.txt', destPath: '/models/.modelserver/agents/sandbox/new.txt' }, note: 'Moves or renames a file. Needs the agents permission AND allowFileWrite. Use absolute paths' },
             '/api/huggingface/search':          { method: 'GET',    path: '/api/huggingface/search?query=llama%207b&format=gguf&sortBy=downloads', note: 'Params: query, format (gguf default; safetensors, awq, gptq, fp8, bnb, nvfp4, compressed-tensors, any), sortBy (downloads, likes, trending, newest, params, …), minSize / maxSize (billions of params), engine (any, ready, llamacpp, sglang, vllm, strata)' },
-            '/api/huggingface/files/:owner/:repo': { method: 'GET', path: '/api/huggingface/files/owner/repo', note: 'The repo\'s .gguf files as [{ rfilename }]; sizes come from /api/huggingface/repo-size/:owner/:repo' },
+            '/api/huggingface/files/:owner/:repo': { method: 'GET', path: '/api/huggingface/files/owner/repo', note: 'The repo\'s .gguf files as [{ rfilename }]; sizes come from /api/huggingface/repo-size/:owner/:repo. A Strata repo returns its .strata builds as [{ rfilename, size, strata: { label, fit, recommended, totalBytes, files } }]; pulling one fetches every file in the set' },
             '/api/model-configs/:modelName':    { method: 'GET',    path: '/api/model-configs/model_name', note: 'Returns { modelName, config, exists } — settings sit under config (contextSize, nGpuLayers, …)' },
             '/api/model-configs/:modelName/update': { method: 'PUT', path: '/api/model-configs/model_name', body: { config: { contextSize: 8192, nGpuLayers: -1 } }, note: 'The body must be { config: {...} }; it REPLACES the stored config' },
             '/api/models/load-hf':              { method: 'POST',   path: '/api/models/load-hf', body: { repoId: 'Qwen/Qwen3-4B-Instruct-2507', maxModelLen: 32768, memFractionStatic: 0.88, gpuDevices: [0] }, note: 'Loads a Hugging Face repo — sglang by default; engine: "vllm" or "auto" (the engine router picks between sglang and vLLM). Settings are top-level fields: maxModelLen, memFractionStatic, tensorParallelSize, maxRunningRequests, chunkedPrefillSize, kvCacheDtype, schedulePolicy, cpuOffloadGb, gpuDevices, extraArgs' },
@@ -7057,9 +7059,12 @@ console.log(chip);`
                 if (files.length > 0) {
                     setGgufRepo(modelId);
                     setSelectedModelFiles(files);
-                    showSnackbar(`Found ${files.length} GGUF files`, 'success');
+                    const builds = files.filter(f => f.strata);
+                    // Open on the build that suits this machine.
+                    setGgufFile((builds.find(f => f.strata.recommended) || {}).rfilename || '');
+                    showSnackbar(builds.length ? `Found ${builds.length} Strata build${builds.length === 1 ? '' : 's'}` : `Found ${files.length} GGUF files`, 'success');
                 } else {
-                    showSnackbar('No GGUF files found in this repository', 'warning');
+                    showSnackbar('No downloadable model files found in this repository', 'warning');
                 }
             })
             .catch(error => showSnackbar(`Failed to fetch files: ${error.message}`, 'error'));
@@ -8391,7 +8396,7 @@ console.log(chip);`
                                                         />
                                                     </Box>
                                                     <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', mb: 1.5 }}>
-                                                        These downloads were interrupted. Resume one to continue where it stopped — an incomplete file will fail to load.
+                                                        These models are not complete. Continue one to fetch the rest — an incomplete model will fail to load.
                                                     </Typography>
                                                     {partialDownloads.map(partial => {
                                                         const pct = Math.max(0, Math.min(100, Math.round(partial.percent || 0)));
@@ -8413,7 +8418,7 @@ console.log(chip);`
                                                                             {partial.modelName}
                                                                         </Typography>
                                                                         <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', wordBreak: 'break-all' }}>
-                                                                            {partial.repo}{partial.file ? ` · ${partial.file}` : ''}
+                                                                            {partial.repo}{partial.missingFiles ? ` · ${partial.reason}` : partial.file ? ` · ${partial.file}` : ''}
                                                                         </Typography>
                                                                     </Box>
                                                                     <Box sx={{ display: 'flex', gap: 1, flexShrink: 0 }}>
@@ -8426,7 +8431,7 @@ console.log(chip);`
                                                                                 disabled={busy}
                                                                                 sx={{ textTransform: 'none', fontWeight: 600, borderRadius: 2 }}
                                                                             >
-                                                                                {busy ? 'Resuming…' : `Resume (${pct}%)`}
+                                                                                {busy ? 'Starting…' : partial.missingFiles ? 'Get missing files' : `Resume (${pct}%)`}
                                                                             </Button>
                                                                         ) : (
                                                                             <Tooltip title="This download can't be continued — it has to be downloaded again from the start. Discard it, then search for the model above.">
@@ -8913,6 +8918,7 @@ console.log(chip);`
                                         };
                                         const bySize = (a, b) => (a.file.size || 0) - (b.file.size || 0);
                                         const groups = [
+                                            { key: 'strata', title: 'Strata builds', hint: 'Each download includes everything Strata needs: weights, n-gram table, draft layer and tokenizer', items: fileFilter === 'split' || activeQuantFilter ? [] : classified.filter(c => c.kind === 'strata').map(c => ({ ...c, label: c.file.strata?.label || c.label })).sort(bySize) },
                                             { key: 'main', title: 'Model quants', hint: '', items: classified.filter(c => c.kind === 'main' && passesFilter(c)).sort(bySize) },
                                             { key: 'mmproj', title: 'Vision projector (mmproj)', hint: 'Download alongside a main quant — not a standalone model', items: classified.filter(c => c.kind === 'mmproj' && passesFilter(c)).sort(bySize) },
                                             { key: 'draft', title: 'Draft / speculative (MTP)', hint: 'Speculative-decoding draft head — not loadable on its own', items: classified.filter(c => c.kind === 'draft' && passesFilter(c)).sort(bySize) },
@@ -8921,13 +8927,17 @@ console.log(chip);`
                                         // Quant chips come from MAIN quants only (drafts/projectors shouldn't pollute the filter)
                                         const allQuants = [...new Set(classified.filter(c => c.kind === 'main').map(c => c.quant).filter(Boolean))];
                                         const selectedClass = ggufFile ? classifyGgufFile(ggufFile) : null;
+                                        const selectedBuild = selectedModelFiles.find(f => f.rfilename === ggufFile)?.strata || null;
+                                        const FIT_LABEL = { gpu: 'Fits one GPU', partial: 'Partly in RAM', no: 'Too large here' };
+                                        const ROLE_LABEL = { pack: 'Model weights', ple: 'N-gram table', mtp: 'Draft layer', vision: 'Picture reader', loop: 'Loop adapter', tokenizer: 'Tokenizer' };
+                                        const buildParts = selectedBuild ? Object.entries(selectedBuild.files.reduce((m, f) => ({ ...m, [f.role]: (m[f.role] || 0) + f.size }), {})) : [];
 
                                         return (
                                         <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
                                             {/* Header */}
                                             <Box sx={{ p: 2.5, pb: 2, borderBottom: '1px solid', borderColor: 'divider' }}>
                                                 <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.75 }}>
-                                                    <Typography sx={{ fontWeight: 700, fontSize: '1.1rem' }}>Select Quantization</Typography>
+                                                    <Typography sx={{ fontWeight: 700, fontSize: '1.1rem' }}>{classified.some(c => c.kind === 'strata') ? 'Select Build' : 'Select Quantization'}</Typography>
                                                     <IconButton size="small" onClick={() => { setSelectedModelFiles([]); setGgufRepo(''); setGgufFile(''); setFileFilter('all'); }}>
                                                         <ClearIcon sx={{ fontSize: 20 }} />
                                                     </IconButton>
@@ -8937,7 +8947,7 @@ console.log(chip);`
                                                 </Typography>
 
                                                 {/* Type filters */}
-                                                <Box sx={{ display: 'flex', gap: 0.75, mt: 2, flexWrap: 'wrap' }}>
+                                                <Box sx={{ display: classified.every(c => c.kind === 'strata') ? 'none' : 'flex', gap: 0.75, mt: 2, flexWrap: 'wrap' }}>
                                                     {[
                                                         { value: 'all', label: 'All' },
                                                         { value: 'single', label: 'Single' },
@@ -8984,9 +8994,9 @@ console.log(chip);`
                                                 {groups.map(group => (
                                                     <Box key={group.key} sx={{ mb: 0.5 }}>
                                                         {/* Group header (only when more than one group is present) */}
-                                                        {groups.length > 1 && (
+                                                        {(groups.length > 1 || group.key === 'strata') && (
                                                             <Box sx={{ px: 1.5, pt: 1.5, pb: 0.5 }}>
-                                                                <Typography sx={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.6, color: group.key === 'main' ? 'text.secondary' : '#f59e0b' }}>
+                                                                <Typography sx={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: 0.6, color: group.key === 'main' || group.key === 'strata' ? 'text.secondary' : '#f59e0b' }}>
                                                                     {group.title}
                                                                 </Typography>
                                                                 {group.hint && (
@@ -9001,7 +9011,7 @@ console.log(chip);`
                                                             const isSelected = ggufFile === file.rfilename;
                                                             const isSplit = isSplitFile(file.rfilename);
                                                             const splitInfo = getSplitInfo(file.rfilename);
-                                                            const isAux = c.kind !== 'main';
+                                                            const isAux = c.kind !== 'main' && c.kind !== 'strata';
                                                             return (
                                                                 <Box
                                                                     key={file.rfilename}
@@ -9024,12 +9034,17 @@ console.log(chip);`
                                                                     <Typography sx={{
                                                                         fontFamily: c.quant ? '"Fira Code", monospace' : 'inherit',
                                                                         fontWeight: 700, fontSize: '0.88rem',
-                                                                        color: isSelected ? 'primary.main' : (isAux ? 'text.secondary' : 'text.primary'),
+                                                                        color: isSelected ? (c.kind === 'strata' ? 'var(--accent-primary)' : 'primary.main') : (isAux ? 'text.secondary' : 'text.primary'),
                                                                         minWidth: 80,
                                                                         whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
                                                                     }}>
                                                                         {c.label}
                                                                     </Typography>
+                                                                    {file.strata && (
+                                                                        <Typography sx={{ fontSize: '0.72rem', fontWeight: 600, whiteSpace: 'nowrap', color: file.strata.fit === 'gpu' ? 'success.main' : 'text.secondary' }}>
+                                                                            {file.strata.recommended ? 'Recommended' : (FIT_LABEL[file.strata.fit] || '')}
+                                                                        </Typography>
+                                                                    )}
                                                                     {/* Split badge */}
                                                                     {isSplit && (
                                                                         <Typography sx={{ fontSize: '0.75rem', color: '#f59e0b', fontWeight: 600, minWidth: 30 }}>
@@ -9042,7 +9057,7 @@ console.log(chip);`
                                                                             ml: 'auto', fontSize: '0.85rem', fontWeight: 500,
                                                                             color: 'text.secondary', fontVariantNumeric: 'tabular-nums', flexShrink: 0,
                                                                         }}>
-                                                                            {formatFileSize(file.size)}
+                                                                            {formatFileSize(file.strata ? file.strata.totalBytes : file.size)}
                                                                         </Typography>
                                                                     )}
                                                                     {/* Check */}
@@ -9060,7 +9075,40 @@ console.log(chip);`
                                             </Box>
 
                                             {/* Guard: warn when a non-standalone file (draft/projector) is selected */}
-                                            {selectedClass && selectedClass.kind !== 'main' && (
+                                            {selectedModelFiles.some(f => f.partOfPackage) && (
+                                                <Box sx={{ mx: 1.5, mb: 0.5, p: 1.25, borderRadius: 1.5, border: '1px solid', borderColor: '#f59e0b', bgcolor: 'rgba(245,158,11,0.08)' }}>
+                                                    <Typography sx={{ fontSize: '0.78rem', color: '#f59e0b', fontWeight: 600, lineHeight: 1.4 }}>
+                                                        This repo is a prepared Strata package (a folder of files), which cannot be loaded from here. Choose a repo that publishes .strata files instead.
+                                                    </Typography>
+                                                </Box>
+                                            )}
+                                            {selectedBuild && (
+                                                <Box sx={{ mx: 1.5, mb: 0.5, p: 1.5, borderRadius: 1.5, border: '1px solid', borderColor: 'divider', bgcolor: 'var(--bg-tertiary)' }}>
+                                                    <Typography sx={{ fontSize: '0.78rem', fontWeight: 700, mb: 0.75 }}>
+                                                        {`Downloads ${selectedBuild.files.length} files · ${formatFileSize(selectedBuild.totalBytes)}`}
+                                                    </Typography>
+                                                    {buildParts.map(([role, size]) => (
+                                                        <Box key={role} sx={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', color: 'text.secondary', lineHeight: 1.7 }}>
+                                                            <span>{ROLE_LABEL[role] || role}</span>
+                                                            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{formatFileSize(size)}</span>
+                                                        </Box>
+                                                    ))}
+                                                    <Typography sx={{ fontSize: '0.72rem', color: 'text.secondary', mt: 0.75, lineHeight: 1.4 }}>
+                                                        Files another model here already has are reused instead of downloaded.
+                                                    </Typography>
+                                                    {selectedBuild.fit === 'partial' && (
+                                                        <Typography sx={{ fontSize: '0.72rem', color: '#f59e0b', mt: 0.5, lineHeight: 1.4 }}>
+                                                            Larger than one GPU here: part of it runs from RAM and is slower.
+                                                        </Typography>
+                                                    )}
+                                                    {selectedBuild.missing.length > 0 && (
+                                                        <Typography sx={{ fontSize: '0.72rem', color: '#f59e0b', mt: 0.5, lineHeight: 1.4 }}>
+                                                            {`Not published in this repo: ${selectedBuild.missing.map(r => (ROLE_LABEL[r] || r).toLowerCase()).join(', ')}. The model may not load.`}
+                                                        </Typography>
+                                                    )}
+                                                </Box>
+                                            )}
+                                            {selectedClass && !['main', 'strata'].includes(selectedClass.kind) && (
                                                 <Box sx={{ mx: 1.5, mb: 0.5, p: 1.25, borderRadius: 1.5, border: '1px solid', borderColor: '#f59e0b', bgcolor: 'rgba(245,158,11,0.08)' }}>
                                                     <Typography sx={{ fontSize: '0.78rem', color: '#f59e0b', fontWeight: 600, lineHeight: 1.4 }}>
                                                         {selectedClass.kind === 'draft'
@@ -9090,7 +9138,7 @@ console.log(chip);`
                                                             onClick={() => handleResumeDownload(drawerPartial.modelName)}
                                                             sx={{ mb: 1.5, borderRadius: 2, textTransform: 'none', fontWeight: 600, py: 1 }}
                                                         >
-                                                            {`Resume (${Math.round(drawerPartial.percent || 0)}%)`}
+                                                            {drawerPartial.missingFiles ? 'Get missing files' : `Resume (${Math.round(drawerPartial.percent || 0)}%)`}
                                                         </Button>
                                                     );
                                                 })()}
@@ -9544,7 +9592,7 @@ console.log(chip);`
                                                         const isCrashed = model.instanceStatus === 'stopped' || model.instanceStatus === 'oom_killed';
                                                         // Strata serves a model under its own name (folder
                                                         // Qwen3.8-Flash-Next-Q2_0 runs as Qwen3.8-Flash-Next).
-                                                        const engineInstance = liveInstances.find(i => (i.backend === 'strata' || i.backend === 'vllm') && model.name.startsWith(i.name));
+                                                        const engineInstance = liveInstances.find(i => (i.backend === 'strata' || i.backend === 'vllm') && (i.config?.modelFolder ? i.config.modelFolder === model.name : model.name.startsWith(i.name)));
                                                         const isRunning = !isCrashed && (model.loadedIn === 'sglang' || model.loadedIn === 'llamacpp' || !!engineInstance);
                                                         // Copies of a single-card Strata model (one per GPU).
                                                         const engineCopies = engineInstance ? liveInstances.filter(i => i.backend === engineInstance.backend && (i.name === engineInstance.name || new RegExp(`^${engineInstance.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d+$`).test(i.name))).length : 0;
@@ -9557,7 +9605,8 @@ console.log(chip);`
                                                         // Prefer the download percentage when we have one — it's the
                                                         // actionable number; fall back to the integrity verdict.
                                                         const hasPct = incompletePct !== null && incompletePct < 100;
-                                                        const incompleteLabel = hasPct
+                                                        const missingFiles = Array.isArray(model.missingFiles) && model.missingFiles.length > 0;
+                                                        const incompleteLabel = missingFiles ? 'Missing files' : hasPct
                                                             ? `Incomplete ${incompletePct}%`
                                                             : (model.integrity?.truncated === true ? 'Truncated file' : 'Incomplete');
                                                         // A download running right now for this folder.
@@ -9598,7 +9647,7 @@ console.log(chip);`
                                                                             </Typography>
                                                                             <Box sx={{ display: 'flex', gap: 0.5 }}>
                                                                                 {canResumeModel && (
-                                                                                    <Tooltip title={`Resume this download${incompletePct !== null ? ` (${incompletePct}%)` : ''}`}>
+                                                                                    <Tooltip title={missingFiles ? 'Get missing files' : `Resume this download${incompletePct !== null ? ` (${incompletePct}%)` : ''}`}>
                                                                                         <span>
                                                                                             <IconButton
                                                                                                 size="small"
@@ -9615,7 +9664,7 @@ console.log(chip);`
                                                                                 )}
                                                                                 {!isRunning && !isLoading && !liveDownload && (
                                                                                     <Tooltip title={isIncomplete
-                                                                                        ? 'This download is incomplete — resume it from Discover'
+                                                                                        ? (missingFiles ? 'Some files are missing — get them first' : 'This download is incomplete — resume it from Discover')
                                                                                         : 'Load Model'}>
                                                                                         <span>
                                                                                             <IconButton
@@ -9678,7 +9727,7 @@ console.log(chip);`
                                                                             {liveDownload ? (
                                                                                 <Chip label="Downloading" size="small" color="primary" variant="outlined" />
                                                                             ) : isIncomplete ? (
-                                                                                <Tooltip title={ds.resumable === false
+                                                                                <Tooltip title={missingFiles ? `${ds.reason || 'Files are missing'}${ds.resumable === false ? '. Download the build again from Discover' : ''}` : ds.resumable === false
                                                                                     ? `${model.status} — this download can't be continued; discard it and download again from Discover`
                                                                                     : `${model.status} — resume it from Discover to finish it`}>
                                                                                     <Chip

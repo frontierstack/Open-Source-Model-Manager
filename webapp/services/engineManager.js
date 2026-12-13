@@ -12,6 +12,7 @@ const fsSync = require('fs');
 const os = require('os');
 const axios = require('axios');
 const router = require('./engineRouter');
+const strataFiles = require('./strataFiles');
 
 // Versions: the checkout's pins (engineVersions.json), unless an upgrade from
 // the console / scripts/engine-upgrade.sh promoted a newer one (recorded in
@@ -331,11 +332,96 @@ function create(deps) {
         }
     }
 
+    // ---- Strata builds found in the models folder ----------------------------
+    // FLASH_NEXT_SIZES lists the builds with a tuned recipe. Any other folder
+    // holding a .strata pack (a fine-tune or uncensored build from Discover) is
+    // described from its files: key "local:<folder>/<pack>". Strata reads what it
+    // is from the pack's header and keeps it as a custom build of its own.
+    async function listFolder(folder) {
+        const out = [];
+        const walk = async (rel, depth) => {
+            for (const e of await fs.readdir(`/models/${folder}${rel ? `/${rel}` : ''}`, { withFileTypes: true }).catch(() => [])) {
+                if (e.name.startsWith('.')) continue;
+                const p = rel ? `${rel}/${e.name}` : e.name;
+                if (e.isDirectory()) { if (depth < 2) await walk(p, depth + 1); }
+                else { const st = await fs.stat(`/models/${folder}/${p}`).catch(() => null); if (st) out.push({ path: p, size: st.size }); }
+            }
+        };
+        await walk('', 0);
+        return out;
+    }
+    const slugOf = (t) => String(t).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+    function localSize(folder, files, packPath) {
+        const pack = files.find(f => f.path === packPath && strataFiles.roleOf(f.path) === 'pack');
+        if (!pack) return null;
+        const several = strataFiles.packsIn(files).length > 1;
+        const base = folder.replace(/[-_.]strata([-_.]gguf)?$/i, '');
+        const label = strataFiles.packLabel(pack.path);
+        const name = several ? `${base}-${label}` : base;
+        const totalGiB = Math.round(pack.size / strataFiles.GIB * 10) / 10;
+        return {
+            key: `local:${folder}/${pack.path}`, label: `${name} ${several ? '' : label}`.trim(), name, local: true,
+            localDir: folder, pack: pack.path, totalGiB, expertsGiB: Math.round(totalGiB * 0.7 * 10) / 10, downloadGiB: 0,
+            singleCard: true, defaultKv: 'int8', preset: `docker-local-${slugOf(name)}`,
+        };
+    }
+    async function strataSizeOf(key) {
+        if (router.FLASH_NEXT_SIZES[key]) return router.FLASH_NEXT_SIZES[key];
+        const m = String(key || '').match(/^local:([^/]+)\/(.+)$/);
+        if (!m || !isValidModelName(m[1]) || m[2].split('/').includes('..')) return null;
+        return localSize(m[1], await listFolder(m[1]), m[2]);
+    }
+    // The size a folder loads as: its recipe, else the pack in it that suits
+    // this machine. { key, size, missing } or null when it is no Strata model.
+    async function strataForFolder(folder) {
+        const recipe = router.strataSizeForFolder(folder);
+        const files = await listFolder(folder);
+        const found = strataFiles.inspectFolder(files);
+        if (recipe) {
+            const r = router.FLASH_NEXT_SIZES[recipe];
+            // Another build (Balanced, v3…) downloaded into the recipe's folder.
+            const stock = !r.singleCard || !found || !found.packs.length || found.packs.some(p => strataFiles.packLabel(p.path) === r.model);
+            if (stock) return { key: recipe, size: r, missing: found ? found.missing : [] };
+        }
+        if (!found) return null;
+        if (!found.packs.length) return { key: null, size: null, missing: found.missing };
+        const hw = await hardwareProfile();
+        const pack = strataFiles.bestPack(found.packs, { gpuGiB: Math.max(0, ...hw.gpus.map(g => (g.memoryTotalMiB || 0) / 1024)), ramGiB: hw.ramGiB });
+        const size = localSize(folder, files, pack.path);
+        return { key: size.key, size, missing: found.missing };
+    }
+    // Every loadable local build, keyed like FLASH_NEXT_SIZES.
+    async function localSizes() {
+        const out = {};
+        for (const d of await fs.readdir('/models', { withFileTypes: true }).catch(() => [])) {
+            if (!d.isDirectory() || d.name.startsWith('.') || d.name.startsWith('models--')) continue;
+            const files = await listFolder(d.name);
+            const found = strataFiles.inspectFolder(files);
+            if (!found || !found.complete) continue;
+            const recipe = router.strataSizeForFolder(d.name);
+            for (const p of found.packs) {
+                if (recipe && strataFiles.packLabel(p.path) === router.FLASH_NEXT_SIZES[recipe].model) continue;
+                const size = localSize(d.name, files, p.path);
+                out[size.key] = size;
+            }
+        }
+        return out;
+    }
+
     // The size key of a running instance (its config keeps the size LABEL).
     function sizeKeyForLabel(label) {
         const l = String(label || '').toLowerCase();
         return Object.keys(router.FLASH_NEXT_SIZES).find(k => String(router.FLASH_NEXT_SIZES[k].label || '').toLowerCase() === l
             || String(router.FLASH_NEXT_SIZES[k].model || '').toLowerCase() === l) || null;
+    }
+
+    // Free GPU memory a single-card build needs. One larger than every card
+    // still runs: Strata keeps the experts that do not fit in RAM (slower), so
+    // it needs a card that is nearly empty.
+    function cardNeedMiB(size, hw) {
+        const full = Math.round((size.totalGiB + 1.5) * 1024);
+        const largest = Math.max(0, ...hw.gpus.map(g => g.memoryTotalMiB || 0));
+        return size.local && largest ? Math.min(full, Math.round(largest * 0.9)) : full;
     }
 
     async function createStrataInstance(opts = {}) {
@@ -345,8 +431,9 @@ function create(deps) {
             const src = modelInstances.get(String(opts.copyOf));
             if (!src || src.backend !== 'strata') { const e = new Error(`No running Strata instance named ${opts.copyOf}`); e.statusCode = 404; throw e; }
             const c = src.config || {};
-            const key = sizeKeyForLabel(c.strataSize);
-            if (!key || !router.FLASH_NEXT_SIZES[key].singleCard) { const e = new Error(`${opts.copyOf} uses every GPU, so a second copy cannot run beside it.`); e.statusCode = 400; throw e; }
+            const key = c.strataKey || sizeKeyForLabel(c.strataSize);
+            const srcSize = key ? await strataSizeOf(key) : null;
+            if (!srcSize || !srcSize.singleCard) { const e = new Error(`${opts.copyOf} uses every GPU, so a second copy cannot run beside it.`); e.statusCode = 400; throw e; }
             // Settings default to the running copy's; any given here win
             // (the Library's copy dialog: context, KV, requests, GPU, …).
             const pickOpt = (k, d) => (opts[k] !== undefined && opts[k] !== null && opts[k] !== '' ? opts[k] : d);
@@ -360,9 +447,14 @@ function create(deps) {
                 ...(Array.isArray(opts.gpuDevices) && opts.gpuDevices.length ? { gpuDevices: opts.gpuDevices } : {}),
             };
         }
-        const sizeKey = String(opts.size || 'q2_0').toLowerCase();
-        const size = router.FLASH_NEXT_SIZES[sizeKey];
+        const askedSize = String(opts.size || 'q2_0');
+        const sizeKey = askedSize.startsWith('local:') ? askedSize : askedSize.toLowerCase();
+        const size = await strataSizeOf(sizeKey);
         if (!size) { const e = new Error(`Unknown size: ${opts.size}`); e.statusCode = 400; throw e; }
+        if (size.local) {
+            const found = strataFiles.inspectFolder(await listFolder(size.localDir));
+            if (found.missing.length) { const e = new Error(`${size.localDir} is missing ${strataFiles.missingWords(found.missing)}. Use "Get missing files" on the model in the Library.`); e.statusCode = 409; throw e; }
+        }
         const baseName = opts.name || size.name || 'Qwen3.8-Flash-Next';
         // A single-card model can run once per card: a second load of the same
         // model becomes "<name>-2" on the next free card (more parallel
@@ -394,7 +486,7 @@ function create(deps) {
         // another model already fills are skipped).
         if (size.singleCard && gpuDevices) {
             // A card the user picked: one card, with room for the model.
-            const needMiB = Math.round((size.totalGiB + 1.5) * 1024);
+            const needMiB = cardNeedMiB(size, hw);
             const g = hw.gpus.find(x => x.index === gpuDevices[0]);
             if (gpuDevices.length !== 1) { const e = new Error(`${baseName} runs on exactly one GPU — pick one card.`); e.statusCode = 400; throw e; }
             if (!g || (g.memoryFreeMiB || 0) < needMiB) {
@@ -403,7 +495,7 @@ function create(deps) {
             }
         }
         if (size.singleCard && !gpuDevices) {
-            const needMiB = Math.round((size.totalGiB + 1.5) * 1024);
+            const needMiB = cardNeedMiB(size, hw);
             const free = hw.gpus.filter(g => (g.memoryFreeMiB || 0) >= needMiB);
             if (!free.length) {
                 const e = new Error(`No GPU has ${Math.round(needMiB / 1024)} GB free for ${baseName}${copy > 1 ? ' (another copy is already running)' : ''}. Free a card first.`);
@@ -451,8 +543,10 @@ function create(deps) {
             if (!settings.some(x => x.startsWith(`${k}=`))) settings.push(`${k}=${v}`);
         }
         const env = [
-            `FAMILY=${family}`, `MODEL=${model}`, `CONTEXT=${context}`, `PARALLEL=${parallel}`, `KV=${kv}`, 'VISION=off', `MODELSERVER_CTX_SHIFT=${opts.contextShift !== false}`, `MODELSERVER_COMPRESS_MEMORY=${opts.compressMemory === true}`,
-            `MODELSERVER_STRATA_SIZE=${size.label}`, `API_KEY=${apiKey}`, `PORT=${port}`, 'STRATA_BIND=0.0.0.0', `STRATA_PORT=${port}`, `TUNE=${tune}`,
+            // A local build names only its file: Strata identifies it from the
+            // header (naming a stock model here makes it look for stock files).
+            ...(size.local ? [] : [`FAMILY=${family}`, `MODEL=${model}`]), `CONTEXT=${context}`, `PARALLEL=${parallel}`, `KV=${kv}`, 'VISION=off', `MODELSERVER_CTX_SHIFT=${opts.contextShift !== false}`, `MODELSERVER_COMPRESS_MEMORY=${opts.compressMemory === true}`,
+            `MODELSERVER_STRATA_SIZE=${size.label}`, `MODELSERVER_STRATA_KEY=${sizeKey}`, `API_KEY=${apiKey}`, `PORT=${port}`, 'STRATA_BIND=0.0.0.0', `STRATA_PORT=${port}`, `TUNE=${tune}`,
             ...(size.preset ? [`PRESET=${copy > 1 ? `${size.preset}-${copy}` : size.preset}`] : []),
             ...(opts.retune === true ? ['RETUNE=1'] : []),
             ...(settings.length ? [`STRATA_SET=${settings.join(' ')}`] : []),
@@ -465,11 +559,25 @@ function create(deps) {
         const localDir = size.localDir || `Qwen3.8-Flash-Next-${size.label.replace(/\s+/g, '-')}`;
         const localFiles = await fs.readdir(`/models/${localDir}`).catch(() => []);
         // Two or more model files (GGUF shards, or a .strata build + its table).
-        const haveLocal = localFiles.filter(f => /\.(gguf|strata)$/.test(f)).length >= 2;
-        if (haveLocal) env.push(`MODEL_PATH=/models/${localDir}`);
+        const haveLocal = size.local || localFiles.filter(f => /\.(gguf|strata)$/.test(f)).length >= 2;
+        let pleOnly = null;
+        if (size.local) {
+            env.push(`MODEL_PATH=/models/${localDir}/${size.pack}`);
+            const files = await listFolder(localDir);
+            for (const l of strataFiles.linksFor(files, size.pack)) {
+                await fs.mkdir(`/models/${localDir}/${l.to}`.replace(/\/[^/]+$/, ''), { recursive: true });
+                await fs.link(`/models/${localDir}/${l.from}`, `/models/${localDir}/${l.to}`).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+            }
+            const kinds = [...new Set(files.filter(f => strataFiles.roleOf(f.path) === 'ple').map(f => strataFiles.pleKind(f.path)))];
+            if (kinds.length === 1) pleOnly = kinds[0];
+        } else if (haveLocal) env.push(`MODEL_PATH=/models/${localDir}`);
         await removeStaleContainerByName(containerName);
         const container = await docker.createContainer({
             Image: image, name: containerName, Env: env,
+            // Strata picks the lookup table by RAM and stops when that one is not
+            // in the folder. The image has no setting for it, so name the table
+            // that is there (an entrypoint without this line runs unchanged).
+            ...(pleOnly ? { Entrypoint: ['sh', '-c', `sed 's|^set -- launch --no-tui |&--ple ${pleOnly} |' /opt/strata/entrypoint.sh > /run/strata-entrypoint.sh && exec sh /run/strata-entrypoint.sh`] } : {}),
             StopTimeout: 120,
             ExposedPorts: { [`${port}/tcp`]: {} },
             NetworkingConfig: instanceNetworkingConfig(containerName),
@@ -487,10 +595,10 @@ function create(deps) {
             },
         });
         await container.start();
-        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, singleCard: !!size.singleCard, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataFamily: family, kv, tune, engineSettings: settings, contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
+        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, singleCard: !!size.singleCard, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataKey: sizeKey, modelFolder: haveLocal ? localDir : null, strataFamily: size.local ? null : family, kv, tune, engineSettings: settings, contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
         setKey(instanceNetAlias(containerName), port, apiKey);
         await registerInstance(name, container, { containerName, port, config, backend: 'strata' });
-        broadcast({ type: 'log', message: `[Strata] starting ${name} (${size.label}, ${context} context) on port ${port}. The first start downloads about ${size.downloadGiB} GB and prepares the model, which can take a long time.` });
+        broadcast({ type: 'log', message: `[Strata] starting ${name} (${size.label}, ${context} context) on port ${port}. ${size.local || haveLocal ? 'The first start checks the files, which takes a few minutes.' : `The first start downloads about ${size.downloadGiB} GB and prepares the model, which can take a long time.`}` });
         return { containerId: container.id, port, containerName, name };
     }
 
@@ -572,7 +680,7 @@ function create(deps) {
             const port = parseInt(get('STRATA_PORT') || get('PORT') || '8080', 10);
             const key = get('API_KEY');
             if (key) setKey(instanceNetAlias(containerName), port, key);
-            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataPreset: get('PRESET') || 'docker', singleCard: !!((router.FLASH_NEXT_SIZES[sizeKeyForLabel(get('MODELSERVER_STRATA_SIZE') || get('MODEL'))] || {}).singleCard), strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
+            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataPreset: get('PRESET') || 'docker', strataKey: get('MODELSERVER_STRATA_KEY') || sizeKeyForLabel(get('MODELSERVER_STRATA_SIZE') || get('MODEL')), modelFolder: ((get('MODEL_PATH') || '').match(/^\/models\/([^/]+)/) || [])[1] || null, singleCard: String(get('MODELSERVER_STRATA_KEY') || '').startsWith('local:') || !!((router.FLASH_NEXT_SIZES[sizeKeyForLabel(get('MODELSERVER_STRATA_SIZE') || get('MODEL'))] || {}).singleCard), strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
         }
         const port = parseInt(get('VLLM_PORT') || '8000', 10);
         const len = parseInt(get('VLLM_MAX_LEN'), 10) || 16384;
@@ -625,7 +733,7 @@ function create(deps) {
                         images: inventory[n].images, diskBytes: inventory[n].diskBytes,
                     };
                 });
-                res.json({ engines, hardware, flashNextSizes: router.FLASH_NEXT_SIZES, checkedAt: upstreamCache.at || null });
+                res.json({ engines, hardware, flashNextSizes: { ...router.FLASH_NEXT_SIZES, ...await localSizes() }, checkedAt: upstreamCache.at || null });
             } catch (error) { res.status(500).json({ error: error.message }); }
         });
 
@@ -671,7 +779,8 @@ function create(deps) {
                 if (modelName && isValidModelName(modelName)) {
                     files = await fs.readdir(`/models/${modelName}`, { recursive: true }).catch(() => []);
                 }
-                res.json(await planFor({ modelName, hfRepoId, format, weightBytes, files, size }));
+                const local = String(size || '').startsWith('local:') ? await strataSizeOf(size) : null;
+                res.json(await planFor({ modelName, hfRepoId, format, weightBytes, files, size: local || size }));
             } catch (error) { res.status(500).json({ error: error.message }); }
         });
 
@@ -709,8 +818,9 @@ function create(deps) {
                 const files = await walk(dir);
                 const gguf = files.filter(f => /\.gguf$/i.test(f.name) && !/mmproj|engram|ple-/i.test(f.name));
                 const weightBytes = gguf.reduce((a, f) => a + f.size, 0);
-                const strataSize = router.strataSizeForFolder(name);
-                const { plan } = await planFor({ modelName: name, files: files.map(f => f.name), weightBytes: weightBytes || undefined, size: strataSize || undefined });
+                const strata = await strataForFolder(name);
+                const strataSize = strata && !strata.missing.length ? strata.key : null;
+                const { plan } = await planFor({ modelName: name, files: files.map(f => f.name), weightBytes: weightBytes || undefined, size: strata?.size || undefined });
                 const byId = Object.fromEntries((plan.ranked || []).map(r => [r.engine, r]));
                 const installed = await installedEngines();
                 const off = offEngines();
@@ -729,9 +839,12 @@ function create(deps) {
                 add('sglang', 'SGLang', !!gguf.length, gguf.length ? ['Loads the GGUF with SGLang: high concurrency and prefix caching.'] : ['SGLang needs a GGUF file here (Hugging Face weights load from Discover).'],
                     gguf.length ? ['SGLang reads only some GGUF architectures (no Qwen3.5/3.6 MoE GGUF); if it fails to start, use llama.cpp or Strata.'] : []);
                 const st = byId.strata || { viable: false, reasons: [] };
-                const sz = strataSize ? router.FLASH_NEXT_SIZES[strataSize] : null;
+                const sz = strataSize ? strata.size : null;
+                if (sz && sz.local && sz.totalGiB + 1.5 > Math.max(0, ...((await hardwareProfile()).gpus || []).map(g => (g.memoryTotalMiB || 0) / 1024))) {
+                    (st.warnings = st.warnings || []).push(`This build (${sz.totalGiB} GB) is larger than one GPU, so part of it runs from RAM and is slower.`);
+                }
                 add('strata', 'Strata', !!strataSize && st.viable !== false,
-                    strataSize ? st.reasons : ['Strata runs the model packs it knows (Qwen3.8-Flash-Next, Qwen4-35B-A3B); this folder is not one of them.'],
+                    strataSize ? st.reasons : strata ? [`This is a Strata model, but ${strataFiles.missingWords(strata.missing)} ${strata.missing.length > 1 || strata.missing[0] !== 'table' ? 'are' : 'is'} missing. Use "Get missing files" on the model in the Library.`] : ['Strata runs the model packs it knows (Qwen3.8-Flash-Next, Qwen4-35B-A3B); this folder is not one of them.'],
                     strataSize ? (st.warnings || []) : [],
                     strataSize ? { strataSize, sizeLabel: sz.label, singleCard: !!sz.singleCard, defaultKv: sz.defaultKv || null, requiresFreeGpus: (st.requires || []).includes('free-gpus') && !sz.singleCard } : {});
                 add('vllm', 'vLLM', false, ['vLLM loads Hugging Face repos — load it from Discover instead.']);

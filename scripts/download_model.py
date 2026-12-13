@@ -53,6 +53,7 @@ import sys
 import os
 import re
 import time
+import hashlib
 import json
 import datetime
 
@@ -263,6 +264,69 @@ def detect_split_files(filename):
     print(f">>> Detected split model: {total} parts", flush=True)
     print(f">>> Will download: {', '.join(os.path.basename(f) for f in split_files)}", flush=True)
     return split_files
+
+
+def parse_extra_files(raw):
+    """The rest of a multi-file model (argv[4], JSON): [{path, size, sha256, repo}].
+
+    A Strata build is its pack plus a lookup table, draft layer and tokenizer;
+    the webapp works out the set (services/strataFiles.js) and passes it here.
+    """
+    if not raw:
+        return []
+    out = []
+    for item in json.loads(raw):
+        path = os.path.normpath(str(item.get('path') or ''))
+        if not path or path.startswith(('/', '..')):
+            raise ValueError(f'invalid file path: {path!r}')
+        out.append({'path': path, 'size': int(item.get('size') or 0),
+                    'sha256': str(item.get('sha256') or '').lower(),
+                    'repo': item.get('repo') or None})
+    return out
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(8 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def reuse_local_copy(local_dir, extra):
+    """Hard-link a companion file another model folder already has.
+
+    Fine-tunes share the same 10-20 GB lookup table; fetching it again costs
+    half an hour and the disk space. Only a byte-identical file (size, then
+    SHA-256 as published by the hub) is linked.
+    """
+    if not extra['sha256'] or extra['size'] < (64 << 20):
+        return False
+    target = os.path.join(local_dir, extra['path'])
+    if os.path.exists(target) and os.path.getsize(target) == extra['size']:
+        return False
+    name = os.path.basename(extra['path'])
+    models_dir = os.path.dirname(os.path.abspath(local_dir))
+    for folder in sorted(os.listdir(models_dir)):
+        base = os.path.join(models_dir, folder)
+        if folder.startswith('.') or not os.path.isdir(base) or os.path.abspath(base) == os.path.abspath(local_dir):
+            continue
+        for candidate in (os.path.join(base, extra['path']), os.path.join(base, name)):
+            try:
+                if os.path.getsize(candidate) != extra['size']:
+                    continue
+                print(f">>> {name} is already in {folder} - checking that it is the same file...", flush=True)
+                if sha256_of(candidate) != extra['sha256']:
+                    continue
+                os.makedirs(os.path.dirname(target) or local_dir, exist_ok=True)
+                if os.path.exists(target):
+                    os.remove(target)
+                os.link(candidate, target)
+                print(f">>> Reusing {name} from {folder} (no download, no extra disk space)", flush=True)
+                return True
+            except OSError:
+                continue
+    return False
 
 
 def get_token():
@@ -612,6 +676,12 @@ def download_file(repo_id, filename, local_dir, file_idx, file_total,
              speed=0, eta=0)
         return existing, local_path
 
+    # A hard-linked copy (reuse_local_copy) shares its bytes with another model:
+    # never append to or truncate it, start a file of our own.
+    if existing and os.stat(local_path).st_nlink > 1:
+        os.remove(local_path)
+        entry['etag'] = None
+
     last_error = None
     restarts = 0
     attempt = 0
@@ -684,8 +754,8 @@ def download_file(repo_id, filename, local_dir, file_idx, file_total,
 
 
 def main():
-    if len(sys.argv) != 4:
-        print("Usage: python download_model.py <huggingface-gguf-repo> <gguf-file-name> <local-dir>")
+    if len(sys.argv) not in (4, 5):
+        print("Usage: python download_model.py <huggingface-gguf-repo> <gguf-file-name> <local-dir> [extra-files-json]")
         sys.exit(1)
 
     repo_id = sys.argv[1]
@@ -697,6 +767,17 @@ def main():
 
     print(f">>> Checking for split model files in {repo_id}...", flush=True)
     files_to_download = detect_split_files(filename)
+    try:
+        extras = [e for e in parse_extra_files(sys.argv[4] if len(sys.argv) == 5 else '')
+                  if e['path'] not in files_to_download]
+    except (ValueError, TypeError, AttributeError) as e:
+        print(f"Error during download: bad extra file list: {e}", flush=True)
+        sys.exit(1)
+    repo_of = {e['path']: e['repo'] or repo_id for e in extras}
+    files_to_download = files_to_download + [e['path'] for e in extras]
+    if extras:
+        print(f">>> This model needs {len(files_to_download)} files: "
+              f"{', '.join(os.path.basename(f) for f in files_to_download)}", flush=True)
     print(f">>> Downloading {len(files_to_download)} file(s) to {local_dir}...", flush=True)
 
     os.makedirs(local_dir, exist_ok=True)
@@ -707,7 +788,7 @@ def main():
     total_bytes_all = 0
     try:
         for f in files_to_download:
-            url = hf_hub_url(repo_id=repo_id, filename=f)
+            url = hf_hub_url(repo_id=repo_of.get(f, repo_id), filename=f)
             sizes[f] = head_size(url, headers)
             total_bytes_all += sizes[f]
     except FatalHTTPError as e:
@@ -723,9 +804,18 @@ def main():
 
     bytes_before = 0
     try:
+        for extra in extras:
+            if reuse_local_copy(local_dir, extra):
+                entry = state_entry(extra['path'])
+                entry['downloadedBytes'] = extra['size']
+                entry['etag'] = None
+                entry['complete'] = True
+            save_state(force=True)
+        # Files already here first, so progress and time left describe the rest.
+        files_to_download.sort(key=lambda f: 0 if (state_entry(f) or {}).get('complete') else 1)
         for idx, f in enumerate(files_to_download):
             downloaded, path = download_file(
-                repo_id, f, local_dir,
+                repo_of.get(f, repo_id), f, local_dir,
                 idx + 1, len(files_to_download),
                 total_bytes_all, bytes_before, token,
             )

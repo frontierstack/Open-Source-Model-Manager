@@ -210,7 +210,7 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
                 } catch (_) { /* the script falls back to defaults */ }
             }
             restore.push({
-                name, size: String(c.strataSize || 'q2_0').toLowerCase().replace(/\s+/g, '_'),
+                name, size: c.strataKey || String(c.strataSize || 'q2_0').toLowerCase().replace(/\s+/g, '_'),
                 context: c.contextSize, parallel: c.parallelSlots, kv: c.kv, gpuDevices: c.gpuDevices ?? null,
                 contextShift: c.contextShift !== false, compressMemory: c.compressMemory === true,
                 engineSettings: Object.fromEntries((c.engineSettings || []).map(x => String(x).split('=')).filter(p => p.length === 2)),

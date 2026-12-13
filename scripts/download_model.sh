@@ -41,8 +41,8 @@ cleanup() {
 trap cleanup SIGTERM SIGINT
 
 # Download the GGUF model from Hugging Face
-echo ">>> Downloading GGUF model ${GGUF_REPO}/${GGUF_FILE}..."
-python3 -u /usr/src/app/scripts/download_model.py "${GGUF_REPO}" "${GGUF_FILE}" "${MODEL_PATH}" &
+echo ">>> Downloading ${GGUF_REPO}/${GGUF_FILE}..."
+python3 -u /usr/src/app/scripts/download_model.py "${GGUF_REPO}" "${GGUF_FILE}" "${MODEL_PATH}" ${3:+"$3"} &
 
 # Store the Python process PID
 PYTHON_PID=$!
@@ -69,4 +69,4 @@ if [ $PYTHON_EXIT_CODE -ne 0 ]; then
 fi
 
 echo ">>> Model downloaded to ${MODEL_PATH}/${GGUF_FILE}"
-echo ">>> Download complete. Use the Model Manager to load this model into llama.cpp."
+echo ">>> Download complete. Use the Model Manager to load this model."

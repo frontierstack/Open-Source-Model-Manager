@@ -159,7 +159,8 @@ function rankStrata(model, hw, vram, opts = {}) {
         out.reasons.push(`Strata needs NVIDIA driver ${ENGINES.strata.minDriver} or newer (this host has ${hw.driverMajor}).`);
         return out;
     }
-    const size = FLASH_NEXT_SIZES[opts.size || 'q2_0'] || FLASH_NEXT_SIZES.q2_0;
+    // A size key, or the facts of a build found in the models folder.
+    const size = (opts.size && typeof opts.size === 'object') ? opts.size : (FLASH_NEXT_SIZES[opts.size || 'q2_0'] || FLASH_NEXT_SIZES.q2_0);
     const ramGiB = hw.ramGiB || 0;
     const vramNeedGiB = strataVramNeedGiB(size, vram.count);
     const allExpertsOnGpu = vram.totalGiB >= vramNeedGiB;

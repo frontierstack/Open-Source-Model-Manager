@@ -715,6 +715,7 @@ function isValidModelName(modelName) {
 }
 
 const engineRouter = require('./services/engineRouter');
+const strataFiles = require('./services/strataFiles');
 const engineManagerModule = require('./services/engineManager');
 let engineManager = null;   // created once the helpers it needs are defined
 
@@ -2976,6 +2977,9 @@ async function roleModelExists(name) {
     // dir) and are named from a fixed catalog; unloading one must not wipe it.
     const strataNames = new Set(['Qwen3.8-Flash-Next', ...Object.values(engineRouter.FLASH_NEXT_SIZES || {}).map(s => s.name).filter(Boolean)]);
     if (strataNames.has(name)) return true;
+    // A local Strata build runs under its folder's name without "-Strata".
+    const strataDirs = (await fs.readdir('/models').catch(() => [])).filter(d => /[-_.]strata([-_.]gguf)?$/i.test(d));
+    if (strataDirs.some(d => name.startsWith(d.replace(/[-_.]strata([-_.]gguf)?$/i, '')))) return true;
     const candidates = [];
     if (isValidModelName(name)) candidates.push(path.join('/models', name));
     if (/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(name)) candidates.push(path.join('/hf-cache/hub', 'models--' + name.replace('/', '--')));
@@ -4514,7 +4518,21 @@ async function describeModelDownload(modelName, opts = {}) {
         effective = { status: 'complete', percent: 100, resumable: false, reason: 'no download record; GGUF tensor table fits the file' };
     }
 
-    return { downloadState: effective, integrity, incomplete, statusLabel };
+    // Every file that was asked for is here, but a Strata model needs more than
+    // one (a folder holding only the lookup table used to read "Downloaded").
+    let missingFiles = null;
+    if (!incomplete && !statusLabel) {
+        const listed = opts.files || await fs.readdir(modelDir, { recursive: true }).catch(() => []);
+        const strata = strataFiles.inspectFolder(listed);
+        if (strata && !strata.complete) {
+            incomplete = true;
+            missingFiles = strata.missing;
+            statusLabel = 'Missing files';
+            effective = { ...effective, status: 'incomplete', resumable: !!(state && state.repo), reason: `Strata also needs ${strataFiles.missingWords(strata.missing)}` };
+        }
+    }
+
+    return { downloadState: effective, integrity, incomplete, statusLabel, missingFiles };
 }
 
 /**
@@ -4605,6 +4623,30 @@ app.post('/api/models/pull', requireAuth, async (req, res) => {
         return res.status(400).json({ error: 'ggufRepo and ggufFile are required (or modelName for a resume)' });
     }
 
+    // A Strata build is several files. Asking for the pack fetches the set; a
+    // repair ("Get missing files") of a folder that only has companions picks
+    // the build that fits this machine.
+    let extraFiles = null;
+    const askedRole = strataFiles.roleOf(ggufFile);
+    if (askedRole === 'pack' || (askedRole && resumeModelName)) {
+        try {
+            const strata = await strataRepo(ggufRepo);
+            if (strata) {
+                if (askedRole !== 'pack') {
+                    const have = await fs.readdir(path.join('/models', resumeModelName), { recursive: true }).catch(() => []);
+                    const pack = strata.packs.find(p => have.includes(p.path)) || strataFiles.bestPack(strata.packs, strata.hw);
+                    ggufFile = pack.path;
+                }
+                const bundle = strata.bundle(ggufFile);
+                if (!bundle) return res.status(404).json({ error: `${ggufFile} is not in ${ggufRepo}` });
+                extraFiles = bundle.files.filter(f => f.role !== 'pack').map(f => ({ path: f.path, size: f.size, sha256: f.sha256, repo: f.repo || null }));
+                if (bundle.missing.length) broadcast({ type: 'log', level: 'warning', message: `[Downloads] ${ggufRepo} does not publish everything Strata needs (${bundle.missing.join(', ')}); the model may not load` });
+            }
+        } catch (error) {
+            return res.status(502).json({ error: `Could not read the file list of ${ggufRepo}: ${error.message}` });
+        }
+    }
+
     // Never run two downloads of the SAME remote object: they would write the
     // same file, and the ranged resume logic in download_model.py would see the
     // other process's bytes as its own progress.
@@ -4638,7 +4680,7 @@ app.post('/api/models/pull', requireAuth, async (req, res) => {
     const downloadId = crypto.randomUUID();
 
     const scriptPath = '/usr/src/app/scripts/download_model.sh';
-    const child = spawn('bash', [scriptPath, ggufRepo, ggufFile]);
+    const child = spawn('bash', [scriptPath, ggufRepo, ggufFile, ...(extraFiles?.length ? [JSON.stringify(extraFiles)] : [])]);
 
     // Track download
     const downloadInfo = {
@@ -4934,6 +4976,7 @@ app.get('/api/downloads/partial', requireAuth, async (req, res) => {
                 updatedAt: st.updatedAt || null,
                 error: st.error || null,
                 resumable: !!st.resumable,
+                missingFiles: info.missingFiles || null,
                 reason: st.reason || 'incomplete download',
                 integrity: info.integrity,
                 files: st.files || []
@@ -5050,6 +5093,14 @@ app.get('/api/models', requireAuth, async (req, res) => {
                 }
             }
 
+            // A Strata build: its pack says what it is, and its size is the set's.
+            const strataFolder = strataFiles.inspectFolder(files);
+            if (strataFolder && strataFolder.packs.length) {
+                quantization = strataFolder.packs.map(p => strataFiles.packLabel(p.path)).join(' · ');
+                const sizes = await Promise.all(files.filter(f => strataFiles.roleOf(f)).map(f => fs.stat(path.join(modelPath, f)).then(st => (st.isFile() ? st.size : 0)).catch(() => 0)));
+                fileSize = sizes.reduce((a, b) => a + b, 0);
+            }
+
             // Get context size from instance config, or use a default
             // Models have varying native context sizes, but we show a reasonable default
             if (instance?.config?.contextSize) {
@@ -5108,11 +5159,12 @@ app.get('/api/models', requireAuth, async (req, res) => {
                 name: modelName,
                 status,
                 incomplete: dl.incomplete,
+                missingFiles: dl.missingFiles || null,
                 downloadState: dl.downloadState,
                 integrity: dl.integrity,
                 instanceStatus: instance?.status,
-                format: hasGGUF ? 'GGUF' : 'Unknown',
-                targetBackend: instance?.backend || 'llamacpp',
+                format: strataFolder ? 'Strata' : hasGGUF ? 'GGUF' : 'Unknown',
+                targetBackend: instance?.backend || (strataFolder ? 'strata' : 'llamacpp'),
                 loadedIn: instance ? instance.backend : null,
                 port: instance?.port,
                 config: instance?.config,
@@ -7548,7 +7600,45 @@ app.get('/api/huggingface/repo-size/:owner/:repo', requireAuth, async (req, res)
     }
 });
 
-// Get GGUF files for specific repo
+// ---- Strata builds (.strata) on Hugging Face -------------------------------
+// One build is a pack plus its table, draft layer and tokenizer
+// (services/strataFiles.js), so Discover offers packs and a pull of one fetches
+// the whole set.
+const hfTreeCache = new Map();   // repoId -> { at, files }
+async function hfRepoTree(repoId) {
+    const hit = hfTreeCache.get(repoId);
+    if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.files;
+    const token = process.env.HUGGING_FACE_HUB_TOKEN;
+    const files = [];
+    let url = `https://huggingface.co/api/models/${repoId}/tree/main?recursive=true`;
+    for (let page = 0; url && page < 5; page++) {
+        const r = await axios.get(url, { timeout: 20000, ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) });
+        for (const e of Array.isArray(r.data) ? r.data : []) {
+            if (e.type === 'file') files.push({ path: e.path, size: Number(e.size) || 0, sha256: e.lfs?.oid || null });
+        }
+        url = (String(r.headers?.link || '').match(/<([^>]+)>;\s*rel="next"/) || [])[1] || null;
+    }
+    if (hfTreeCache.size > 50) hfTreeCache.clear();
+    hfTreeCache.set(repoId, { at: Date.now(), files });
+    return files;
+}
+// The card and RAM a build has to fit (a .strata build runs on one card).
+async function strataHardware() {
+    const hw = await engineManager.hardwareProfile().catch(() => ({}));
+    return { gpuGiB: Math.max(0, ...(hw.gpus || []).map(g => (g.memoryTotalMiB || 0) / 1024)), ramGiB: hw.ramGiB || 0 };
+}
+// { repo tree, hardware, bundle(path) } for a repo that publishes .strata packs, else null.
+async function strataRepo(repoId) {
+    const files = await hfRepoTree(repoId);
+    const packs = strataFiles.packsIn(files);
+    if (!packs.length) return null;
+    const hw = await strataHardware();
+    const base = strataFiles.baseRepoFor(`${repoId} ${packs[0].path}`);
+    const baseFiles = base && base.repo !== repoId ? await hfRepoTree(base.repo).catch(() => []) : [];
+    return { files, packs, hw, bundle: (p) => strataFiles.bundleFor(files, p, { hw, baseRepo: base?.repo || null, baseFiles }) };
+}
+
+// Get the downloadable model files of a repo: GGUF files, or Strata builds
 app.get('/api/huggingface/files/:owner/:repo', requireAuth, async (req, res) => {
     // Check permission
     if (!checkPermission(req.apiKeyData, 'models')) {
@@ -7560,8 +7650,30 @@ app.get('/api/huggingface/files/:owner/:repo', requireAuth, async (req, res) => 
 
     try {
         const response = await axios.get(`https://huggingface.co/api/models/${repoId}`);
-        const ggufFiles = response.data.siblings.filter(f => f.rfilename.endsWith('.gguf'));
-        res.json(ggufFiles);
+        const siblings = response.data.siblings || [];
+        const ggufFiles = siblings.filter(f => f.rfilename.endsWith('.gguf'));
+        const strata = siblings.some(f => strataFiles.roleOf(f.rfilename) === 'pack') ? await strataRepo(repoId) : null;
+        if (!strata) {
+            // Some repos publish a prepared Strata package instead: a trunk GGUF
+            // with a folder of experts.bin/dense.bin. One file of it loads nowhere.
+            const packaged = siblings.some(f => /(^|\/)(experts|dense)\.bin$/.test(f.rfilename));
+            return res.json(packaged ? ggufFiles.map(f => ({ ...f, partOfPackage: true })) : ggufFiles);
+        }
+        const best = strataFiles.bestPack(strata.packs, strata.hw);
+        const labels = strataFiles.packLabels(strata.packs);
+        const builds = strata.packs.map((p) => {
+            const b = strata.bundle(p.path);
+            return {
+                rfilename: p.path, size: p.size,
+                strata: {
+                    label: labels[p.path], fit: strataFiles.fitOf(p.size, strata.hw), recommended: p === best,
+                    totalBytes: b.totalBytes, missing: b.missing,
+                    files: b.files.map(f => ({ name: f.path, size: f.size, role: f.role, ...(f.repo ? { repo: f.repo } : {}) })),
+                },
+            };
+        });
+        // The lookup tables come with each build; alone they cannot be loaded.
+        res.json([...builds, ...ggufFiles.filter(f => strataFiles.roleOf(f.rfilename) !== 'ple')]);
     } catch (error) {
         console.error('HuggingFace files error:', error.message);
         res.status(500).json({ error: error.message });
