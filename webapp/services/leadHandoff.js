@@ -401,6 +401,10 @@ const CORRECTION_RES = [
     /\bwhere(?:'s| is| are) (?:the|my) (?:\w+ ){0,2}(?:chart|graph|line|bars?|table|file|data|results?|answer|report|link|download|image|picture|code|script|output|pdf|summary|rest)\b/i,
     /\b(?:not listening|didn'?t listen|wrong (?:data|numbers|dates|chart|graph|answer|results?|months?)|missing (?:data|results?|entries|months?|the \w+))\b/i,
     /\b(?:redo|re-do|try again|do it again|do it right|start over)\b/i,
+    // "no, I want the full script", "that is not the full file", "not the whole thing"
+    /^\s*no+\b[,.!\s]+(?:i|that|this|it|you|not|the)\b/i,
+    /\b(?:that|this|it)(?:'?s| is| was)? not (?:the|a|an|what|even|really)\b/i,
+    /\bnot the (?:full|whole|complete|entire|right|correct|actual|real)\b/i,
 ];
 const CONTINUE_ASK_RE = /^(?:please\s+)?(?:continue|keep going|carry on|go on|resume|proceed|finish(?: (?:it|that|this|up|the \w+))?|keep at it|don'?t stop)\b|\b(?:you (?:stopped|quit|gave up|didn'?t finish|did not finish|never finished)|(?:it|that) (?:stopped|got cut off|was cut off)|unfinished|pick up where you left off)\b/i;
 

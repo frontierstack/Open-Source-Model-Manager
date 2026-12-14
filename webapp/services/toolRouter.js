@@ -105,6 +105,10 @@ const INTENT_RULES = [
     // it here pins it through the per-conversation selection cache too).
     [/\b(in parallel|simultaneously|concurrently|at the same time|side by side|(two|three|four|multiple|several|parallel|separate|different|\d+) (agents?|workers?|researchers?|assistants?|sub-?agents?|sub-?tasks?)|\bdelegate\b|\b(compare|comparison|contrast|versus|vs\.?)\b|\b(each|all|every one) of (these|those|the following|them)\b|\bboth\b[^.\n]{0,40}\b(sites?|urls?|pages?|files?|repos?|companies|products?|options?|topics?|papers?|articles?)\b)/i, ['delegate']],
     [/\b(search|google|look ?up|latest|current|news|headline|today'?s|recent)\b|https?:\/\/|www\./i, ['web']],
+    // Decoding / de-obfuscating content is COMPUTED: the routine has to run on
+    // the real bytes. Without an interpreter on offer the model read the
+    // obfuscated text and wrote a "decoded" result from imagination.
+    [/\b(de-?obfuscat\w*|deob\b|decrypt\w*|decod(?:e|ed|ing)\b|un-?pack\w*|unxor|xor[- ]?decod\w*|decipher\w*)/i, ['run_python', 'read_file', 'grep_code', 'make_downloadable']],
     // Git history of a repository ("run git log", "recent commits", "who
     // changed this file"): the git_* skills return it structured in one call.
     // Without the rule they were often not advertised, and the model ran git

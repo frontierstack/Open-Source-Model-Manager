@@ -1874,7 +1874,13 @@ export default function ChatContainer({
         });
 
         // Add system prompt if selected
-        const selectedSystemPrompt = systemPrompts.find(p => p.id === settings.selectedSystemPromptId);
+        // Read at SEND time from the store, not from this render's closure: a
+        // persona switched (or edited) a moment ago, a queued message or a
+        // parallel send must all go out with the persona selected NOW.
+        const liveState = useChatStore.getState();
+        const livePrompts = Array.isArray(liveState.systemPrompts) && liveState.systemPrompts.length ? liveState.systemPrompts : systemPrompts;
+        const liveSelectedId = liveState.settings ? liveState.settings.selectedSystemPromptId : settings.selectedSystemPromptId;
+        const selectedSystemPrompt = livePrompts.find(p => p.id === liveSelectedId);
         if (selectedSystemPrompt) {
             apiMessages.unshift({
                 role: 'system',
@@ -3124,6 +3130,14 @@ export default function ChatContainer({
             role: 'user',
             content: continuationPrompt
         });
+
+        // The selected persona applies to a continuation too (it used to be
+        // sent with no system prompt at all).
+        {
+            const st = useChatStore.getState();
+            const sel = (st.systemPrompts || []).find(p => p.id === (st.settings && st.settings.selectedSystemPromptId));
+            if (sel && sel.content) apiMessages.unshift({ role: 'system', content: sel.content });
+        }
 
         // Find the original message and remember its position
         const originalMsg = currentMsgs.find(m => m.id === messageId);

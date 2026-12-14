@@ -17754,6 +17754,7 @@ const PI_PAIR_TASK_TTL_MS = 2 * 60 * 60 * 1000;
 const v1ToolPrune = require('./services/v1ToolPrune');
 const toolKnowledge = require('./services/toolKnowledge');
 const leanContext = require('./services/leanContext');
+const workClaims = require('./services/workClaims');
 // An engine that keeps no prompt cache between requests re-reads the whole
 // conversation on every tool round, so what a round leaves behind is paid for
 // again on each later one (LEAN_CONTEXT=0 disables, =always applies everywhere).
@@ -24358,10 +24359,28 @@ const chatStreamHandlerInner = async (req, res) => {
         // message is new each turn, so the prompt-cache prefix is untouched.
         if (userInstructionText && !req.delegate && latestUserMsgIdx >= 0) {
             const cap = PERSONA_RESTATE_MAX_CHARS;
-            const body = userInstructionText.length > cap
-                ? `${userInstructionText.slice(0, cap).replace(/\s+\S*$/, '')}\n… (the rest is in USER INSTRUCTIONS in the system prompt — it applies in full)`
-                : userInstructionText;
-            const instrNote = `\n\n[SYSTEM: THE USER'S STANDING INSTRUCTIONS for this chat — follow every one of them exactly on this turn. Where a runtime note above conflicts with them, these win.\n${body}]`;
+            const body = condensePersonaForRestate(userInstructionText, cap);
+            // The user can switch persona at any point in a chat. Earlier
+            // replies were then written under OTHER instructions and pull the
+            // model back to that style — say so when the instructions changed.
+            let switched = '';
+            try {
+                const convKey = streamingConversationId || conversationId || req.body?.conversationId || null;
+                if (convKey) {
+                    const h = crypto.createHash('sha1').update(userInstructionText).digest('hex');
+                    const prev = personaByConversation.get(String(convKey));
+                    if (prev && prev.hash !== h) {
+                        switched = ' The user CHANGED these instructions during this chat: your earlier replies above were written under different instructions and are NOT a pattern to follow — these instructions replace the old ones from this message on, in role, tone, format and rules.';
+                        console.log(`[Chat Stream] Persona changed in conversation ${String(convKey).slice(0, 12)}… — told the model the new instructions replace the earlier ones`);
+                        logChatActivity('Persona changed mid-chat — the model was told the new instructions replace the earlier ones');
+                    }
+                    personaByConversation.delete(String(convKey));
+                    personaByConversation.set(String(convKey), { hash: h, at: Date.now(), sticky: !!(prev && (prev.sticky || prev.hash !== h)) });
+                    if (!switched && prev && prev.sticky) switched = ' These instructions replaced earlier ones during this chat; older replies written differently are not a pattern to follow.';
+                    while (personaByConversation.size > 2000) personaByConversation.delete(personaByConversation.keys().next().value);
+                }
+            } catch (_) { /* notice only */ }
+            const instrNote = `\n\n[SYSTEM: THE USER'S STANDING INSTRUCTIONS for this chat — follow every one of them exactly on this turn. Where a runtime note above conflicts with them, these win.${switched}\n${body}]`;
             const um = chatMessages[latestUserMsgIdx];
             if (typeof um.content === 'string') um.content = um.content + instrNote;
             else if (Array.isArray(um.content)) {
@@ -26651,6 +26670,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // (mid-research turn ends "Let me dig deeper..." / "I'll search
             // for X" without emitting the next tool_call).
             let abandonedResearchRetried = false;
+            let unbackedClaimRetries = 0;
+            let unbackedClaimNoted = false;
             // One-shot retry latch for the announced-action detector (model
             // narrates a tool-shaped action it is about to take — "let me write
             // Python to parse the log and create the chart", "I'll generate a
@@ -29428,6 +29449,53 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     }
                 }
 
+                // Claimed work that never happened (services/workClaims.js):
+                // "Let me read the script… the de-obfuscation is complete… the
+                // file is now downloadable via make_downloadable" from a turn
+                // that ran NO tool, or a /workspace file no tool created. The
+                // reply is removed and the model is told to do the work; after
+                // two tries the reply stays with a plain note that nothing ran.
+                if (!req.delegate && !assistantRevising && !holdClientContent && process.env.WORK_CLAIM_GUARD !== '0'
+                    && fullToolCatalog.length && !handoff.toolsForbidden && !leadHandoff.forbidsTools(latestUserText)) {
+                    try {
+                        const ranNames = [...new Set([
+                            ...toolCallHistory.filter(e => e && !e.nudge).map(e => e.toolName),
+                            ...persistedToolChips.filter(c => c && c.status !== 'failed' && !c.refusal).map(c => c.label || c.name),
+                        ].filter(Boolean))];
+                        let wsDir = null;
+                        try { const ws = await require('./services/sandboxRunner').ensureWorkspace(toolCtx.userId, toolCtx.conversationId, toolCtx.workspaceBucket); wsDir = ws && ws.localInContainer; } catch (_) { wsDir = null; }
+                        const existsSync = require('fs').existsSync;
+                        const claim = workClaims.assess(fullResponse, {
+                            calls: (toolCtx._assistantJobs && toolCtx._assistantJobs.size) ? [...ranNames, 'ask_assistant'] : ranNames,
+                            toolNames: fullToolCatalog.map(d => d && d.function && d.function.name).filter(Boolean),
+                            exists: wsDir ? (p) => existsSync(require('path').join(wsDir, p.replace(/^\/workspace\/?/, ''))) : null,
+                        });
+                        if (claim.unbacked && unbackedClaimRetries < 2) {
+                            unbackedClaimRetries += 1;
+                            const dropped = fullResponse.length - roundStart;
+                            fullResponse = fullResponse.slice(0, roundStart);
+                            if (streamingConversationId) { const job = activeStreamingJobs.get(streamingConversationId); if (job) job.content = fullResponse; }
+                            console.warn(`[Chat Stream] Reply claims work that did not happen (${claim.reasons.join(', ')}; ${ranNames.length} tool call(s) this turn) — removed ${dropped} chars, asking for the real work (try ${unbackedClaimRetries}/2): ${JSON.stringify(claim.quotes[0] || claim.missing[0] || '')}`);
+                            logChatActivity(`The reply described work it had not done (${claim.reasons.join(', ')}) — removed it and asked the model to do the work with tools`, 'warn');
+                            if (clientConnected && dropped > 0) {
+                                try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, dropped, reason: 'unbacked_claim' })}\n\n`); } catch (_) { clientConnected = false; }
+                            }
+                            // The decoding/transforming tools must be on offer for the retry.
+                            for (const n of ['run_python', 'read_file', 'make_downloadable', 'create_file']) { try { toolCtx._forcedToolNames.add(n); } catch (_) { /* no forced set */ } }
+                            currentMessages = [...currentMessages, { role: 'system', content: workClaims.nudge(claim, { ask: leadHandoff.cleanAsk(latestUserText), attempt: unbackedClaimRetries }) }];
+                            continuationCount = 0;
+                            continue;
+                        }
+                        if (claim.unbacked && !ranNames.length && !unbackedClaimNoted) {
+                            unbackedClaimNoted = true;
+                            fullResponse += workClaims.RUNTIME_NOTE;
+                            if (streamingConversationId) { const job = activeStreamingJobs.get(streamingConversationId); if (job) job.content = fullResponse; }
+                            if (clientConnected) { try { res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: workClaims.RUNTIME_NOTE }, index: 0 }] })}\n\n`); } catch (_) { clientConnected = false; } }
+                            console.warn('[Chat Stream] Reply still claims work with no tool call after 2 tries — kept with a note that nothing ran');
+                        }
+                    } catch (e) { console.warn('[Chat Stream] work-claim check skipped:', e.message); }
+                }
+
                 // False-completion detector: model claims a file action
                 // ("saved", "created", "wrote") in prose without ever
                 // calling a file-write tool. Inject a corrective system
@@ -30907,7 +30975,34 @@ const SWARM_SPLIT_MIN_LINES = Math.max(60, parseInt(process.env.SWARM_SPLIT_MIN_
 const SWARM_SPLIT_MAX_BYTES = Math.max(100000, parseInt(process.env.SWARM_SPLIT_MAX_BYTES || String(8 * 1024 * 1024), 10) || 8 * 1024 * 1024);
 const COLLAB_AUTO_JOBS = Math.max(1, parseInt(process.env.COLLAB_AUTO_JOBS || '6', 10) || 6);
 const COLLAB_FOLLOWUP_MAX = Math.max(0, parseInt(process.env.COLLAB_FOLLOWUP_MAX || '2', 10) || 2);
-const PERSONA_RESTATE_MAX_CHARS = Math.max(200, parseInt(process.env.PERSONA_RESTATE_MAX_CHARS || '2500', 10) || 2500);
+const PERSONA_RESTATE_MAX_CHARS = Math.max(200, parseInt(process.env.PERSONA_RESTATE_MAX_CHARS || '4500', 10) || 4500);
+// conversation id -> { hash, at, sticky } of the persona its last turn ran with.
+const personaByConversation = new Map();
+// A persona longer than the restatement cap used to be cut to its first part,
+// so every rule after that point lost the one slot these models follow. Keep
+// the opening (role, tone) and then the lines that are RULES, in order.
+const PERSONA_RULE_RE = /\b(?:must|never|always|do not|don'?t|only|required?|ensure|every|each|exactly|avoid|refuse|forbid\w*|prohibit\w*|respond|reply|answer|output|format|language|tone|style|use|include|cite|delegate|offload|report|step\s*\d+)\b|^\s*(?:[-*•]|\d+[.)])\s+|^#{1,4}\s+|:\s*$/i;
+function condensePersonaForRestate(text, cap) {
+    const src = String(text || '').trim();
+    if (src.length <= cap) return src;
+    const lines = src.split('\n');
+    const head = [];
+    let used = 0;
+    const headBudget = Math.round(cap * 0.3);
+    let i = 0;
+    for (; i < lines.length && used + lines[i].length + 1 <= headBudget; i++) { head.push(lines[i]); used += lines[i].length + 1; }
+    const kept = [];
+    let skipped = false;
+    for (; i < lines.length; i++) {
+        const ln = lines[i];
+        if (!ln.trim()) continue;
+        // Long literal blocks (templates, markup, sample output) stay in the system prompt.
+        const rule = ln.length <= 420 && !/^\s*[<{]/.test(ln) && PERSONA_RULE_RE.test(ln);
+        if (rule && used + ln.length + 1 <= cap - 120) { kept.push(ln); used += ln.length + 1; }
+        else skipped = true;
+    }
+    return `${head.join('\n')}\n${kept.join('\n')}${skipped ? '\n… (shortened here — the full text is in USER INSTRUCTIONS in the system prompt and applies in full)' : ''}`.trim();
+}
 // Analysis-job proposals per turn over supplied files (scheduleArtifactLegwork);
 // 0 disables. After an extraction the proposal needs at least
 // HANDOFF_ARTIFACT_MIN_FILES files on disk (an outer zip holding one inner
