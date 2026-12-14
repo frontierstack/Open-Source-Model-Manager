@@ -17753,6 +17753,50 @@ function v1PersonaCacheSet(key, result) {
 const PI_PAIR_TASK_TTL_MS = 2 * 60 * 60 * 1000;
 const v1ToolPrune = require('./services/v1ToolPrune');
 const toolKnowledge = require('./services/toolKnowledge');
+const leanContext = require('./services/leanContext');
+// An engine that keeps no prompt cache between requests re-reads the whole
+// conversation on every tool round, so what a round leaves behind is paid for
+// again on each later one (LEAN_CONTEXT=0 disables, =always applies everywhere).
+// One slow page must not hold a round of parallel calls: a round waits for its
+// slowest call, and a single browser-rendered page (13-60 s) kept three
+// finished results waiting. When every OTHER call of the round has been done
+// for WEB_STRAGGLER_GRACE_MS and this read has run WEB_STRAGGLER_MS, the round
+// goes on without it; the load keeps running and a second read of the same url
+// returns it. Only in rounds with 2+ calls. WEB_STRAGGLER=0 disables.
+const WEB_STRAGGLER_MS = Math.max(3000, parseInt(process.env.WEB_STRAGGLER_MS || '8000', 10) || 8000);
+const WEB_STRAGGLER_GRACE_MS = Math.max(500, parseInt(process.env.WEB_STRAGGLER_GRACE_MS || '2000', 10) || 2000);
+function webStragglerRace(ctx, p, url, key) {
+    const st = ctx && ctx._roundState;
+    if (process.env.WEB_STRAGGLER === '0' || !st || st.total < 2) return p;
+    const t0 = Date.now();
+    return new Promise((resolve, reject) => {
+        let done = false;
+        const timer = setInterval(() => {
+            if (done) return;
+            const now = Date.now();
+            if (now - t0 < WEB_STRAGGLER_MS || st.settled < st.total - 1 || now - st.lastAt < WEB_STRAGGLER_GRACE_MS) return;
+            done = true; clearInterval(timer);
+            p.catch(() => null);                       // keeps loading; never an unhandled rejection
+            try { ctx._webLate.set(key, p); } catch (_) { /* no registry */ }
+            const secs = Math.round((now - t0) / 1000);
+            console.log(`[web] ${url} still loading after ${secs}s while the round's other ${st.total - 1} call(s) were done — the round continues without it`);
+            resolve({ mode: 'read', url, pending: true, content: '',
+                note: `This page was still loading after ${secs} s while your other calls in this step had finished, so the step went on without it. It keeps loading in the background: if you still need it, read this exact url again and it returns as soon as it is ready. If your other results already answer the question, do not wait for it.` });
+        }, 400);
+        if (timer.unref) timer.unref();
+        p.then((v) => { if (!done) { done = true; clearInterval(timer); resolve(v); } },
+            (e) => { if (!done) { done = true; clearInterval(timer); reject(e); } });
+    });
+}
+const LEAN_READ_CHARS = Math.max(4000, parseInt(process.env.LEAN_READ_CHARS || '10000', 10) || 10000);
+const LEAN_SEARCH_READ_MS = Math.max(500, parseInt(process.env.LEAN_SEARCH_READ_MS || '3500', 10) || 3500);
+const LEAN_SEARCH_READS = Math.max(0, Math.min(3, parseInt(process.env.LEAN_SEARCH_READS ?? '2', 10) || 0));
+function instanceHasNoPromptCache(inst) {
+    if (process.env.LEAN_CONTEXT === '0') return false;
+    try { if (require('fs').existsSync('/tmp/lean-off')) return false; } catch (_) { /* no switch file */ }
+    if (process.env.LEAN_CONTEXT === 'always') return true;
+    return !!(inst && inst.backend === 'strata' && inst.config && inst.config.singleCard);
+}
 const v1PruneLogged = new Map();
 const piPairTasks = new Map();        // taskKey -> { at, plan } | { at, pending: Promise }
 const piAssistantByKey = new Map();   // apiKeyId -> { taskKey, lead, assistant, ctx }
@@ -23347,6 +23391,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // reported it to the user as a failure (2026-08-12). 15% headroom
             // for the metadata the skill wraps around its page.
             resultBudgetChars: Math.round(turnResultCap(contextSize, req) * 0.85),
+            _leanWeb: instanceHasNoPromptCache(targetInstance),
             // ── delegation (parallel worker agents) ──────────────────────
             // The model this turn runs on + effort, so a worker inherits them;
             // the sandbox bucket workers share; the nesting depth (a worker
@@ -25534,6 +25579,7 @@ const chatStreamHandlerInner = async (req, res) => {
         // The recalled theme's measured call budget (null without enough history).
         let memoryBudget = (process.env.CORE_MEMORY_BUDGET_ADVISE !== '0' && recalledCore && recalledCore.budget) || null;
         let memoryCallCount = 0, memoryBudgetNudges = 0;
+        let leanSavedChars = 0;
 const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3', 10);
         // Breadth-read budget: N successful whole-file read_file calls in one
         // turn is the "read the repo one file at a time" pattern. Every file is
@@ -26926,6 +26972,20 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         2048,
                         contextSize - toolCatalogTokens - MIN_OUTPUT_BUDGET - 200
                     );
+                    // No prompt cache: web results the model has already read
+                    // and acted on shrink to their relevant parts, so later
+                    // rounds do not re-read whole pages (11 s of reading before
+                    // the last answer of a four-page lookup).
+                    if (toolCtx._leanWeb && toolCallRound > 1) {
+                        try {
+                            const lean = leanContext.condenseOldWebResults(currentMessages, { query: `${leadHandoff.cleanAsk(latestUserText || '')} ${toolCtx._leanFocus || ''}`, keepRounds: 1 });
+                            if (lean.condensed) {
+                                currentMessages = lean.messages;
+                                leanSavedChars += lean.savedChars;
+                                console.log(`[Chat Stream] Lean context: ${lean.condensed} earlier web result(s) shortened to their relevant parts (~${Math.round(lean.savedChars / 3.4)} fewer tokens to re-read each round, ${Math.round(leanSavedChars / 3.4)} this turn)`);
+                            }
+                        } catch (e) { console.warn('[Chat Stream] lean context skipped:', e.message); }
+                    }
                     const trimResult = trimToolHistoryToFit(currentMessages, trimBudget);
                     trimmedThisRound = trimResult.dropped > 0;
                     if (trimResult.dropped > 0 || trimResult.truncated > 0) {
@@ -28094,8 +28154,12 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     toolCtx._roundOthersDone = null;
                     let roundOthersLeft = roundHasAwait ? roundOthers.length : 0;
                     if (roundHasAwait && roundOthers.length) toolCtx._roundOthersDone = false;
+                    // How far the round's calls have got (for webStragglerRace).
+                    const roundState = { total: perCall.filter(pc => pc && pc.call && !pc.nudge).length, settled: 0, lastAt: Date.now() };
+                    toolCtx._roundState = roundState;
                     const dispatched = await runDispatchPool(perCall, TOOL_PARALLELISM, async (pc) => {
                         const r = await dispatchOne(pc);
+                        if (pc && pc.call && !pc.nudge) { roundState.settled += 1; roundState.lastAt = Date.now(); }
                         if (roundOthersLeft > 0 && roundOthers.includes(pc) && --roundOthersLeft === 0) toolCtx._roundOthersDone = true;
                         return r;
                     });
@@ -35365,7 +35429,12 @@ app.use((req, res) => {
             // a flat 15k: a list page cut to its first part was read as the
             // whole list (a newest-first post feed charted as "no posts before
             // August"), and models rarely ask for a bigger read themselves.
-            const budget = typeof ctx?.resultBudgetChars === 'number' && ctx.resultBudgetChars > 0
+            // On an engine with no prompt cache a page stays in the prompt and
+            // is re-read every later round: a default read is the first
+            // LEAN_READ_CHARS, with the cut named and `find`/maxLength to go on.
+            const budget = (ctx && ctx._leanWeb && !args?.find)
+                ? LEAN_READ_CHARS
+                : typeof ctx?.resultBudgetChars === 'number' && ctx.resultBudgetChars > 0
                 ? Math.max(15000, Math.min(60000, Math.round(ctx.resultBudgetChars * 0.9))) : 15000;
             const maxLength = Math.min(100_000, Math.max(100, parseInt(args?.maxLength || budget, 10)));
             try {
@@ -35713,7 +35782,11 @@ app.use((req, res) => {
                     };
                 }
                 // Optionally read the top N result URLs in the same call.
-                const readN = Math.min(3, Math.max(0, parseInt(a.read || 0, 10)));
+                // No prompt cache: a search also brings the relevant parts of
+                // its top results, so the usual "search, then read" is one
+                // round instead of two (each round re-reads everything).
+                const autoRead = a.read == null && !!ctx._leanWeb && !(staleExtra && (staleExtra.noNewResults || staleExtra.success === false)) && LEAN_SEARCH_READS > 0;
+                const readN = autoRead ? LEAN_SEARCH_READS : Math.min(3, Math.max(0, parseInt(a.read || 0, 10)));
                 if (readN && sr && Array.isArray(sr.results) && sr.results.length) {
                     // Copy before attaching page text. web_search's cache stores the
                     // very object it returns, and the cache-HIT path only shallow-
@@ -35732,7 +35805,10 @@ app.use((req, res) => {
                     // automated access is skipped, and a read that gets refused is
                     // replaced by the next unread result.
                     const BLOCKED_NOTE = 'this site refuses automated reads right now; use this excerpt or another result';
-                    const readTop = (r) => run('fetch_url', { url: r.url, maxLength: 2500 }).catch(() => null);
+                    // An automatic read never holds the search back for long.
+                    const readTop = (r) => (autoRead
+                        ? Promise.race([run('fetch_url', { url: r.url, maxLength: 12000 }).catch(() => null), new Promise(resolve => setTimeout(() => resolve(null), LEAN_SEARCH_READ_MS))])
+                        : run('fetch_url', { url: r.url, maxLength: 2500 }).catch(() => null));
                     copied.forEach(r => { if (r && r.url && hostBlockReason(r.url)) r.blocked = BLOCKED_NOTE; });
                     const readable = fresh.filter(r => !r.blocked);
                     const top = readable.slice(0, readN);   // every result already read → nothing to fetch
@@ -35744,11 +35820,13 @@ app.use((req, res) => {
                     top.forEach((r, i) => {
                         const c = reads[i] && reads[i].content;
                         if (!c) return;
-                        r.content = String(c).slice(0, 2500);
+                        r.content = autoRead ? leanContext.focusExcerpt(String(c), `${a.query || ''} ${ctx.latestUserText || ''}`, 2200) : String(c).slice(0, 2500);
                         // Say when the page was cut, and pass its pagination on —
                         // a listing read this way looked complete while missing
                         // items (29 of 32 books), and its next page was invisible.
-                        if (String(c).length > 2500) r.contentTruncated = `${String(c).length} chars; only the first 2500 are here — read this url for the full page`;
+                        if (String(c).length > 2500) r.contentTruncated = autoRead
+                            ? `the parts of this page that match the search (${String(c).length}+ chars in all) — read this url for the full page`
+                            : `${String(c).length} chars; only the first 2500 are here — read this url for the full page`;
                         const pg = reads[i].pagination;
                         if (pg && pg.next) { r.pagination = { next: pg.next, current: pg.current, last: pg.last }; noteSeen(pg.next); }
                     });
@@ -36027,7 +36105,15 @@ app.use((req, res) => {
                             'To get the real link, read the index/listing page that mentions the item with find:"<its name or number>", or search for its exact title and copy the URL from the result.',
                     };
                 }
-                const r = await readOneInner(url);
+                // A read that is still loading long after the round's other
+                // calls finished does not hold the round (see webStragglerRace);
+                // reading the same url again picks the finished load up.
+                const lateKey = `${mode}|${want}|${findTerm}|${url}`;
+                if (!ctx._webLate) ctx._webLate = new Map();
+                let inner = ctx._webLate.get(lateKey);
+                if (inner) ctx._webLate.delete(lateKey); else inner = readOneInner(url);
+                const r = await webStragglerRace(ctx, inner, url, lateKey);
+                if (r && r.pending === true) return r;
                 if (isDeadResult(r)) {
                     ctx._webDeadUrls.set(url, { error: String(r.error || 'HTTP 404').slice(0, 80), repeats: 0 });
                     if (unseen && host) ctx._webGuess404ByHost.set(host, guessed404 + 1);
