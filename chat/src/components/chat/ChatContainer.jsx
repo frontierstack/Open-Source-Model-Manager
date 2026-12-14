@@ -2339,7 +2339,15 @@ export default function ChatContainer({
                                 pendingContentRef.current = reasoningDisabled
                                     ? (rewound.content || '').replace(REASONING_TAG_RE, '')
                                     : (rewound.content || '');
-                                if (parsed.held || parsed.reason === 'checker_edit') {
+                                // The server moved the tool calls' positions in the
+                                // text (repeats were removed): follow it.
+                                if (parsed.chipOffsets && typeof parsed.chipOffsets === 'object') {
+                                    for (const tc of (useChatStore.getState().streamingToolCalls || [])) {
+                                        const id = tc && (tc.tool_call_id || tc.toolCallId);
+                                        if (id && Number.isFinite(parsed.chipOffsets[id])) patchStreamingToolCall(id, { contentOffset: parsed.chipOffsets[id] });
+                                    }
+                                }
+                                if (parsed.held || parsed.reason === 'checker_edit' || parsed.reason === 'tidy') {
                                     // A revision the server produced silently while the
                                     // old draft stayed on screen, or the checker's edited
                                     // answer: this frame IS the final text. Swap it in
@@ -2347,7 +2355,7 @@ export default function ChatContainer({
                                     // bubble so the change reads as a polish.
                                     displayedContentLenRef.current = pendingContentRef.current.length;
                                     setStreamingContent(pendingContentRef.current);
-                                    markStreamingRevised();
+                                    if (parsed.reason !== 'tidy') markStreamingRevised();
                                     // The swapped-in text replaced the draft from
                                     // `answerStart` on; a chip stamped past that point
                                     // would split the new text at a stale position.

@@ -6,6 +6,7 @@ import ToolCallBlock, { BrowserAgentPanel } from './ToolCallBlock';
 import ToolMilestones, { stepVerb, callSubject } from './ToolMilestones';
 import SourceCluster from './SourceCluster';
 import ToolIconStack, { ToolTile } from './ToolIconStack';
+import { PREVIEWABLE_LANGS } from '../../utils/toolCodeArtifacts';
 import SmoothCollapse from './SmoothCollapse';
 import { distinctTools } from '../../utils/toolIcons';
 import FilePreviewModal, { isAttachmentPreviewable } from './FilePreviewModal';
@@ -340,25 +341,31 @@ function HandoffTimeline({ rows }) {
     );
 }
 function HandoffRows({ rows, board, goals }) {
-    const [open, setOpen] = useState(true);
+    const [open, setOpen] = useState(false);
     if (!rows.length) return null;
     const label = teamLabel(rows.map(r => r.model), true);
     const summary = handoffSummary(rows);
     return (
-        <div className={`msg-turn msg-turn--live${open ? '' : ' is-collapsed'}`} aria-live="polite">
+        <div className={`msg-team msg-team--live${open ? ' is-open' : ''}`} aria-live="polite">
             <button
                 type="button"
-                className="msg-turn-head msg-turn-toggle"
+                className="msg-team-toggle srcx-bar bar-style"
                 onClick={() => setOpen(v => !v)}
                 aria-expanded={open}
-                aria-label={open ? 'Collapse live two-model activity' : 'Expand live two-model activity'}
+                aria-label={open ? 'Collapse agent activity' : 'Expand agent activity'}
             >
-                <ChevronDown strokeWidth={2} />
+                <span className="srcx-stack"><ToolTile name="ask_assistant" ring /></span>
                 <span className="msg-turn-label">{label}</span>
+                <span className="msg-team-live" aria-hidden="true" />
                 {summary.length > 0 && <span className="msg-turn-totals">{summary.join(' \u00b7 ')}</span>}
+                <ChevronDown className="srcx-chev" strokeWidth={1.75} />
             </button>
-            {open && <HandoffTimeline rows={rows} />}
-            {open && <TeamBoard entries={board} goals={goals} live />}
+            <SmoothCollapse open={open}>{() => (
+                <div className="msg-team-panel">
+                    <HandoffTimeline rows={rows} />
+                    <TeamBoard entries={board} goals={goals} live />
+                </div>
+            )}</SmoothCollapse>
         </div>
     );
 }
@@ -774,25 +781,30 @@ function TeamBoard({ entries, goals, live = false }) {
 }
 
 function ExchangePanel({ steps, board, goals }) {
-    const [open, setOpen] = useState(true);
+    const [open, setOpen] = useState(false);
     if (!steps.length) return null;
     const { lead, assistant, totals, label } = exchangeSummary(steps);
     return (
-        <section className={`msg-turn${open ? '' : ' is-collapsed'}`} aria-label={`${label} on this turn`}>
+        <section className={`msg-team${open ? ' is-open' : ''}`} aria-label={`${label} on this turn`}>
             <button
                 type="button"
-                className="msg-turn-head msg-turn-toggle"
+                className="msg-team-toggle srcx-bar bar-style"
                 onClick={() => setOpen(v => !v)}
                 aria-expanded={open}
-                aria-label={open ? 'Collapse two-model details' : 'Expand two-model details'}
+                aria-label={open ? 'Collapse agent details' : 'Expand agent details'}
             >
-                <ChevronDown strokeWidth={2} />
-                <span className="msg-turn-label">{label} on this turn</span>
-                <PairPills lead={lead} assistant={assistant} />
+                <span className="srcx-stack"><ToolTile name="ask_assistant" ring /></span>
+                <span className="msg-turn-label">Agents</span>
+                <span className="msg-team-count">{label}</span>
                 {totals.length > 0 && <span className="msg-turn-totals">{totals.join(' \u00b7 ')}</span>}
+                <ChevronDown className="srcx-chev" strokeWidth={1.75} />
             </button>
-            {open && <ExchangeTimeline steps={steps} lead={lead} assistant={assistant} />}
-            {open && <TeamBoard entries={board} goals={goals} />}
+            <SmoothCollapse open={open}>{() => (
+                <div className="msg-team-panel">
+                    <ExchangeTimeline steps={steps} lead={lead} assistant={assistant} />
+                    <TeamBoard entries={board} goals={goals} />
+                </div>
+            )}</SmoothCollapse>
         </section>
     );
 }
@@ -854,7 +866,7 @@ function stepState(calls) {
 }
 // `pair` (two-model turns) folds the exchange into this same card: its pills
 // and totals join the header, its timeline opens above the steps.
-function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair }) {
+function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair, chips = true }) {
     const calls = Array.isArray(toolCalls) ? toolCalls.length : 0;
     const dur = fmtMs(totalToolMs(toolCalls));
     const failed = Array.isArray(toolCalls) ? toolCalls.filter(t => t && t.status === 'failed').length : 0;
@@ -909,13 +921,15 @@ function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair }
                                 {/* The same chip view live and committed (user: the notes
                                     "have a different view when all responses are done") — a
                                     running chip carries its clock, a finished one its result. */}
+                                {chips && (
                                 <div className="msg-notes-calls">
                                     <div className="msg-tools-list">
                                         {seg.calls.map((tc, j) => <ToolCallBlock key={tc.tool_call_id || tc.toolCallId || j} tool={tc} browserInline />)}
                                     </div>
                                 </div>
+                                )}
                                 {/* browser_agent: the browser view belongs to its step. */}
-                                {seg.calls.filter(tc => tc && tc.browserAgent && typeof tc.browserAgent === 'object').map((tc, j) => (
+                                {chips && seg.calls.filter(tc => tc && tc.browserAgent && typeof tc.browserAgent === 'object').map((tc, j) => (
                                     <div className="msg-notes-browser" key={`ba-${tc.tool_call_id || tc.toolCallId || j}`}>
                                         <BrowserAgentPanel state={tc.browserAgent}
                                             running={!!isStreaming && (tc.status === 'partial' || tc.status === 'running')} />
@@ -1299,9 +1313,6 @@ export default React.memo(function ChatMessage({
                         working right now, so "the secondary is writing WHILE
                         the primary runs two background jobs" is visible
                         instead of reading as a single silent model. */}
-                    {isStreaming && handoffActive && !notesLayout && liveRows.length > 0 && (
-                        <HandoffRows rows={liveRows} board={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} />
-                    )}
 
                     {/* Working notes → divider → answer. On a two-model turn the
                         exchange lives INSIDE the notes card (user: "combine the
@@ -1309,9 +1320,6 @@ export default React.memo(function ChatMessage({
                     {/* Live team goals stay visible while the notes are folded, so
                         goals being claimed, ticked off and picked up by the next
                         free agent can be watched as it happens. */}
-                    {isStreaming && notesLayout && !bodyCollapsed && !notesOpen && teamGoalsOf(toolCalls, handoff).length > 0 && (
-                        <TeamGoals goals={teamGoalsOf(toolCalls, handoff)} live compact lastMessage={messagesOf(teamBoardOf(toolCalls, handoff)).slice(-1)[0] || null} />
-                    )}
                     {notesLayout && !bodyCollapsed && (
                         <WorkingNotes
                             segments={split.segments}
@@ -1319,13 +1327,25 @@ export default React.memo(function ChatMessage({
                             open={notesOpen}
                             onToggle={toggleNotes}
                             isStreaming={isStreaming}
-                            pair={notesPair}
+                            pair={null}
+                            chips={false}
                         />
+                    )}
+                    {/* Agents on this turn: one folded bar under the notes — live
+                        rows while it runs, the record of who did what afterwards. */}
+                    {!isUser && !bodyCollapsed && isStreaming && handoffActive && liveRows.length > 0 && (
+                        <HandoffRows rows={liveRows} board={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} />
+                    )}
+                    {!isUser && !bodyCollapsed && !isStreaming && (
+                        <ExchangePanel steps={exchangeSteps(toolCalls, review)} board={teamBoardOf(toolCalls, null)} goals={teamGoalsOf(toolCalls, null)} />
+                    )}
+                    {isStreaming && notesLayout && !bodyCollapsed && teamGoalsOf(toolCalls, handoff).length > 0 && (
+                        <TeamGoals goals={teamGoalsOf(toolCalls, handoff)} live compact lastMessage={messagesOf(teamBoardOf(toolCalls, handoff)).slice(-1)[0] || null} />
                     )}
                     {/* browser_agent: the browser view sits in the reply itself, live
                         while it runs and kept afterwards (the notes are folded), so
                         the panel never vanishes and shifts the page when the tool ends. */}
-                    {!isUser && !notesLayout && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
+                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
                         // browser_agent itself, or a web read that handed a
                         // blocked page to it — any call carrying the state.
                         const runs = toolCalls.filter(tc => tc && tc.browserAgent && typeof tc.browserAgent === 'object');
@@ -1514,8 +1534,9 @@ export default React.memo(function ChatMessage({
                         contains one or more fenced code blocks. Click opens the
                         right-rail Artifacts panel. */}
                     {!isUser && !isStreaming && !bodyCollapsed && displayContent && onOpenArtifacts && (() => {
-                        const matches = (displayContent || '').match(/```[\w-]*\s*(?:\[[^\]]+\])?\n[\s\S]*?```/g);
-                        const count = matches ? matches.length : 0;
+                        const matches = ((displayContent || '').match(/```[\w-]*\s*(?:\[[^\]]+\])?\n[\s\S]*?```/g) || [])
+                            .filter(m => PREVIEWABLE_LANGS.has(((m.match(/^```(\w+)/) || [])[1] || '').toLowerCase()));
+                        const count = matches.length;
                         if (count === 0) return null;
                         const firstMatch = matches[0];
                         const langMatch = firstMatch.match(/^```(\w+)/);
@@ -1552,11 +1573,7 @@ export default React.memo(function ChatMessage({
                         users see live progress. Charts also surface in the
                         main body above (see ChartBlock pass) — this strip
                         is the transparency footer. */}
-                    {!isUser && !bodyCollapsed && !isStreaming && !notesLayout && (
-                        <ExchangePanel steps={exchangeSteps(toolCalls, review)} board={teamBoardOf(toolCalls, null)} goals={teamGoalsOf(toolCalls, null)} />
-                    )}
-
-                    {!isUser && !bodyCollapsed && !notesLayout && Array.isArray(toolCalls) && toolCalls.length > 0 && (() => {
+                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && toolCalls.length > 0 && (() => {
                         // Group header summary: count unique tool names so the user
                         // sees "web_search, fetch_url (x5)" rather than a raw count.
                         const counts = {};

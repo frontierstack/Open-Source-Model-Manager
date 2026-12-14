@@ -62,8 +62,21 @@ export function languageForTool(name, filePath, langFromName) {
  * Returns null when the tool is not a code writer or no code key has started.
  * `complete` is false while the string's closing quote has not arrived.
  */
+// Only something worth a side panel becomes an artifact: a page or a document
+// that can be previewed. Scripts the model writes to get work done (run_python,
+// a .py/.js/.sh/.ps1 helper) are tool input, not a deliverable — they stay in
+// the tool call where they belong (user: "when the model codes scripts those
+// go to artifacts, I don't want that").
+const PREVIEWABLE_EXT = /\.(?:html?|svg|md|markdown)$/i;
+export const PREVIEWABLE_LANGS = new Set(['html', 'htm', 'svg', 'markdown', 'md', 'mermaid', 'jsx', 'tsx']);
+export function isPreviewableFile(name, filePath) {
+    if (name === 'run_python' || name === 'run_node' || name === 'run_bash' || name === 'run_powershell') return false;
+    return !!(filePath && PREVIEWABLE_EXT.test(String(filePath).split(/[?#]/)[0]));
+}
+
 export function extractCodeDraft(name, argsText) {
     if (!CODE_WRITE_TOOLS.has(name) || typeof argsText !== 'string' || !argsText) return null;
+    if (!isPreviewableFile(name, pickString(argsText, PATH_KEYS))) return null;
     let start = -1;
     let key = null;
     for (const k of CODE_KEYS) {
@@ -103,5 +116,6 @@ export function codeFromToolCall(tc) {
     const source = CODE_KEYS.map(k => args[k]).find(v => typeof v === 'string' && v.trim());
     if (!source) return null;
     const filePath = PATH_KEYS.map(k => args[k]).find(v => typeof v === 'string' && v) || '';
+    if (!isPreviewableFile(name, filePath)) return null;
     return { filePath, source };
 }

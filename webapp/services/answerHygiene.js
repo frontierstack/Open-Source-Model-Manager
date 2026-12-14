@@ -140,4 +140,127 @@ function findUndeliveredFileLinks(answer, chips) {
     return out;
 }
 
-module.exports = { stripProcessPreamble, isProcessSentence, findUndeliveredFileLinks };
+// ---------------------------------------------------------------------------
+// Repeated text in a finished turn
+// ---------------------------------------------------------------------------
+// Seen in a real turn: one status paragraph ("The script shows 39 payloads…
+// Let me now search differently…") written about twenty times across the
+// rounds, glued together with no line breaks, and then the final answer
+// written three times in slightly different words. The per-round guards cut a
+// loop while it streams but leave what was already written; this pass runs
+// once, when the turn is over, on the whole text.
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[`*_#>|~\-]+/g, ' ').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const words = (s) => new Set(norm(s).split(' ').filter(w => w.length > 2 || /\d/.test(w)));
+function jaccard(a, b) { if (!a.size || !b.size) return 0; let n = 0; for (const w of a) if (b.has(w)) n++; return n / (a.size + b.size - n); }
+
+/** Paragraph-like units; code fences stay whole; a sentence glued to the next ("…them.The script") is split. */
+function unitsOf(text) {
+    const out = [];
+    const parts = String(text || '').split(/(```[\s\S]*?(?:```|$))/);
+    for (const part of parts) {
+        if (!part) continue;
+        if (part.startsWith('```')) { out.push({ text: part.trim(), code: true }); continue; }
+        for (const para of part.split(/\n{2,}/)) {
+            if (!para.trim()) continue;
+            // Lists and tables are kept as one unit.
+            if (/^\s*(?:[-*+]|\d+[.)]|\|)/m.test(para) && para.includes('\n')) { for (const p of para.split(/(?<=[a-z0-9)\]*`"'][.!?:])(?=[A-Z][a-z]+ [a-z])/)) if (p.trim()) out.push({ text: p.trim() }); continue; }
+            for (const p of para.split(/(?<=[a-z0-9)\]*`"'][.!?:])(?=[A-Z][a-z']+ [a-zA-Z])/)) if (p.trim()) out.push({ text: p.trim() });
+        }
+    }
+    return out;
+}
+
+/** Drop units already written earlier in the turn (`seen` is shared across segments). */
+function dropRepeats(text, seen, { minChars = 60 } = {}) {
+    const kept = [];
+    let removed = 0;
+    for (const u of unitsOf(text)) {
+        const key = norm(u.text);
+        if (key.length >= minChars) {
+            if (seen.has(key)) { removed += u.text.length; continue; }
+            seen.add(key);
+        }
+        kept.push(u.text);
+    }
+    return { text: kept.join('\n\n'), removed };
+}
+
+/**
+ * An answer written more than once: when the tail of the text is a re-statement
+ * of what came before it (most of its units closely match earlier units), the
+ * LAST version is kept — it is the one the model settled on.
+ */
+function keepLastRestatement(text, { minUnits = 3, minChars = 400 } = {}) {
+    let units = unitsOf(text);
+    let dropped = 0;
+    for (let pass = 0; pass < 3; pass++) {
+        if (units.length < minUnits * 2) break;
+        const sets = units.map(u => words(u.text));
+        let cut = -1;
+        // The latest start j whose tail [j..] mostly repeats [0..j).
+        for (let j = units.length - minUnits; j >= minUnits; j--) {
+            const tail = units.slice(j);
+            const tailChars = tail.reduce((a, u) => a + u.text.length, 0);
+            if (tailChars < minChars) continue;
+            let hit = 0, big = 0, inOrder = 0, lastAt = -1, hitChars = 0, bigChars = 0;
+            for (let k = j; k < units.length; k++) {
+                if (units[k].text.length < 40) continue;
+                big += 1; bigChars += units[k].text.length;
+                for (let e = 0; e < j; e++) {
+                    if (units[e].text.length >= 40 && jaccard(sets[k], sets[e]) >= 0.8) { hit += 1; hitChars += units[k].text.length; if (e >= lastAt) inOrder += 1; lastAt = e; break; }
+                }
+            }
+            // Most of the tail (by length) matches earlier units, in the same
+            // order — a version written again, not a list of similar items.
+            if (big >= minUnits && hit >= 2 && hitChars / bigChars >= 0.6 && inOrder >= hit * 0.8) cut = j; else if (cut >= 0) break;
+        }
+        if (cut < 0) break;
+        // Start of the earlier version = the first earlier unit that the tail's units match.
+        const tailSets = sets.slice(cut);
+        let first = cut;
+        for (let e = 0; e < cut; e++) { if (units[e].text.length >= 40 && tailSets.some(t => jaccard(t, sets[e]) >= 0.8)) { first = e; break; } }
+        // The earlier version's own lead-in ("Here's the full picture:") goes with it.
+        while (first > 0 && units[first - 1].text.length < 140 && /[:—-]\s*$|^#{1,4}\s/.test(units[first - 1].text)) first -= 1;
+        const gone = units.slice(first, cut);
+        dropped += gone.reduce((a, u) => a + u.text.length, 0);
+        units = [...units.slice(0, first), ...units.slice(cut)];
+    }
+    return { text: dropped ? units.map(u => u.text).join('\n\n') : String(text || ''), removed: dropped };
+}
+
+/**
+ * Tidy a finished turn. `offsets` = the content offsets of its tool calls
+ * (narration before each, the answer after the last). Returns the new text,
+ * the same offsets mapped onto it, and how much was removed.
+ */
+function tidyTurnText(full, offsets = [], { minRemoved = 200 } = {}) {
+    const text = String(full || '');
+    const cuts = [...new Set((Array.isArray(offsets) ? offsets : []).filter(Number.isFinite).map(o => Math.max(0, Math.min(text.length, Math.floor(o)))))].sort((a, b) => a - b);
+    const seen = new Set();
+    const map = new Map();
+    let out = '', prev = 0, removed = 0;
+    for (const c of cuts) {
+        const seg = text.slice(prev, c);
+        const r = seg.trim() ? dropRepeats(seg, seen) : { text: '', removed: 0 };
+        removed += r.removed;
+        if (r.text) out += (out && !out.endsWith('\n') ? '\n\n' : '') + r.text + '\n\n';
+        map.set(c, out.length);
+        prev = c;
+    }
+    const answerRaw = text.slice(prev);
+    const a1 = keepLastRestatement(answerRaw);
+    const a2 = dropRepeats(a1.text, new Set(), { minChars: 80 });
+    removed += a1.removed + a2.removed;
+    if (removed < minRemoved) return { text, offsets: new Map(cuts.map(c => [c, c])), removed: 0, answerStart: prev };
+    const answerStart = out.length;
+    return { text: out + a2.text.replace(/^\s+/, ''), offsets: map, removed, answerStart };
+}
+
+/** The same clean-up for a reasoning trace (no offsets). */
+function tidyReasoning(text) {
+    const r = dropRepeats(String(text || ''), new Set(), { minChars: 60 });
+    return r.removed >= 200 ? r.text : String(text || '');
+}
+
+module.exports = { tidyTurnText, tidyReasoning, keepLastRestatement, dropRepeats, unitsOf, stripProcessPreamble, isProcessSentence, findUndeliveredFileLinks };

@@ -30482,10 +30482,49 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
         // turn ended some other way): show it before anything reads it.
         turnEnded = true;
         releaseHeldContent();
+        // Working notes still being written when the answer arrived were not needed.
+        if (ctxHandoff && ctxHandoff.chip) {
+            try { closeHandoffChip(ctxHandoff.chip, { purpose: 'Working notes were not needed — the answer was ready first', result: { skipped: true } }); } catch (_) { /* chip only */ }
+            ctxHandoff = null;
+        }
         // Only the ANSWER is reviewed and polished — the narration before the
         // last tool call is the model's own working notes, and rewriting them
         // changed text the user had already read past.
-        const answerStart = Math.max(0, Math.min(lastToolContentOffset, fullResponse.length));
+        let answerStart = Math.max(0, Math.min(lastToolContentOffset, fullResponse.length));
+        // Repeated text goes before the reply is final: a status paragraph
+        // written again and again across rounds, and an answer written more
+        // than once (the last version is kept). The tool calls' positions in
+        // the text move with it (answerHygiene.tidyTurnText).
+        if (!req.delegate && !streamAbortController.signal.aborted && fullResponse.length > 600 && process.env.TIDY_TURN_TEXT !== '0') {
+            try {
+                const offs = persistedToolChips.map(c => c && c.contentOffset).filter(Number.isFinite);
+                const tidy = answerHygiene.tidyTurnText(fullResponse, [...offs, answerStart]);
+                if (tidy.removed > 0) {
+                    const before = fullResponse.length;
+                    const chipOffsets = {};
+                    for (const c of persistedToolChips) {
+                        if (!c || !Number.isFinite(c.contentOffset)) continue;
+                        const o = Math.max(0, Math.min(before, Math.floor(c.contentOffset)));
+                        const n = tidy.offsets.has(o) ? tidy.offsets.get(o) : Math.min(o, tidy.answerStart);
+                        c.contentOffset = n;
+                        if (c.toolCallId) chipOffsets[c.toolCallId] = n;
+                    }
+                    fullResponse = tidy.text;
+                    answerStart = Math.max(0, Math.min(tidy.answerStart, fullResponse.length));
+                    lastToolContentOffset = answerStart;
+                    console.log(`[Chat Stream] Repeated text removed from the finished reply: ${before} → ${fullResponse.length} chars (${tidy.removed} chars of repeats)`);
+                    logChatActivity(`Removed ${tidy.removed.toLocaleString()} characters of repeated text from the reply`);
+                    if (streamingConversationId) {
+                        const job = activeStreamingJobs.get(streamingConversationId);
+                        if (job) { job.content = fullResponse; job.toolRev = (job.toolRev || 0) + 1; }
+                    }
+                    if (clientConnected && !res.writableEnded) {
+                        try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, reason: 'tidy', answerStart, chipOffsets })}\n\n`); } catch (_) { clientConnected = false; }
+                    }
+                }
+            } catch (e) { console.warn('[Chat Stream] repeat clean-up skipped:', e.message); }
+        }
+        if (fullReasoning && fullReasoning.length > 1500) { try { fullReasoning = answerHygiene.tidyReasoning(fullReasoning); } catch (_) { /* keep as is */ } }
         // A process line at the top of the answer ("I have all the data. Let
         // me compile the comparison.") is dropped: the prompt asks for the
         // answer first, and the 27B still opened 2 of 5 tool turns that way.

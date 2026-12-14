@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { X, Eye, Code, RefreshCw, Download, Share2, FileText, Maximize2, Minimize2, Play, Square, Loader2, AlertCircle } from 'lucide-react';
 import CodeBlock from './CodeBlock';
 import { injectSandboxPreview } from '../../utils/sandboxPreview';
-import { codeFromToolCall, languageForTool } from '../../utils/toolCodeArtifacts';
+import { codeFromToolCall, languageForTool, PREVIEWABLE_LANGS } from '../../utils/toolCodeArtifacts';
 
 /**
  * ArtifactsPanel — right-rail panel with Preview / Source / Diff tabs.
@@ -150,7 +150,10 @@ export function extractArtifacts(messages = [], startIndex = 0) {
             });
         });
     });
-    return artifacts;
+    // Delivered files always; code only when it is something to preview (a
+    // page, a diagram, a document). A script shown in the reply stays in the
+    // reply as a code block.
+    return artifacts.filter(a => a.kind !== 'code' || PREVIEWABLE_LANGS.has(String(a.language || '').toLowerCase()));
 }
 
 function fmtBytes(b) {
