@@ -154,4 +154,74 @@ function condenseOldWebResults(messages, { query = '', keepRounds = 1, max = 250
     return { messages: out || list, condensed: n, savedChars: saved };
 }
 
-module.exports = { focusExcerpt, condenseWebResult, condenseOldWebResults, terms, WEB_NAMES };
+// ---------------------------------------------------------------------------
+// Large file/analysis results under context pressure
+// ---------------------------------------------------------------------------
+// Measured: a 233 KB script read in four 40k-char chunks plus a strings dump
+// put the lead at 100k of 102k tokens by round 5 — 45 s of re-reading per round
+// and 1,794 tokens left, so the decode script it then wrote was cut off. The
+// file is still on disk: once such a result is a few rounds old it is cut to
+// its head and tail with the way back named.
+const BIG_READ_TOOLS = new Set(['read_file', 'head_file', 'tail_file', 'extract_strings', 'hex_dump', 'scan_source_files', 'grep_code',
+    'search_files', 'list_directory', 'outline_file', 'read_pdf', 'read_xlsx', 'binary_info', 'disassemble', 'decompile', 'inspect_msi', 'extract_archive']);
+const STRING_FIELDS = ['content', 'text', 'stdout', 'strings', 'output', 'dump', 'data', 'hex'];
+
+/** Cut the dominant string field of a JSON result (or the raw text) to head + tail. */
+function cutBigResult(content, { keepHead = 2200, keepTail = 800, note = '' } = {}) {
+    const cut = (str) => `${str.slice(0, keepHead)}\n[… ${str.length - keepHead - keepTail} characters left out …]\n${str.slice(-keepTail)}`;
+    try {
+        const obj = JSON.parse(content);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            let field = null, len = 0;
+            for (const f of STRING_FIELDS) if (typeof obj[f] === 'string' && obj[f].length > len) { field = f; len = obj[f].length; }
+            if (field && len > keepHead + keepTail + 400) {
+                const out = { ...obj, [field]: cut(obj[field]), _shortened: note || true };
+                return JSON.stringify(out);
+            }
+            // A list-shaped result: keep the first elements that fit.
+            for (const f of Object.keys(obj)) {
+                if (!Array.isArray(obj[f]) || obj[f].length < 4) continue;
+                const arr = obj[f]; const kept = []; let used = 0;
+                for (const el of arr) { const l = JSON.stringify(el).length; if (used + l > keepHead + keepTail) break; kept.push(el); used += l; }
+                if (kept.length < arr.length) return JSON.stringify({ ...obj, [f]: kept, _shortened: `${note || 'shortened'} (${kept.length} of ${arr.length} ${f} kept)` });
+            }
+        }
+    } catch (_) { /* raw text below */ }
+    if (content.length <= keepHead + keepTail + 400) return null;
+    return `${cut(content)}\n[${note || 'shortened'}]`;
+}
+
+/**
+ * Under context pressure, shorten big file/analysis results older than the
+ * last `keepRounds` tool rounds. `estTokens`/`ctxTokens` decide whether there
+ * is pressure at all (below `pressure` nothing is touched).
+ */
+function condenseOldBigResults(messages, { estTokens = 0, ctxTokens = 0, pressure = 0.4, keepRounds = 2, minChars = 8000 } = {}) {
+    const list = Array.isArray(messages) ? messages : [];
+    if (!(ctxTokens > 0) || estTokens < ctxTokens * pressure) return { messages: list, condensed: 0, savedChars: 0 };
+    const roundIdx = [];
+    const nameOf = new Map();
+    list.forEach((m, i) => {
+        if (m && m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+            roundIdx.push(i);
+            for (const tc of m.tool_calls) if (tc && tc.id) nameOf.set(tc.id, tc.function && tc.function.name);
+        }
+    });
+    if (roundIdx.length <= keepRounds) return { messages: list, condensed: 0, savedChars: 0 };
+    const cutoff = roundIdx[roundIdx.length - keepRounds];
+    let out = null, n = 0, saved = 0;
+    for (let i = 0; i < cutoff; i++) {
+        const m = list[i];
+        if (!m || m.role !== 'tool' || typeof m.content !== 'string' || m.content.length < minChars) continue;
+        const name = m.name || nameOf.get(m.tool_call_id);
+        if (!BIG_READ_TOOLS.has(name) || m.content.includes('"_shortened"')) continue;
+        const c = cutBigResult(m.content, { note: `shortened from ${m.content.length} characters to keep each step fast — you read this result some steps ago and the file is still on disk. To use it again: read only the lines you need (read_file with startLine/endLine), search it (grep_code), or process the whole file with run_python, which reads it from disk` });
+        if (!c || c.length > m.content.length * 0.7) continue;
+        if (!out) out = list.slice();
+        out[i] = { ...m, content: c };
+        n += 1; saved += m.content.length - c.length;
+    }
+    return { messages: out || list, condensed: n, savedChars: saved };
+}
+
+module.exports = { cutBigResult, condenseOldBigResults, BIG_READ_TOOLS, focusExcerpt, condenseWebResult, condenseOldWebResults, terms, WEB_NAMES };

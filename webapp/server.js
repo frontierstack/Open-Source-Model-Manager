@@ -1316,8 +1316,11 @@ function continuationHintFor(toolName, field, shown) {
 // every later round re-reads (measured: three jobs of 108-141 s, each fed
 // 50,560-char extract_strings results). The lead keeps the full cap.
 const LEGWORK_RESULT_CHAR_CAP = Math.max(4000, parseInt(process.env.LEGWORK_RESULT_CHAR_CAP || '16000', 10) || 16000);
-function turnResultCap(contextSize, req) {
-    const cap = modelFacingResultCap(contextSize);
+// On an engine with no prompt cache every result is re-read on each later round.
+const LEAN_RESULT_CHAR_CAP = Math.max(6000, parseInt(process.env.LEAN_RESULT_CHAR_CAP || '16000', 10) || 16000);
+function turnResultCap(contextSize, req, lean = false) {
+    let cap = modelFacingResultCap(contextSize);
+    if (lean) cap = Math.min(cap, LEAN_RESULT_CHAR_CAP);
     return (req && req.delegate && req.delegate.kind === 'legwork') ? Math.min(cap, LEGWORK_RESULT_CHAR_CAP) : cap;
 }
 function modelFacingResultCap(contextSize) {
@@ -1412,6 +1415,29 @@ function capToolResultForModel(content, capChars, toolName) {
                         };
                     }
                 }
+            }
+        }
+    } catch (_) { /* not JSON — string slice below */ }
+    // --- one big STRING field (a file read, a strings dump, script output) ---
+    // Cutting the serialized JSON mid-string lost the path, line counts and
+    // paging fields along with the tail; cut the field itself and say how to
+    // get the rest without reading the whole thing into the conversation.
+    try {
+        const parsed = JSON.parse(content);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            let field = null, len = 0;
+            for (const [k, v] of Object.entries(parsed)) if (typeof v === 'string' && v.length > len) { field = k; len = v.length; }
+            const overhead = content.length - len;
+            if (field && overhead < capChars * 0.5) {
+                const room = Math.max(1000, capChars - overhead - 900);
+                const out = { ...parsed, [field]: parsed[field].slice(0, room) };
+                out._truncated = {
+                    field, shownChars: room, totalChars: len, omittedChars: len - room,
+                    reason: `Only the first ${room} of ${len} characters of ${field} are included, to keep each step fast.`,
+                    howToContinue: 'Do NOT read the rest piece by piece — that fills the conversation and leaves no room to work. For specific text use grep_code; for one section use read_file with startLine/endLine; to decode, parse, count or transform the WHOLE file write a script and run it with run_python (it reads the file from disk and prints only the result).',
+                };
+                const serialized = JSON.stringify(out);
+                if (serialized.length <= capChars + 200) return { content: serialized, capped: true, structural: true, field, shown: room, total: len, original };
             }
         }
     } catch (_) { /* not JSON — string slice below */ }
@@ -23391,7 +23417,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // to throw away — the model saw "[TRUNCATED …]" on every scan and
             // reported it to the user as a failure (2026-08-12). 15% headroom
             // for the metadata the skill wraps around its page.
-            resultBudgetChars: Math.round(turnResultCap(contextSize, req) * 0.85),
+            resultBudgetChars: Math.round(turnResultCap(contextSize, req, instanceHasNoPromptCache(targetInstance)) * 0.85),
             _leanWeb: instanceHasNoPromptCache(targetInstance),
             // ── delegation (parallel worker agents) ──────────────────────
             // The model this turn runs on + effort, so a worker inherits them;
@@ -27007,6 +27033,20 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             }
                         } catch (e) { console.warn('[Chat Stream] lean context skipped:', e.message); }
                     }
+                    // …and under context pressure, big file/analysis results from
+                    // earlier rounds shrink to head + tail (the file is on disk).
+                    if (toolCtx._leanWeb && toolCallRound > 2) {
+                        try {
+                            const est = Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens;
+                            const big = leanContext.condenseOldBigResults(currentMessages, { estTokens: est, ctxTokens: contextSize });
+                            if (big.condensed) {
+                                currentMessages = big.messages;
+                                leanSavedChars += big.savedChars;
+                                console.log(`[Chat Stream] Lean context: context at ~${Math.round(est / 1000)}k of ${Math.round(contextSize / 1000)}k tokens — ${big.condensed} earlier file/analysis result(s) shortened to head and tail (~${Math.round(big.savedChars / 3.4)} fewer tokens per round)`);
+                                logChatActivity(`Context getting full — shortened ${big.condensed} earlier file result(s) the model had already read (the files stay on disk)`);
+                            }
+                        } catch (e) { console.warn('[Chat Stream] lean context (files) skipped:', e.message); }
+                    }
                     const trimResult = trimToolHistoryToFit(currentMessages, trimBudget);
                     trimmedThisRound = trimResult.dropped > 0;
                     if (trimResult.dropped > 0 || trimResult.truncated > 0) {
@@ -28322,7 +28362,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     // Per-call post-processing (sequential, order-preserved):
                     // skill-prompt injection, size cap, history append,
                     // toolResultMessages push, tool_result SSE emit.
-                    const TOOL_RESULT_CHAR_CAP = turnResultCap(contextSize, req);
+                    const TOOL_RESULT_CHAR_CAP = turnResultCap(contextSize, req, !!toolCtx._leanWeb);
                     for (let idx = 0; idx < perCall.length; idx++) {
                         const { call, policy, fp, nudge: guardNudge } = perCall[idx];
                         let resultMsg = dispatched[idx];
