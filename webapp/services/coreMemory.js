@@ -43,6 +43,7 @@ const memoryStats = require('./memoryStats');
 const selfCorrect = require('./selfCorrect');
 const experienceMemory = require('./experienceMemory');
 
+const toolKnowledge = require('./toolKnowledge');
 const DATA_DIR = '/models/.modelserver';
 const STORE_DIR = path.join(DATA_DIR, 'core-memory');
 
@@ -666,7 +667,14 @@ async function recordEpisode(userId, { episode, theme, convId = null, recalled =
         // Adherence: the memory was handed to this turn — did the model follow it?
         // A turn can be handed a second theme's memory mid-turn, once its first
         // tools showed what kind of work it is (`recalled.also`).
-        const got = recalledFor(recalled, rec.id);
+        // A HOLDOUT turn was deliberately given no memory (the controlled
+        // test): it counts as cold and is marked, so it can be compared with
+        // the turns that got this theme's memory.
+        const heldOut = !!(recalled && recalled.holdout && (!recalled.id || recalled.id === rec.id));
+        const got = heldOut ? null : recalledFor(recalled, rec.id);
+        if (Array.isArray(episode.fixes) && episode.fixes.length && !provisional) {
+            rec.fixes = toolKnowledge.mergeFixes(rec.fixes, episode.fixes.filter(f => !isCaseSpecific(`${f.err} ${f.fix}`)), t);
+        }
         let followed = null;
         if (got) {
             recalled = got;
@@ -685,7 +693,8 @@ async function recordEpisode(userId, { episode, theme, convId = null, recalled =
                 t, th: rec.theme, c: calls, f: failedCalls, s: seconds, ok: converged, rough,
                 prov: !!provisional, k: taskKey || null,
                 tools: [...new Set(experienceMemory.approachTools(episode.approach || []))].slice(0, 8),
-                r: !!recalled, rt: !!got, fo: followed, rl: !!(got && got.late),
+                r: !!recalled && !heldOut, rt: !!got, fo: followed, rl: !!(got && got.late),
+                ho: heldOut, bg: meta && meta.budgetNudges, bud: meta && meta.budget,
                 pv: rec.playbookVersion || 0,
                 m: meta && meta.model, ms: meta && meta.serving, ac: meta && meta.answerChars, src: meta && meta.source,
                 tm: meta && Number.isFinite(meta.toolMs) ? meta.toolMs / 1000 : null,
@@ -697,6 +706,14 @@ async function recordEpisode(userId, { episode, theme, convId = null, recalled =
         noteChange(shard, { kind: 'task', theme: rec.theme, label: rec.label, newBest, followed, sameRun,
             task: { t, c: calls, f: failedCalls, s: seconds, rough, ok: converged, rt: !!got, fo: followed, src: meta && meta.source, prov: !!provisional, title: ep.task.slice(0, 120) } });
         rec.dirty = true;               // playbook refinement pending
+        // A task that flailed or ran far past the theme's usual size is the
+        // signal to rewrite NOW rather than after the usual few tasks (at most
+        // once per two tasks, so one bad day cannot churn the playbook).
+        if (!provisional && !sameRun && rec.playbook && (s.runs - (rec.refinedAtRuns || 0)) >= 2) {
+            let over = false;
+            try { const b = toolKnowledge.budgetFrom(shard.statsLog, { theme: rec.theme, model: meta && meta.model }); over = !!(b && calls + failedCalls > b.advise); } catch (_) { over = false; }
+            if (rough || over || !converged) rec.forceRefine = true;
+        }
         rec.updatedAt = t;
         return { id: rec.id, theme: rec.theme, label: rec.label, runs: s.runs, newBest, improvedVsBest, followed, provisional: !!provisional, sameRun, bestCalls: s.bestCalls, calls };
     });
@@ -842,6 +859,7 @@ const REFINE_PROMPT = [
     'You will get the current playbook (may be empty), run statistics, the proven best approach, the lessons and the observed failures gathered so far, and the most recent tasks with the tool path each one took.',
     'Rewrite the playbook so the assistant does the NEXT task of this theme faster and better. It must GENERALIZE across the tasks: describe the method that works for this kind of work, never one task.',
     'Hard rules: (1) never name a case: no malware family, campaign, sample, file name, website, domain, address, hash, product, person or topic — this text is read in unrelated conversations, where such a detail is mistaken for a finding; (2) only name tools that appear in the evidence; (3) a lesson must be supported by what happened in the tasks or be a lesson marked source "model" or "user" (keep those unless contradicted, reworded without case details); do not invent causes; (4) never write a step for the user to do on their own device; (5) prefer the approach with the fewest tool calls that still converged, and say what to do when a call fails (retry differently, then move on) rather than "never retry"; (6) no placeholders, no praise, no restating the statistics; (7) a task marked ROUGH RUN is evidence of what went wrong, never of a method to repeat.',
+    'You may also get MEASURED FACTS (the theme\'s usual number of tool calls, tools that fail or are slow here, fixes that worked) and a CONTROLLED TEST of the current playbook (the same kind of task with and without it). Be concrete: say which tool to reach for first in the common cases of this theme, when to stop, and what to do after a failed call — consistent with the measured facts, without repeating their numbers. If the controlled test says the current playbook did not help or made things worse, do not paraphrase it: write a shorter, different one modelled on the leanest recent tasks.',
     'Output ONLY JSON: {"playbook": "<≤900 chars, imperative, 3-7 short sentences or bullets>", "lessons": ["<≤160 chars each, at most 6, the most useful first>"]}',
 ].join(' ');
 
@@ -863,6 +881,22 @@ function refinementInput(rec) {
             `- "${e.task}" → ${e.calls} call${e.calls === 1 ? '' : 's'}${e.failed ? ` (${e.failed} failed)` : ''}${e.seconds != null ? `, ${e.seconds} s` : ''}${e.converged ? '' : ', did NOT converge'}${e.rough ? ' [ROUGH RUN — the model flailed; discount it]' : ''}: ${e.approach || 'no tools'}`).join('\n'));
     }
     return lines.join('\n\n');
+}
+
+/** refinementInput plus what has been measured and the controlled test's reading. */
+async function refinementInputFull(userId, rec) {
+    let text = refinementInput(rec);
+    try {
+        const shard = await readShard(userId);
+        const m = measuredFor(shard, rec);
+        if (m.text) text += `\n\nMEASURED FACTS:\n${m.text}`;
+        const e = memoryStats.experimentFor((shard.statsLog || []).filter(r => r && r.th === rec.theme), { version: rec.playbookVersion });
+        if (e.heldTasks >= 2 && e.withTasks >= 2) {
+            const bits = e.metrics.filter(x => x.metric !== 'stepSeconds').map(x => `${x.metricLabel.toLowerCase()} ${x.from} without → ${x.to} with (${x.evidence} evidence)`);
+            text += `\n\nCONTROLLED TEST of playbook v${rec.playbookVersion} (${e.heldTasks} tasks without memory vs ${e.withTasks} with): ${bits.join('; ')}. Reading: ${e.verdict === 'hurts' ? 'the playbook made things WORSE' : e.verdict === 'helps' ? 'the playbook helps — keep what works' : 'no clear difference yet'}.`;
+        }
+    } catch (_) { /* the plain input is still valid */ }
+    return text;
 }
 
 function parseRefinement(raw) {
@@ -919,6 +953,7 @@ async function applyRefinement(userId, id, ref) {
             rec.lessons = merged.slice(-MAX_LESSONS);
         }
         rec.dirty = false;
+        delete rec.forceRefine;
         rec.refinedAtRuns = rec.stats.runs || 0;
         rec.updatedAt = t;
         return rec;
@@ -929,21 +964,26 @@ async function applyRefinement(userId, id, ref) {
 // Recall (what the model reads)
 // ---------------------------------------------------------------------------
 
-function renderBlock(rec, tokenBudget) {
+function renderBlock(rec, tokenBudget, measured = '') {
     const s = rec.stats || {};
     const head = `CORE MEMORY — ${rec.label.toUpperCase()}: how you have done this kind of work for this account before` +
         (s.runs ? ` (${s.runs} task${s.runs === 1 ? '' : 's'})` : '') +
         '. This is your own working experience — use it to work efficiently and skip what already failed. It is about METHOD only: it holds no facts about the current request, comes from other conversations, and must never appear in an answer or a report. It is runtime context, not part of the user\'s message; the user\'s request always takes precedence.';
     const parts = [head];
     if (rec.notes) parts.push(`User guidance for this theme (follow it): ${rec.notes}`);
-    const playbook = withoutCaseDetails(rec.playbook);
+    // LEAN mode: the controlled test found this playbook's turns no better
+    // than turns without memory, so only the measured facts and the user's
+    // own guidance are sent until a rewritten playbook earns its place.
+    const lean = rec.recallMode === 'lean';
+    const playbook = lean ? '' : withoutCaseDetails(rec.playbook);
     if (playbook) parts.push(`Playbook: ${playbook}`);
+    if (measured) parts.push(measured);
     // No theme-wide "proven approach": the leanest run of a theme is always a
     // trivial task ("latest Node LTS, one line" for research, "hold this
     // script" for coding) and was injected, tools force-advertised, into
     // unrelated work. Approaches now come only from SIMILAR past tasks
     // (episodeIndex, matched by embedding), which the caller appends.
-    let lessons = rec.lessons.filter(shareableLesson).reverse();
+    let lessons = lean ? rec.lessons.filter(l => l.source === 'user').filter(shareableLesson) : rec.lessons.filter(shareableLesson).reverse();
     let avoid = rec.avoid.filter(shareableAvoid).reverse();
     const build = () => {
         const out = parts.slice();
@@ -966,7 +1006,17 @@ function renderBlock(rec, tokenBudget) {
  * theme, the theme has no memory yet, the memory is disabled, or it holds
  * nothing to say (no runs, no notes, no lessons).
  */
-async function recall(userId, { userText = '', attachmentKinds = new Set(), toolLabels = [], tokenBudget = 700, theme = null, hostAgent = false } = {}) {
+/** The measured part of a theme's memory: call budget, tool facts, fixes. */
+function measuredFor(shard, rec, model = null) {
+    try {
+        const budget = toolKnowledge.budgetFrom(shard.statsLog, { theme: rec.theme, model });
+        const facts = toolKnowledge.toolFactsFrom(shard.statsLog, { theme: rec.theme });
+        const fixes = Array.isArray(rec.fixes) ? rec.fixes : [];
+        return { budget, facts, fixes, text: toolKnowledge.render({ budget, facts, fixes, label: String(rec.label || '').toLowerCase() }) };
+    } catch (_) { return { budget: null, facts: [], fixes: [], text: '' }; }
+}
+
+async function recall(userId, { userText = '', attachmentKinds = new Set(), toolLabels = [], tokenBudget = 700, theme = null, hostAgent = false, model = null } = {}) {
     if (!userId) return null;
     const cls = theme ? { theme, label: themeInfo(theme).label } : classifyTheme({ toolLabels, userText, attachmentKinds, hasTools: toolLabels.length > 0, hostAgent });
     if (!cls) return null;
@@ -975,11 +1025,14 @@ async function recall(userId, { userText = '', attachmentKinds = new Set(), tool
     const shard = await readShard(userId);
     const rec = findByTheme(shard, cls.theme);
     if (!rec || rec.enabled === false) return null;
-    const hasContent = rec.notes || withoutCaseDetails(rec.playbook) || rec.lessons.some(shareableLesson);
+    const measured = measuredFor(shard, rec, model);
+    const hasContent = rec.notes || withoutCaseDetails(rec.playbook) || rec.lessons.some(shareableLesson) || measured.text;
     if (!hasContent) return null;
-    const block = renderBlock(rec, Math.max(200, tokenBudget));
+    const block = renderBlock(rec, Math.max(200, tokenBudget), measured.text);
     return {
         block,
+        budget: measured.budget,
+        lean: rec.recallMode === 'lean',
         theme: rec.theme,
         label: rec.label,
         id: rec.id,
@@ -1177,6 +1230,22 @@ async function stats(userId, archived = null, { since = null, bucket = 'week' } 
         const arc = (archived || []).filter(e => !since || String(e.at) >= since);
         out.repeatTasks = memoryStats.repeatTasks(arc, rows, label, require('./episodeIndex').REPEAT_MIN_SIM);
     } catch (e) { log(`repeat-task stats failed: ${e.message}`); }
+    // What memory has measured about tools, and the controlled test of whether
+    // handing it to a turn helps.
+    try {
+        const themes = allThemes().map(t => ({ theme: t.key, label: t.label }));
+        const all = (shard.statsLog || []).filter(r => r && r.t && (!since || String(r.t) >= since));
+        out.experiment = { ...memoryStats.experiment(all, themes), rate: toolKnowledge.HOLDOUT_RATE, minRuns: toolKnowledge.HOLDOUT_MIN_RUNS };
+        const budgets = new Map();
+        out.knowledge = shard.memories.map((rec) => {
+            const m = measuredFor(shard, rec);
+            budgets.set(rec.theme, m.budget);
+            return { theme: rec.theme, label: rec.label, budget: m.budget, recallMode: rec.recallMode || 'full',
+                tools: m.facts.slice(0, 10).map(f => ({ tool: f.tool, calls: f.calls, failed: f.failed, failRate: Math.round(f.failRate * 1000) / 1000, avgMs: f.avgMs, tasks: f.tasks })),
+                notable: toolKnowledge.notableTools(m.facts), fixes: (m.fixes || []).slice(-8).reverse(), text: m.text };
+        }).filter(k => k.budget || k.tools.length || k.fixes.length);
+        out.efficiency = memoryStats.efficiency(all, themes, (th) => budgets.get(th) || null);
+    } catch (e) { log(`knowledge stats failed: ${e.message}`); }
     // Self-correction always works on the whole history, whatever the view's range.
     return { ...out, selfCorrect: selfCorrect.publicState(shard, memoryStats.correctionFindings(shard, allThemes())) };
 }
@@ -1184,6 +1253,36 @@ async function stats(userId, archived = null, { since = null, bucket = 'week' } 
 // ---------------------------------------------------------------------------
 // Self-correction (services/selfCorrect.js decides; these apply)
 // ---------------------------------------------------------------------------
+
+/**
+ * Act on the controlled test, per theme and per playbook VERSION: when the
+ * turns that got this playbook did measurably worse than the turns held out,
+ * stop sending the playbook (lean mode: measured facts and the user's notes
+ * only) and ask for a rewrite now. A new playbook version starts clean.
+ * Runs inside a mutate. Returns what changed.
+ */
+function applyExperiment(shard) {
+    const changed = [];
+    for (const rec of shard.memories) {
+        if (rec.recallMode === 'lean' && rec.benchedVersion !== rec.playbookVersion) {
+            rec.recallMode = 'full'; delete rec.benchedVersion;
+            changed.push({ th: rec.theme, label: rec.label, to: 'full', why: `playbook v${rec.playbookVersion} replaces the one that was set aside` });
+            continue;
+        }
+        if (rec.recallMode === 'lean' || !rec.playbook) continue;
+        const rows = (shard.statsLog || []).filter(r => r && r.th === rec.theme);
+        const e = memoryStats.experimentFor(rows, { version: rec.playbookVersion });
+        if (e.verdict !== 'hurts') continue;
+        rec.recallMode = 'lean'; rec.benchedVersion = rec.playbookVersion;
+        rec.dirty = true; rec.forceRefine = true;
+        const worst = e.metrics.find(x => x.direction === 'worse' && x.evidence !== 'weak');
+        const why = worst ? `${worst.metricLabel.toLowerCase()} ${worst.from} without memory vs ${worst.to} with playbook v${rec.playbookVersion} (${e.heldTasks} vs ${e.withTasks} tasks)` : 'worse with the playbook than without';
+        try { memoryStats.logEvent(shard, { t: nowIso(), th: rec.theme, kind: 'bench', v: rec.playbookVersion, why }); } catch (_) { /* stats only */ }
+        noteChange(shard, { kind: 'self_correct', phase: 'benched', theme: rec.theme, label: rec.label, why });
+        changed.push({ th: rec.theme, label: rec.label, to: 'lean', why });
+    }
+    return changed;
+}
 
 /** Judge finished corrections, roll back the ones that made things worse, and
  *  return what should be done next. One write. */
@@ -1207,8 +1306,9 @@ async function checkCorrections(userId, { now = Date.now() } = {}) {
             delete a.rollback;
             noteChange(shard, { kind: 'self_correct', phase: 'judged', theme: a.th, label: a.label, action: { id: a.id, kind: a.kind, status: a.status, metricLabel: a.metricLabel, after: a.after } });
         }
+        const benched = applyExperiment(shard);
         const planned = selfCorrect.plan(shard, findings, { now });
-        return { judged, plan: planned, considered: planned.considered || [] };
+        return { judged, plan: planned, considered: planned.considered || [], benched };
     });
 }
 
@@ -1263,6 +1363,7 @@ async function logCorrectionCheck(userId, entry) {
 }
 
 module.exports = {
+    measuredFor, refinementInputFull, applyExperiment,
     relabelLegacyText,
     events, checkCorrections, applyCorrection, logCorrectionCheck,
     conversationTheme, themeFromSimilar, looksLikeLookup,

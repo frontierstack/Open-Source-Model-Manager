@@ -962,6 +962,9 @@ function feedItem(ev, labelOf) {
         }
         case 'self_correct': {
             const a = ev.action || {};
+            if (ev.phase === 'benched') {
+                return { icon: RevertIcon, color: BAD, title: `${L(ev.theme)}: playbook set aside`, detail: ev.why || '', meta: 'controlled test — measured facts only until the rewrite' };
+            }
             if (ev.phase === 'judged') {
                 const col = a.status === 'helped' ? GOOD : (a.status === 'worse' || a.status === 'rolled_back') ? BAD : MUTED;
                 return { icon: a.status === 'rolled_back' ? RevertIcon : a.status === 'helped' ? SteadyIcon : FixIcon, color: col,
@@ -1391,6 +1394,128 @@ function RepeatTasksCard({ R, labelOf }) {
     );
 }
 
+// ---- Controlled test: does handing memory to a turn help? -------------------
+const VERDICT = {
+    helps: { text: 'memory helps', color: GOOD },
+    hurts: { text: 'memory is not helping — playbook set aside, rewrite requested', color: BAD },
+    no_difference: { text: 'no clear difference yet', color: 'var(--text-secondary)' },
+    collecting: { text: 'still collecting', color: MUTED },
+};
+function ExperimentCard({ E }) {
+    if (!E) return null;
+    const hint = `A controlled test. About 1 in ${Math.round(1 / (E.rate || 0.2))} eligible tasks runs WITHOUT memory on purpose (once a kind of work has ${E.minRuns || 8}+ tasks). Those and the tasks that got the memory are the same kind of work on the same model in the same days, so the difference is what the memory itself is worth. Lower is better on every measure. A playbook that measures worse than no memory is set aside automatically and rewritten.`;
+    const themes = (E.themes || []).filter(t => t.withTasks || t.heldTasks);
+    if (!E.heldTasks) {
+        return <Card title="Does memory help? (controlled test)" hint={hint}><Empty>Started {'—'} the first tasks without memory appear once a kind of work has {E.minRuns || 8}+ tasks. {E.withTasks ? `${E.withTasks} task${E.withTasks === 1 ? '' : 's'} with memory so far.` : ''}</Empty></Card>;
+    }
+    return (
+        <Card title="Does memory help? (controlled test)" hint={hint}
+            right={<span className="text-xs tabular-nums" style={{ color: MUTED }}>{E.withTasks} with · {E.heldTasks} without</span>}>
+            {E.overall && E.overall.length > 0 && (
+                <div className="mb-3 flex flex-wrap gap-2">
+                    {E.overall.map((o) => (
+                        <div key={o.metric} className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                            <div className="text-xs" style={{ color: MUTED }}>{o.metricLabel}, with memory vs without</div>
+                            <div className="mt-0.5 text-lg font-semibold tabular-nums"><Change value={o.change} kind="relative" metric={o.metric} /></div>
+                            <div className="text-xs" style={{ color: MUTED }}>across {o.themes} kind{o.themes === 1 ? '' : 's'} of work, each against itself</div>
+                        </div>
+                    ))}
+                </div>
+            )}
+            <div className="space-y-2">
+                {themes.map((t) => {
+                    const v = VERDICT[t.verdict] || VERDICT.collecting;
+                    return (
+                        <div key={t.theme} className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                            <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                                <div className="text-sm font-medium">{t.label}</div>
+                                <div className="text-xs" style={{ color: v.color }}>
+                                    {v.text}{t.verdict === 'collecting' ? ` (${t.heldTasks}/${t.needHeld} without, ${t.withTasks}/${t.needWith} with)` : ''}
+                                </div>
+                            </div>
+                            {t.metrics.length > 0 && (
+                                <div className="mt-1 grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs sm:grid-cols-2">
+                                    {t.metrics.map((m) => (
+                                        <div key={m.metric} className="flex flex-wrap items-baseline gap-x-1.5 tabular-nums">
+                                            <span style={{ color: MUTED }}>{m.metricLabel}:</span>
+                                            <span>{fmtFor(m.metric, m.from)} without</span>
+                                            <span style={{ color: MUTED }}>→</span>
+                                            <span>{fmtFor(m.metric, m.to)} with</span>
+                                            <Change value={m.change} kind={m.changeKind} metric={m.metric} evidence={m.evidence} small />
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </Card>
+    );
+}
+
+// ---- What memory has measured (call budget, tools, fixes) -------------------
+function KnowledgeCard({ K, Eff }) {
+    const list = Array.isArray(K) ? K : [];
+    const hint = 'Numbers taken straight from your logged tasks and updated after every task, with no model rewrite in between. The call budget is shown to the model before it starts and it gets one reminder when a turn passes it. Tools that fail or run slowly for a kind of work are flagged to the model, and a failed call that was fixed by changing an argument or switching tool is kept and offered the next time that failure shows up.';
+    if (!list.length) return <Card title="What memory has measured" hint={hint}><Empty>Nothing measured yet — a kind of work needs 5 finished tasks for a call budget.</Empty></Card>;
+    const effOf = (th) => (Array.isArray(Eff) ? Eff.find(e => e.theme === th) : null);
+    return (
+        <Card title="What memory has measured" hint={hint}>
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {list.map((k) => {
+                    const e = effOf(k.theme);
+                    const flagged = new Map((k.notable || []).map(n => [n.tool, n.kind]));
+                    return (
+                        <div key={k.theme} className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                            <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                                <div className="text-sm font-medium">{k.label}</div>
+                                {k.recallMode === 'lean' && <span className="text-xs" style={{ color: BAD }}>playbook set aside · measured facts only</span>}
+                            </div>
+                            {k.budget ? (
+                                <div className="mt-1 text-xs tabular-nums">
+                                    <span style={{ color: MUTED }}>Call budget:</span> typical <b>{k.budget.median}</b>, leanest <b>{k.budget.lean}</b>, reminder at <b>{k.budget.advise}</b>
+                                    <span style={{ color: MUTED }}> · from {k.budget.n} tasks{k.budget.seconds != null ? ` · typical ${fmtSecs(k.budget.seconds)}` : ''}</span>
+                                </div>
+                            ) : <div className="mt-1 text-xs" style={{ color: MUTED }}>Call budget: needs 5 finished tasks</div>}
+                            {e && (
+                                <div className="mt-0.5 text-xs tabular-nums" style={{ color: MUTED }}>
+                                    {e.within != null && <>within budget <b style={{ color: e.within >= 0.8 ? GOOD : 'var(--text-primary)' }}>{pct(e.within)}</b> of the last {e.tasks} · </>}
+                                    {e.reminders > 0 && <>{e.reminders} reminder{e.reminders === 1 ? '' : 's'} given · </>}
+                                    failed calls {pct(e.failedShare)}
+                                    {e.failedShareEarlier != null && e.failedShareLately != null && <> ({pct(e.failedShareEarlier)} earlier → <b style={{ color: e.failedShareLately < e.failedShareEarlier - 0.02 ? GOOD : e.failedShareLately > e.failedShareEarlier + 0.02 ? BAD : 'inherit' }}>{pct(e.failedShareLately)}</b> lately)</>}
+                                </div>
+                            )}
+                            {k.tools && k.tools.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+                                    {k.tools.map((t) => (
+                                        <span key={t.tool} className="rounded-full border px-2 py-0.5 tabular-nums" title={`${t.calls} calls in ${t.tasks} tasks, ${t.failed} failed${t.avgMs != null ? `, about ${fmtShortSecs(t.avgMs / 1000)} per call` : ''}`}
+                                            style={{ borderColor: flagged.has(t.tool) ? BAD : RULE }}>
+                                            {t.tool} <span style={{ color: MUTED }}>{t.calls}</span>
+                                            {t.failed > 0 && <b style={{ color: t.failRate >= 0.25 ? BAD : 'var(--text-secondary)' }}> {pct(t.failRate)} fail</b>}
+                                            {t.avgMs != null && <span style={{ color: flagged.get(t.tool) === 'slow' ? BAD : MUTED }}> {fmtShortSecs(t.avgMs / 1000)}</span>}
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                            {k.fixes && k.fixes.length > 0 && (
+                                <ul className="mt-2 space-y-0.5 text-xs">
+                                    {k.fixes.map((f, i) => (
+                                        <li key={i} style={{ overflowWrap: 'anywhere' }}>
+                                            <b>{f.tool}</b> <span style={{ color: MUTED }}>failing with</span> {f.err} <span style={{ color: MUTED }}>→</span> {f.fix}
+                                            <span style={{ color: MUTED }}> · worked {f.n || 1}×{(f.n || 1) < 2 ? ' (shown to the model from the 2nd time)' : ''}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </Card>
+    );
+}
+
 function Counter({ value }) {
     const v = useTween(value, 700);
     return <>{v == null ? '—' : Math.round(v)}</>;
@@ -1583,6 +1708,8 @@ export default function MemoryStats({ userId = null }) {
                 <Tile label={range === 'all' ? 'Memory updates' : 'Memory updates in range'} value={L.refinements || 0} num={L.refinements || 0} format={(v) => String(Math.round(v))} lowerIsBetter={false} sub={`${L.proven || 0} proven approaches · ${L.lessons || 0} lessons · ${L.avoid || 0} pitfalls`} />
             </div>
 
+            <ExperimentCard E={data.experiment} />
+            <KnowledgeCard K={data.knowledge} Eff={data.efficiency} />
             <RepeatTasksCard R={data.repeatTasks} labelOf={labelOf} />
 
             <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">

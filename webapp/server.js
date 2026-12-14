@@ -1592,6 +1592,10 @@ function makeTextualToolCallExtractor() {
 // have contradicted the lead rules. Byte-stable per day and variant (prompt
 // cache).
 let _preludeCache = new Map();
+function buildInstantPrelude() {
+    const today = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    return `Today is ${today}. The user's instructions — their system prompt and their messages — come first. Answer directly and briefly, in the user's language; start with the answer itself.`;
+}
 function buildChatRuntimePrelude({ delegate = true } = {}) {
     const day = new Date().toISOString().slice(0, 10);
     const key = `${day}|${delegate ? 1 : 0}`;
@@ -17281,7 +17285,7 @@ async function backfillCoreMemoryTiming() {
     }
 }
 
-const CORE_REFINE_EVERY_TASKS = parseInt(process.env.CORE_MEMORY_REFINE_EVERY, 10) || 4;
+const CORE_REFINE_EVERY_TASKS = parseInt(process.env.CORE_MEMORY_REFINE_EVERY, 10) || 3;
 async function refineCoreMemory(userId, id, { delayMs = 0 } = {}) {
     if (process.env.CORE_MEMORY_LLM_REFINE === '0') return null;
     if (!userId || !id) return null;
@@ -17312,7 +17316,9 @@ async function refineCoreMemory(userId, id, { delayMs = 0 } = {}) {
     // judged (Research reached v49 over 175 tasks; across 37 updates the next
     // 5 tasks were faster 14 times and slower 17). New lessons and the proven
     // approach still land on every task; the prose waits for a few more.
-    if (rec.playbook && (rec.stats?.runs || 0) - (rec.refinedAtRuns || 0) < CORE_REFINE_EVERY_TASKS) return null;
+    // ...unless the theme just produced a clear signal (a task that flailed or
+    // ran far past its usual size, or a playbook the controlled test set aside).
+    if (rec.playbook && !rec.forceRefine && (rec.stats?.runs || 0) - (rec.refinedAtRuns || 0) < CORE_REFINE_EVERY_TASKS) return null;
     // Every model busy (a paired turn holds the lead and the assistant's job
     // slots): come back later rather than squeeze in beside a generation —
     // the old in-call wait outlived the refine's own timeout and then posted
@@ -17326,7 +17332,7 @@ async function refineCoreMemory(userId, id, { delayMs = 0 } = {}) {
             runModelCompletion({
                 messages: [
                     { role: 'system', content: coreMemory.REFINE_PROMPT },
-                    { role: 'user', content: coreMemory.refinementInput(rec) },
+                    { role: 'user', content: await coreMemory.refinementInputFull(userId, rec) },
                 ],
                 temperature: 0, maxTokens: 800, disableThinking: true, preferFree: true, waitMs: 0, failIfBusy: true,
             }),
@@ -17373,8 +17379,14 @@ async function runSelfCorrection(userId) {
     selfCorrectRunning.add(userId);
     try {
         const startedAt = Date.now();
-        const { judged, plan, considered } = await coreMemory.checkCorrections(userId);
+        const { judged, plan, considered, benched } = await coreMemory.checkCorrections(userId);
         const outcomes = [];
+        for (const b of benched || []) {
+            logUserActivity(userId, b.to === 'lean'
+                ? `Memory self-correction: ${b.label} — the controlled test shows the playbook is not helping (${b.why}); it is set aside (measured facts only) and a rewrite is requested now`
+                : `Memory self-correction: ${b.label} — ${b.why}; sending the playbook again`);
+            if (b.to === 'lean') { const r = await coreMemory.getByTheme(userId, b.th).catch(() => null); if (r) refineCoreMemory(userId, r.id).catch(() => {}); }
+        }
         for (const a of judged) {
             const after = a.after ? selfCorrect.fmtMetric(a.metric, a.after.value) : '?';
             logUserActivity(userId, `Memory self-correction: ${a.label} ${a.metricLabel.toLowerCase()} after the ${a.kind} — ${selfCorrect.fmtMetric(a.metric, a.baseline)} → ${after} over ${a.after ? a.after.n : 0} tasks: ${a.status.replace('_', ' ')}${a.status === 'rolled_back' ? ' (restored the playbook it replaced)' : ''}`);
@@ -17388,11 +17400,12 @@ async function runSelfCorrection(userId) {
                 const rec = await coreMemory.getByTheme(userId, d.th);
                 if (!rec) return;
                 try {
+                    const baseInput = await coreMemory.refinementInputFull(userId, rec);
                     const ask = (extra) => Promise.race([
                         runModelCompletion({
                             messages: [
                                 { role: 'system', content: coreMemory.REFINE_PROMPT },
-                                { role: 'user', content: coreMemory.refinementInput(rec) + '\n\n' + d.input + extra },
+                                { role: 'user', content: baseInput + '\n\n' + d.input + extra },
                             ],
                             temperature: 0, maxTokens: 900, disableThinking: true, preferFree: true, waitMs: 0, failIfBusy: true,
                         }),
@@ -17497,6 +17510,8 @@ async function recordTurnActivity({ userId, conversationId, toolChips, userText,
             { errorSignature: loopGuard.errorSignature }
         );
         if (!episode.task) return;
+        // Failed call → the change that made it work (argument or tool).
+        try { episode.fixes = toolKnowledge.extractFixes(chips, { errorSignature: loopGuard.errorSignature }); } catch (_) { episode.fixes = []; }
         const res = await coreMemory.recordEpisode(userId, {
             episode, theme, convId: conversationId || null, recalled, taskKey, provisional,
             meta: {
@@ -17506,6 +17521,8 @@ async function recordTurnActivity({ userId, conversationId, toolChips, userText,
                 // model, and how each tool was used (calls, failed, ms).
                 toolMs: quality && Number.isFinite(quality.toolMs) ? quality.toolMs : null,
                 toolUse: coreMemory.summarizeToolUse(chips),
+                budget: quality && Number.isFinite(quality.budget) ? quality.budget : null,
+                budgetNudges: quality && Number.isFinite(quality.budgetNudges) ? quality.budgetNudges : null,
             },
         });
         if (!res) return;
@@ -17538,7 +17555,7 @@ async function recordTurnActivity({ userId, conversationId, toolChips, userText,
 // `tokenBudget`, or null when the ask has no theme / the theme has no memory.
 // `attachmentKinds`/`toolLabels` sharpen the classification (an image upload is
 // media work even when the ask says "what is this").
-async function retrieveRelevantMemories(userId, currentConvId, query, tokenBudget = MEMORY_RETRIEVAL_TOKEN_BUDGET, { attachmentKinds = new Set(), toolLabels = [], hostAgent = false } = {}) {
+async function retrieveRelevantMemories(userId, currentConvId, query, tokenBudget = MEMORY_RETRIEVAL_TOKEN_BUDGET, { attachmentKinds = new Set(), toolLabels = [], hostAgent = false, model = null, holdoutKey = null } = {}) {
     if (!query || typeof query !== 'string') return null;
     query = query.replace(/^\/(no_)?think\b\s*/i, '');
     // "no web searches" names the web only to rule it out — it must not pick
@@ -17580,10 +17597,18 @@ async function retrieveRelevantMemories(userId, currentConvId, query, tokenBudge
     try {
         rec = await coreMemory.recall(userId, {
             theme: cls ? cls.theme : null,
-            userText: query, attachmentKinds, toolLabels, hostAgent,
+            userText: query, attachmentKinds, toolLabels, hostAgent, model,
             tokenBudget: similar.length ? Math.max(200, tokenBudget - simBudget) : tokenBudget,
         });
     } catch (e) { console.warn('[Memory] recall failed:', e.message); rec = null; }
+    // Controlled test: a fixed share of the turns that WOULD get a theme's
+    // memory run without it (same theme, same model, same days), so the
+    // Stats page can say whether the memory itself helps. Deterministic per
+    // task; only once the theme has some history.
+    if (rec && rec.block && rec.id && holdoutKey && toolKnowledge.isHoldout(`${rec.id}|${holdoutKey}`, { runs: rec.runs || 0 })) {
+        console.log(`[Memory] Controlled test: this ${rec.label} task runs WITHOUT memory (1 in ${Math.round(1 / toolKnowledge.HOLDOUT_RATE)}) conv=${currentConvId || '-'}`);
+        return { block: null, holdout: true, theme: rec.theme, label: rec.label, id: rec.id, runs: rec.runs, steps: [], tools: [], count: 0, tokens: 0 };
+    }
     const sim = similar.length ? episodeIndex.renderSimilar(similar, simBudget, { standalone: !(rec && rec.block) }) : { text: '', used: [] };
     if (!(rec && rec.block) && !sim.text) return null;
     if (sim.used.length) {
@@ -17612,6 +17637,8 @@ async function retrieveRelevantMemories(userId, currentConvId, query, tokenBudge
         id: rec.id,
         runs: rec.runs,
         bestCalls: rec.bestCalls,
+        budget: rec.budget || null,
+        lean: !!rec.lean,
         steps: simSteps,
         tools: simTools,
         tokens,
@@ -17724,9 +17751,14 @@ function v1PersonaCacheSet(key, result) {
 // extension provides ask_assistant / await_assistant (→ /api/omp/assistant/jobs)
 // and folds finished results into its next tool result.
 const PI_PAIR_TASK_TTL_MS = 2 * 60 * 60 * 1000;
+const v1ToolPrune = require('./services/v1ToolPrune');
+const toolKnowledge = require('./services/toolKnowledge');
+const v1PruneLogged = new Map();
 const piPairTasks = new Map();        // taskKey -> { at, plan } | { at, pending: Promise }
 const piAssistantByKey = new Map();   // apiKeyId -> { taskKey, lead, assistant, ctx }
 const piLastAskByKey = new Map();     // apiKeyId -> { text, plan, at } — the ask behind an ad-hoc dispatch
+const piTaskCapableKeys = new Map();  // apiKeyId -> when its main session last offered omp's `task` tool
+const piSubagentSeen = new Map();     // sub|key|hash -> first seen (log once per subagent)
 // A follow-up batch starts only while Pi is still around to read it: the
 // extension polls every 3 s during a run and holds a wait open after it.
 const PI_FOLLOWUP_IDLE_MS = Number(process.env.PI_FOLLOWUP_IDLE_MS) || 30000;
@@ -17779,8 +17811,16 @@ function isPiClientRequest(body) {
 // parallel spreads them over every loaded model instead of queueing on one.
 const V1_POOL_MODEL_ID = 'auto';
 const V1_POOL_ALIASES = new Set(['auto', 'modelserver-auto', 'modelserver/auto', 'pool']);
+// The name a model is loaded as, without a copy suffix ("X-2" → "X" while "X"
+// itself is loaded).
+function v1FamilyName(inst) {
+    const name = piInstanceName(inst);
+    if (!name) return null;
+    const base = name.replace(/-\d+$/, '');
+    return base !== name && modelInstances.has(base) ? base : name;
+}
 function v1ModelIds(inst) {
-    const ids = [inst.config?.hfRepoId, inst.modelName, piInstanceName(inst)].filter(Boolean);
+    const ids = [inst.config?.hfRepoId, inst.modelName, piInstanceName(inst), ...(inst._engineIds ? [...inst._engineIds] : [])].filter(Boolean);
     for (const id of [...ids]) if (id.includes('/')) ids.push(id.split('/').pop());
     return ids;
 }
@@ -17893,6 +17933,11 @@ function newPiAssistantCtx(req, keyId, lead) {
         assistantMaxParallel: ASSISTANT_MAX_PARALLEL,
         assistantMaxJobs: ASSISTANT_MAX_JOBS,
         abortSignal: ac.signal,
+        // Jobs go to whichever copy/model has a free slot (same placement as
+        // the web chat): on single-slot copies a job named after the lead's
+        // own copy queued behind the lead's generation.
+        assistantSpread: !(systemModelRoles && systemModelRoles.spread === false),
+        assistantPlacement: 'pool',
     };
     Object.defineProperty(ctx, '_req', { value: { user: req.user, userId: req.userId, apiKeyData: req.apiKeyData }, enumerable: false });
     Object.defineProperty(ctx, '_abort', { value: () => { try { ac.abort(); } catch (_) {} }, enumerable: false });
@@ -18080,8 +18125,19 @@ async function buildPiPairPlan(req, requestedInstance, { taskKey, latestUserText
         // turn knows how much a return to it would cost.
         if (plan.runOn === roles.primary) piPrimaryWarm.set(keyIdForSession, { ctx: estTokens, at: Date.now() });
     }
+    // One model family (copies / spare slots): the load balancer below places
+    // every request, so the plan never pins the session to one copy.
+    if (pair.self && requested && modelInstances.has(requested)) plan.runOn = requested;
     const offered = piOfferedToolNames(req.body);
     const toolsOffered = offered.has('ask_assistant');
+    // omp's own subagents (`task`) work on the user's machine with the agent's
+    // tools; each one's requests land on a separate copy. Say so when there
+    // is room — the model otherwise does every part itself, one after another.
+    let taskLanes = 0;
+    try { taskLanes = offered.has('task') ? delegateCapacity({ parentBusyKey: requested }).lanes : 0; } catch (_) { taskLanes = 0; }
+    const taskLine = taskLanes >= 2
+        ? ` PARALLEL WORK ON THIS MACHINE: ${taskLanes} model slots are free, so subagents really run at the same time. When the task has 2 or more INDEPENDENT parts here (several folders, files, modules, repos, services, or separate checks) that each take several steps, hand them out with ONE \`task\` call — one self-contained item per part, naming its files and the exact result to report. Then do NOT do those parts yourself: take a part you kept, or call \`wait\` until they report, and combine their results (spot-check one, do not redo them). A small or single-step task you do yourself.`
+        : '';
     // A Pi job can only search the web (it runs on the server), so an ask
     // about the user's own machine, or one that rules out web search, has no
     // job to give it.
@@ -18142,9 +18198,10 @@ async function buildPiPairPlan(req, requestedInstance, { taskKey, latestUserText
             : (toolsOffered && plan.legwork)
             ? `You lead this task on ${out.lead}; ${out.assistant === out.lead ? 'background copies of your own model (spare slots) are your assistant' : `${out.assistant} is your assistant`}. ask_assistant hands it a lookup that takes several steps (a web search plus reading the pages that answer it, comparing sources, checking current versions or docs) and returns immediately; finished results are appended to your next tool result. It works on the SERVER: it cannot see files or run commands on this machine, so do those yourself. Before you give your FINAL answer, call await_assistant if any job is still running, so the answer uses its results.`
             : `You lead this task on ${out.lead}.`;
-        out.note = `${PI_PAIR_MARKER} — two models on this task; runtime context, not part of the user's message]\n${briefNote ? briefNote + '\n\n' : ''}${toolsLine}`;
+        out.taskLanes = taskLanes;
+        out.note = `${PI_PAIR_MARKER} — ${pair.self ? 'parallel agents' : 'two models'} on this task; runtime context, not part of the user's message]\n${briefNote ? briefNote + '\n\n' : ''}${toolsLine}${taskLine}`;
         logUserActivity(userId, `omp two models: ${out.lead} leads` + (brief ? `, ${out.assistant} planned in ${secs}s` : '') + (out.jobs.length ? ` and started ${out.jobs.length} job(s): ${out.jobs.map(n => `"${n}"`).join(', ')}` : ''));
-        console.log(`[omp/Pair] task ${taskKey.slice(-8)}: lead=${out.lead} assistant=${out.assistant} brief=${piFirstPassSkip ? `skipped (${piFirstPassSkip})` : `${brief.length}ch ${secs}s`} jobs=${out.jobs.length} ask_assistant=${toolsOffered ? 'offered' : 'NOT offered by the omp extension'}`);
+        console.log(`[omp/Pair] task ${taskKey.slice(-8)}: lead=${pair.self ? `${out.lead} (any free copy)` : out.lead} assistant=${out.assistant} brief=${piFirstPassSkip ? `skipped (${piFirstPassSkip})` : `${brief.length}ch ${secs}s`} server jobs=${out.jobs.length} ask_assistant=${toolsOffered ? 'offered' : 'NOT offered by the omp extension'} subagents=${offered.has('task') ? (taskLanes >= 2 ? `encouraged (${taskLanes} free slots)` : 'no free slots') : 'no task tool'}`);
     } else if (plan.partner && plan.partnerLegwork && toolsOffered && !hostLocal && !webBanned) {
         out.lead = out.runOn;
         out.assistant = plan.partner;
@@ -18187,6 +18244,25 @@ async function planPiPair(req, requestedInstance) {
         if (!entry) return null;
         entry.lastSeenAt = Date.now();
         return { taskKey: entry.taskKey, runOn: entry.lead, engaged: true, lead: entry.lead, assistant: entry.assistant, note: null, reason: 'follow-up with late results', jobs: [] };
+    }
+    // One of omp's own subagents (a `task` child): it has the parent's key but
+    // its own conversation and no `task` tool. Planned as a pair task it
+    // REPLACED the parent's entry (cancelling the parent's server jobs), was
+    // briefed and noted as a lead, and was routed to the parent's copy. It is
+    // just a request: the load balancer gives it a free copy.
+    {
+        const offered = piOfferedToolNames(req.body);
+        if (offered.has('task')) piTaskCapableKeys.set(keyId, Date.now());
+        else if (offered.size && Date.now() - (piTaskCapableKeys.get(keyId) || 0) < PI_PAIR_TASK_TTL_MS) {
+            const sk = `sub|${keyId}|${crypto.createHash('sha1').update(latestUserText).digest('hex').slice(0, 16)}`;
+            if (!piSubagentSeen.has(sk)) {
+                piSubagentSeen.set(sk, Date.now());
+                if (piSubagentSeen.size > 500) piSubagentSeen.delete(piSubagentSeen.keys().next().value);
+                console.log(`[omp/Agents] subagent started: "${leadHandoff.cleanAsk(latestUserText).replace(/\s+/g, ' ').slice(0, 90)}" — placed on a free copy by the load balancer`);
+                try { logUserActivity(req.userId || keyId, `omp agents: a subagent started — "${leadHandoff.cleanAsk(latestUserText).replace(/\s+/g, ' ').slice(0, 70)}"`); } catch (_) { /* log only */ }
+            }
+            return { taskKey: null, subagent: true, runOn: null, engaged: false, lead: null, assistant: null, note: null, reason: 'omp subagent', jobs: [] };
+        }
     }
     const pair = await resolvePiPairRoles(req);
     if (!pair.enabled) return null;
@@ -18268,11 +18344,15 @@ async function injectPersonaForV1(req, instance) {
     if (!mem) {
         // The tools the model used BEFORE this task's user message sharpen the
         // theme (a session deep in code is coding even when the ask is terse).
-        const fresh = await retrieveRelevantMemories(userId, null, latestUserText, piBudget, { toolLabels, hostAgent: true });
-        mem = fresh && fresh.block ? fresh : { block: null };
+        const fresh = await retrieveRelevantMemories(userId, null, latestUserText, piBudget, { toolLabels, hostAgent: true, model: instance && instance.modelName || null, holdoutKey: cacheKey });
+        mem = fresh && (fresh.block || fresh.holdout) ? fresh : { block: null };
         v1PersonaCacheSet(cacheKey, mem);
     }
-    if (!mem.block) return null;
+    if (!mem.block) {
+        // Held out on purpose: recorded as such, nothing injected.
+        if (mem.holdout) { try { req._v1RecalledCore = mem; } catch (_) { /* frozen req */ } }
+        return null;
+    }
 
     // Pi runs its OWN tools on the user's machine (and renames the sandbox ones —
     // run_bash → sandbox_bash), so a playbook recorded from a web-chat turn names
@@ -20617,8 +20697,21 @@ function routerCandidates(model, { anyModel = false } = {}) {
             && (!inst0 || !modelInstances.get(m.name) || modelInstances.get(m.name).backend === inst0.backend)))
         .map(m => {
             const st = requestRouter._stats.get(m.name);
-            return { name: m.name, slots: m.slots, busy: m.busy, tokensPerSecond: (st && st.decode) || m.tokensPerSecond || null, ctx: modelContextFor(m.name) };
+            const inst = modelInstances.get(m.name);
+            // Strata's single-card engine keeps no prompt cache between
+            // requests (an identical 25k-token request reads in full again).
+            const noCache = !!(inst && inst.backend === 'strata' && inst.config && inst.config.singleCard);
+            return { name: m.name, slots: m.slots, busy: m.busy, tokensPerSecond: (st && st.decode) || m.tokensPerSecond || null, ctx: modelContextFor(m.name),
+                prefillTps: (st && st.prefill) || null, ...(noCache ? { cacheShare: 0 } : {}) };
         });
+    // A copy that has not measured its prompt read speed yet reads as fast as
+    // its siblings — the 1,500 tok/s default made an idle copy look slower
+    // than queueing behind a busy one.
+    {
+        const pf = new Map();
+        for (const r of rows) if (r.prefillTps) { const b = requestRouterSvc.baseName(r.name); const f = pf.get(b) || { sum: 0, n: 0 }; f.sum += r.prefillTps; f.n++; pf.set(b, f); }
+        for (const r of rows) if (!r.prefillTps) { const f = pf.get(requestRouterSvc.baseName(r.name)); if (f) r.prefillTps = f.sum / f.n; }
+    }
     // Copies of one model on identical cards run at about the same speed:
     // blend each copy's figure with its family's mean so measurement noise
     // does not starve a copy, while a really slower card still shows.
@@ -21444,7 +21537,13 @@ const chatStreamHandlerInner = async (req, res) => {
         // primary may be loaded with thinking on (measured: "write a haiku" on
         // the 14B spun 7,000 tokens of repetitive reasoning — 72 s — before a
         // loop guard cut it; the 27B that used to take the turn is loaded off).
-        const turnEffort = requestedEffort || (handoff && handoff.easy && !req.delegate ? 'off' : null);
+        // A greeting, a thank-you or a sum: answered with a tiny prompt and no
+        // tool catalog (INSTANT_TURNS=0 disables).
+        const instantTurn = process.env.INSTANT_TURNS !== '0' && !req.delegate && !req.sidecar && !!(handoff && handoff.easy)
+            && /greeting|acknowledgement|arithmetic|empty ask/.test(String(handoff.reason || ''));
+        // One fact to look up needs a search and a read, not a long reasoning
+        // pass before each of them.
+        const turnEffort = requestedEffort || (handoff && handoff.easy && !req.delegate ? 'off' : (handoff && handoff.singleLookup && !req.delegate ? 'low' : null));
         if (turnEffort) await ensureTemplateInfo(targetInstance);
         else cachedTemplateInfo(targetInstance);
         let effortDirectives = reasoningEffort.buildEffortDirectives({
@@ -21651,8 +21750,13 @@ const chatStreamHandlerInner = async (req, res) => {
                         // two-model turn gets a leaner block (its first prompt is
                         // processed at ~1k tok/s on the big model).
                         handoff.engaged ? Math.min(memoryBudgetForCtx(contextSize), HANDOFF_LEAD_MEMORY_TOKENS) : memoryBudgetForCtx(contextSize),
-                        { attachmentKinds: coreMemory.deriveAttachmentKinds(req.body?.attachments) }
+                        { attachmentKinds: coreMemory.deriveAttachmentKinds(req.body?.attachments), model: targetModel,
+                            holdoutKey: `${chatConvId || 'none'}|${crypto.createHash('sha1').update(memoryQuery).digest('hex').slice(0, 16)}` }
                     );
+                    if (memoryResult && memoryResult.holdout) {
+                        recalledCore = memoryResult;
+                        logUserActivity(chatUserId, `Memory: controlled test — this ${memoryResult.label} task runs without memory, to measure what the memory is worth`);
+                    }
                     if (memoryResult && memoryResult.block) {
                         recalledCore = memoryResult;
                         const simNote = (memoryResult.similar && memoryResult.similar.length)
@@ -21745,7 +21849,10 @@ const chatStreamHandlerInner = async (req, res) => {
                         return cap.lanes >= 2;
                     } catch (_) { return true; }
                 })();
-            const basePrelude = buildChatRuntimePrelude({ delegate: delegateOffered });
+            // A greeting or a sum needs no tool doctrine: this engine re-reads
+            // the whole prompt on every request (~2k tokens/s, no prefix
+            // cache), so the 5k-token prelude + catalog was 2.7 s before "hi".
+            const basePrelude = instantTurn ? buildInstantPrelude() : buildChatRuntimePrelude({ delegate: delegateOffered });
             let prelude = effortDirectives.systemHint
                 ? `${basePrelude}\n${effortDirectives.systemHint}`
                 : basePrelude;
@@ -24740,6 +24847,7 @@ const chatStreamHandlerInner = async (req, res) => {
         const firstPassSkip = swarmSplit ? null : handoff.engaged
             ? (handoff.toolsForbidden ? 'the user ruled out tools or searching'
                 : (webSearchBanned(handoff.userInstructions) && !handoff.artifact) ? 'the user\'s instructions rule out web search'
+                : handoff.singleLookup ? 'one fact to look up — one agent doing the search itself is faster than a team'
                 : handoff.singleRead ? 'one page or file to read — the lead reads it itself, no assistant'
                 : !handoff.legwork ? 'legwork is switched off'
                 : !handoff.firstPass ? 'first pass is switched off'
@@ -24881,6 +24989,14 @@ const chatStreamHandlerInner = async (req, res) => {
                     : (fp && fp.status === 'ok' && handoff.legwork) ? leadHandoff.parseLegwork(fp.answer, teamPlan ? COLLAB_AUTO_JOBS : 3) : [];
                 // On a report turn each agent writes one finished section of it
                 // (a job others wait for, e.g. the shortlist, only informs them).
+                // ONE proposed job is not a team: the lead would start, wait for
+                // that job (measured: 33 s idle on a 37 s job) and then answer —
+                // slower than doing the lookup itself in its first round.
+                if (!swarmSplit && proposed.length === 1 && !handoff.userAskedDelegation && !docPlan && !handoff.artifact && process.env.HANDOFF_SINGLE_JOB_SOLO !== '0') {
+                    console.log(`[Chat Stream] Hand-off: the plan is one job ("${proposed[0].name}") — ${handoff.secondary} does it itself instead of waiting on a background agent`);
+                    proposed.length = 0;
+                    handoff.singleJobSolo = true;
+                }
                 if (docPlan && !swarmSplit) for (const j of proposed) if (!proposed.some(o => (o.after || []).some(a => swarmBoard.sameName(a, j)))) j.docSection = true;
                     // START the proposed jobs ourselves rather than hoping the
                     // lead calls ask_assistant. Measured: the first pass named
@@ -25202,6 +25318,13 @@ const chatStreamHandlerInner = async (req, res) => {
             toolCatalogTokens = toolCatalogJson ? estimateTokens(toolCatalogJson) : 0;
         }
 
+        if (instantTurn && toolCatalog.length) {
+            console.log(`[Chat Stream] Instant turn (${handoff.reason}): no tool catalog, short prompt`);
+            toolCatalog = [];
+            toolCatalogJson = '';
+            toolCatalogTokens = 0;
+        }
+
         // Job was registered at the top of the handler so refresh / switch-back
         // can see prep-phase work. Update the existing record with the live
         // inputMessages snapshot and flip phase to 'waiting' (model about to
@@ -25408,6 +25531,9 @@ const chatStreamHandlerInner = async (req, res) => {
         // http_request) — only while `web` is actually usable this turn. The
         // OSINT turn wrote 24 such scripts in a row. 0 disables.
         const INTERP_BUDGET_ADVISE = parseInt(process.env.INTERP_BUDGET_ADVISE || '8', 10);
+        // The recalled theme's measured call budget (null without enough history).
+        let memoryBudget = (process.env.CORE_MEMORY_BUDGET_ADVISE !== '0' && recalledCore && recalledCore.budget) || null;
+        let memoryCallCount = 0, memoryBudgetNudges = 0;
 const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3', 10);
         // Breadth-read budget: N successful whole-file read_file calls in one
         // turn is the "read the repo one file at a time" pattern. Every file is
@@ -28547,6 +28673,18 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // pattern (a jar audit ran 19 analyzeN.py, ~25 s of model
                             // time each). Non-blocking: the result carries a reminder
                             // to answer now or name the ONE missing fact.
+                            // Learned call budget (core memory): past the point
+                            // where this account's tasks of this kind were going
+                            // in circles, one reminder rides on the result.
+                            if (memoryBudget && !req.delegate) {
+                                memoryCallCount += 1;
+                                const adv = toolKnowledge.budgetAdvisory(memoryBudget, memoryCallCount);
+                                if (adv) {
+                                    resultMsg = attachAdvisory(resultMsg, adv);
+                                    memoryBudgetNudges += 1;
+                                    logChatActivity(`Memory: call ${memoryCallCount} of the turn — past this theme's usual ${memoryBudget.median}; reminded the model to answer or name the one missing fact`);
+                                }
+                            }
                             if (INTERP_BUDGET_ADVISE > 0 && (recName === 'run_python' || recName === 'run_node') && !recFailed) {
                                 const execCount = historySnapshot.filter(h => (h.toolName === 'run_python' || h.toolName === 'run_node') && !h.failed && !h.nudge).length + 1;
                                 if (execCount >= INTERP_BUDGET_ADVISE) {
@@ -29030,7 +29168,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     // handed over once, next to the results (append-only: the
                     // prompt prefix stays cached).
                     let lateMemoryMsg = null;
-                    if (!lateMemoryTried && !req.delegate && !req.sidecar && !toolMemoryDisabled && !(handoff && handoff.easy)
+                    if (!lateMemoryTried && !req.delegate && !req.sidecar && !toolMemoryDisabled && !(recalledCore && recalledCore.holdout) && !(handoff && handoff.easy)
                         && process.env.CORE_MEMORY_LATE_RECALL !== '0') {
                         const labels = toolCtx ? toolCtx._turnToolLabels : [];
                         if (labels.length >= 2) {
@@ -30369,6 +30507,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     loopExhausted: reasoningLoopExhausted || loopNudgeExhausted,
                     answerChars: String(fullResponse || '').length,
                     toolMs: toolWallMs,
+                    budget: memoryBudget ? memoryBudget.advise : null,
+                    budgetNudges: memoryBudgetNudges,
                 },
             }).catch(() => {});
         }
@@ -33554,6 +33694,18 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                         max_concurrency: slots,
                         capacity: { slots, busy, free: Math.max(0, slots - busy), backend: inst.backend || 'llamacpp' },
                     };
+                    // An engine that names the model its own way (Strata:
+                    // "qwen4-35b-a3b-compact") is listed under the name it is
+                    // loaded as here — the id every config, installer and role
+                    // setting uses — and copies of one model are ONE entry. The
+                    // engine's own id stays accepted on requests.
+                    const famName = v1FamilyName(inst);
+                    for (const m of entries) {
+                        if (!m || typeof m.id !== 'string' || !famName) continue;
+                        if (m.id.startsWith('/models/') || m.id === inst.config?.hfRepoId || m.id === famName) continue;
+                        (inst._engineIds || (inst._engineIds = new Set())).add(m.id);
+                        m.engine_id = m.id; m.id = famName;
+                    }
                     return entries.map((m) => (ctx ? {
                         ...m,
                         // Set after spread so a backend-supplied stale default
@@ -33573,7 +33725,17 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                     if (s.status !== 'fulfilled') continue;
                     for (const m of s.value) {
                         const id = m?.id || JSON.stringify(m);
-                        if (seenIds.has(id)) continue;
+                        if (seenIds.has(id)) {
+                            // Another copy of the same model: one entry, its
+                            // slots added up.
+                            const first = merged.find(x => x && x.id === id);
+                            if (first && m.engine_id && first.capacity && m.capacity) {
+                                first.capacity = { ...first.capacity, slots: first.capacity.slots + m.capacity.slots, busy: (first.capacity.busy || 0) + (m.capacity.busy || 0), free: first.capacity.free + m.capacity.free, copies: (first.capacity.copies || 1) + 1 };
+                                first.max_concurrency = first.capacity.slots;
+                                first.meta = { ...(first.meta || {}), total_slots: first.capacity.slots };
+                            }
+                            continue;
+                        }
                         seenIds.add(id);
                         merged.push(m);
                     }
@@ -33747,7 +33909,9 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                     const head = msgs.filter(m => m && (m.role === 'system' || m.role === 'user')).slice(0, 2)
                         .map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')).slice(0, 4000)).join('\n');
                     const sess = `v1:${req.apiKeyData?.id || req.userId || 'anon'}:${crypto.createHash('sha1').update(head).digest('hex').slice(0, 16)}`;
-                    const routed = routeInstance({ model: cur, affinityKey: sess, promptTokens: piRequestTokens(req.body) || bodyPromptTokens(req.body), kind: 'turn', label: '/v1 request' });
+                    const routed = routeInstance({ model: cur, affinityKey: sess, promptTokens: piRequestTokens(req.body) || bodyPromptTokens(req.body), kind: 'turn', label: '/v1 request',
+                        // This request's own pool reservation is not load.
+                        busyOf: poolReserved ? (n) => Math.max(0, (modelBusy.get(n) || 0) - (n === poolReserved ? 1 : 0)) : null });
                     if (routed && routed !== cur && modelInstances.has(routed)) {
                         if (poolReserved === cur) {   // move the pool's reservation with it
                             modelBusyDec(cur); modelBusyInc(routed); poolReserved = routed;
@@ -33760,6 +33924,37 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                     }
                 }
             } catch (e) { console.warn('[Router] /v1 routing skipped:', e.message); }
+        }
+        // ── Trim unused server skills from the agent's tool list ────────────
+        // Only where it pays: an engine with no prompt cache reads the whole
+        // catalog again on every step (see services/v1ToolPrune.js). With a
+        // cache the catalog must stay byte-stable instead. V1_TOOL_PRUNE=0
+        // disables, =always applies it on every engine.
+        if (isChatPost && piClient && !piSummarizer && firstInstance && process.env.V1_TOOL_PRUNE !== '0' && Array.isArray(req.body?.tools)) {
+            try {
+                const noCache = firstInstance.backend === 'strata' && !!(firstInstance.config && firstInstance.config.singleCard);
+                if (noCache || process.env.V1_TOOL_PRUNE === 'always') {
+                    const skillNames = new Set((await loadSkills()).map(sk => sk && sk.name).filter(Boolean));
+                    const pr = v1ToolPrune.pruneTools(req.body, { skillNames, stripText: stripPiRuntimeContext });
+                    if (pr) {
+                        const before = req.body.tools.length;
+                        req.body.tools = pr.tools;
+                        // The short index of everything trimmed rides at the
+                        // end of the system prompt, so no tool is hidden.
+                        const m0 = req.body.messages[0];
+                        if (m0 && m0.role === 'system' && pr.index) {
+                            if (typeof m0.content === 'string') req.body.messages[0] = { ...m0, content: `${m0.content}\n\n${pr.index}` };
+                            else if (Array.isArray(m0.content)) req.body.messages[0] = { ...m0, content: [...m0.content, { type: 'text', text: `\n\n${pr.index}` }] };
+                        } else if (pr.index) req.body.messages.unshift({ role: 'system', content: pr.index });
+                        const sk = `${req.apiKeyData?.id || ''}|${before}|${pr.kept}`;
+                        if (v1PruneLogged.get(sk) !== pr.dropped.length) {
+                            v1PruneLogged.set(sk, pr.dropped.length);
+                            if (v1PruneLogged.size > 200) v1PruneLogged.delete(v1PruneLogged.keys().next().value);
+                            console.log(`[omp/API] tool list trimmed for ${piInstanceName(firstInstance)} (no prompt cache): ${before} → ${pr.kept} full definitions + a short index of the other ${pr.dropped.length} (all still callable), ~${Math.round(pr.savedChars / 3.6)} fewer prompt tokens per step`);
+                        }
+                    }
+                }
+            } catch (e) { console.warn('[omp/API] tool trim skipped:', e.message); }
         }
         // Pi's summarizer wants the summary, not a reasoning trace: on a
         // thinking model the trace ran 2-8k tokens (17-114 s on the 4B) and

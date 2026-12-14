@@ -58,6 +58,11 @@ function logRun(shard, row) {
     if (Number.isFinite(row.tm)) r.tm = Math.round(row.tm * 10) / 10;
     if (row.tu && typeof row.tu === 'object') r.tu = row.tu;
     if (row.rl) r.rl = true;
+    // Added 2026-12-14: the controlled test (memory withheld on purpose), the
+    // theme's call budget at the time and how often the turn was reminded of it.
+    if (row.ho) r.ho = true;
+    if (Number.isFinite(row.bud)) r.bud = row.bud;
+    if (Number.isFinite(row.bg) && row.bg > 0) r.bg = row.bg;
     if (r.k) {
         const i = shard.statsLog.findIndex(x => x.k === r.k);
         if (i >= 0) { shard.statsLog[i] = { ...shard.statsLog[i], ...r, t: shard.statsLog[i].t }; return; }
@@ -936,6 +941,94 @@ function repeatTasks(archived, rows, label = new Map(), minSimilarity = 0.7) {
 }
 
 /** Everything beyond the basic counters; merged into computeStats' result. */
+// ---------------------------------------------------------------------------
+// Controlled test + efficiency (2026-12-14)
+// ---------------------------------------------------------------------------
+// "With memory vs without" used to compare whatever tasks happened to get a
+// memory with whatever tasks did not — different kinds of task, so the
+// difference said little. A fixed share of eligible turns now runs WITHOUT
+// memory on purpose (row.ho); those and the turns that got the theme's memory
+// are the same kind of task on the same model in the same days.
+const EXP_METRICS = ['calls', 'seconds', 'failedShare', 'stepSeconds'];
+const EXP_MIN_HELD = parseInt(process.env.CORE_MEMORY_EXP_MIN_HELD, 10) || 4;
+const EXP_MIN_WITH = parseInt(process.env.CORE_MEMORY_EXP_MIN_WITH, 10) || 6;
+const totalCalls = { key: 'calls', label: 'Tool calls per task', kind: 'value', get: r => (r.c || 0) + (r.f || 0), unit: 'calls' };
+function expMetric(key) { return key === 'calls' ? totalCalls : METRICS.find(m => m.key === key); }
+
+function experimentFor(rows, { version = null } = {}) {
+    const onModel = sameModelTail(rows);
+    let withMem = onModel.filter(r => r.rt === true && !r.ho);
+    if (version != null) withMem = withMem.filter(r => r.pv === version);
+    const held = onModel.filter(r => r.ho === true);
+    const metrics = [];
+    for (const k of EXP_METRICS) {
+        const m = expMetric(k);
+        const c = compareGroups(held, withMem, m);          // from = without, to = with memory
+        if (c) metrics.push({ metric: k, metricLabel: m.label, ...c, direction: direction(c) });
+    }
+    let verdict = 'collecting';
+    if (held.length >= EXP_MIN_HELD && withMem.length >= EXP_MIN_WITH) {
+        const main = metrics.filter(x => x.metric === 'calls' || x.metric === 'seconds' || x.metric === 'failedShare');
+        const firm = (x) => x.evidence === 'strong' || x.evidence === 'moderate';
+        if (main.some(x => x.direction === 'worse' && firm(x)) && !main.some(x => x.direction === 'better' && x.evidence === 'strong')) verdict = 'hurts';
+        else if (main.some(x => x.direction === 'better' && firm(x))) verdict = 'helps';
+        else verdict = 'no_difference';
+    }
+    return { withTasks: withMem.length, heldTasks: held.length, metrics, verdict, needHeld: EXP_MIN_HELD, needWith: EXP_MIN_WITH };
+}
+
+function experiment(rows, byTheme = []) {
+    const themes = [];
+    for (const t of byTheme) {
+        const rs = rows.filter(r => r && r.th === t.theme);
+        if (!rs.some(r => r.ho) && !rs.some(r => r.rt === true)) continue;
+        themes.push({ theme: t.theme, label: t.label, ...experimentFor(rs) });
+    }
+    // Overall: each theme against itself, weighted by its smaller group.
+    const overall = [];
+    for (const k of ['calls', 'seconds']) {
+        let w = 0, acc = 0, n = 0;
+        for (const th of themes) {
+            const x = th.metrics.find(mm => mm.metric === k);
+            if (!x || x.change == null || x.nFrom < 2 || x.nTo < 2) continue;
+            const wt = Math.min(x.nFrom, x.nTo);
+            acc += wt * Math.log(Math.max(0.05, 1 + x.change)); w += wt; n += 1;
+        }
+        if (w > 0) overall.push({ metric: k, metricLabel: expMetric(k).label, change: round(Math.exp(acc / w) - 1, 3), themes: n });
+    }
+    return {
+        themes, overall,
+        withTasks: themes.reduce((a, t) => a + t.withTasks, 0),
+        heldTasks: themes.reduce((a, t) => a + t.heldTasks, 0),
+        since: (rows.find(r => r && r.ho) || {}).t || null,
+    };
+}
+
+/** Budget adherence per theme: how the recent tasks sat against the learned call budget. */
+function efficiency(rows, byTheme = [], budgetOf = () => null) {
+    const out = [];
+    for (const t of byTheme) {
+        const rs = rows.filter(r => r && r.th === t.theme).slice(-40);
+        if (!rs.length) continue;
+        const b = budgetOf(t.theme);
+        const size = (r) => (r.c || 0) + (r.f || 0);
+        const calls = rs.reduce((a, r) => a + size(r), 0), failed = rs.reduce((a, r) => a + (r.f || 0), 0);
+        const half = Math.floor(rs.length / 2);
+        const wasteOf = (list) => { const c = list.reduce((a, r) => a + size(r), 0); return c ? list.reduce((a, r) => a + (r.f || 0), 0) / c : null; };
+        out.push({
+            theme: t.theme, label: t.label, tasks: rs.length, budget: b,
+            within: b ? round(rs.filter(r => size(r) <= b.advise).length / rs.length, 3) : null,
+            over: b ? rs.filter(r => size(r) > b.advise).length : null,
+            reminders: rs.reduce((a, r) => a + (r.bg || 0), 0),
+            failedShare: calls ? round(failed / calls, 3) : null,
+            failedShareEarlier: rs.length >= 8 ? round(wasteOf(rs.slice(0, half)), 3) : null,
+            failedShareLately: rs.length >= 8 ? round(wasteOf(rs.slice(half)), 3) : null,
+            medianCalls: median(rs.map(size)),
+        });
+    }
+    return out;
+}
+
 function analyze(rows, byTheme, events, label) {
     // Overall findings use chat and agent rows separately (they differ by an
     // order of magnitude, a shift in mix would read as a trend).
@@ -983,4 +1076,4 @@ function analyze(rows, byTheme, events, label) {
     };
 }
 
-module.exports = { repeatTasks, modelKey, sameRun, sameModelTail, modelChanges, METRICS, compareGroups, correctionFindings, explainChange, toolUsage, findingsFor, CORRECTION_MIN, FIND_MIN, direction, TREND_MIN, logRun, markCorrection, analyze, mannWhitneyP, twoPropP, logEvent, seedFromHistory, computeStats, weekStart, earlyVsRecent, withVsWithout, LOG_MAX };
+module.exports = { experiment, experimentFor, efficiency, repeatTasks, modelKey, sameRun, sameModelTail, modelChanges, METRICS, compareGroups, correctionFindings, explainChange, toolUsage, findingsFor, CORRECTION_MIN, FIND_MIN, direction, TREND_MIN, logRun, markCorrection, analyze, mannWhitneyP, twoPropP, logEvent, seedFromHistory, computeStats, weekStart, earlyVsRecent, withVsWithout, LOG_MAX };

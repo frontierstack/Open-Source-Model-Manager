@@ -604,6 +604,28 @@ function isEasyTurn({ text, hasAttachments = false, attachmentKinds = [], hasHis
  *   reason: string, substantial: boolean
  * }}
  */
+// ONE fact to look up ("latest stable Node.js version and when was it
+// released?", "who won the game last night?"). A team is slower here: measured
+// in Swarm mode, 9.7 s of planning, one background job, and the lead waiting
+// 33 s on it (54 s, first word at 13.5 s) against ~10 s for the lead doing the
+// one search itself. Conservative on purpose: one short sentence, one subject,
+// nothing that asks for a list, a comparison, depth or a document.
+const MULTI_PART_RE = /\b(compare|comparison|versus|vs\.?|each|every|all (?:the|of)|list|top \d+|\d+ (?:best|most|top)|best|several|multiple|various|both|between|differences?|pros and cons|research|report|write[- ]?up|deep|in[- ]depth|thorough(?:ly)?|comprehensive|detailed|analy[sz]e|analysis|review|audit|investigate|options|alternatives|recommend(?:ations?)?|summar(?:y|ize|ise)|overview|everything|timeline|history of|chart|graph|plot|table|download|build|create|generate|make me|fix|agents?|delegate)\b/i;
+function isSingleLookup(text, { hasAttachments = false, hasHistory = false } = {}) {
+    if (hasAttachments) return false;
+    const ask = cleanAsk(text);
+    if (!ask || ask.length > 170 || /https?:\/\/|\/workspace\//i.test(ask)) return false;
+    const words = ask.split(/\s+/).filter(Boolean);
+    if (words.length < 3 || words.length > 26) return false;
+    if ((ask.match(/\?/g) || []).length > 1 || /[.!?]\s+\S+\s+\S+/.test(ask.replace(/\b(?:[A-Za-z]\.){1,3}|\b\w+\.(?:js|py|net|io|com|org)\b|\d+\.\d+/g, 'x'))) return false;
+    if (MULTI_PART_RE.test(ask) || (ask.match(/,/g) || []).length >= 2) return false;
+    let n = null; try { n = wantedCount(ask); } catch (_) { n = null; }
+    if (Number.isFinite(n) && n > 1) return false;
+    const questionShaped = /\?\s*$/.test(ask) || /^(?:what|what's|whats|who|who's|when|where|which|how (?:much|many|old|long|far|big|tall)|is|are|was|were|does|do|did|has|have|can|will)\b/i.test(ask);
+    if (!questionShaped) return false;
+    try { return !!needsLookup(ask); } catch (_) { return false; }
+}
+
 function planHandoff({ roles, targetModel, userText, mode, running, hasAttachments, attachmentKinds, hasHistory = false, previousText = null, lastAssistantText = null, secondaryBusy = false, redoText = null, hostAgent = false, slotsOf = null } = {}) {
     const r = roles || {};
     const m = MODES.includes(mode) ? mode : (MODES.includes(r.mode) ? r.mode : 'auto');
@@ -667,12 +689,13 @@ function planHandoff({ roles, targetModel, userText, mode, running, hasAttachmen
         if (r.selfAgents === false || m === 'off' || slots < 2 || !on || !isLoaded(on)) return base;
         if (easy.easy) return { ...base, reason: `easy turn: ${easy.reason}` };
         if (m === 'auto' && !verdict.substantial) return { ...base, reason: verdict.reason };
-        const singleRead = !verdict.explicit && isSingleReadAsk(userText);
+        const singleLookup = !verdict.explicit && !verdict.substantial && !redoText && isSingleLookup(userText, { hasAttachments, hasHistory });
+        const singleRead = !verdict.explicit && (isSingleReadAsk(userText) || singleLookup);
         return {
             runOn: on, switched: !!(requested && on !== requested), engaged: true, self: true,
             firstPass: r.firstPass !== false && !verdict.toolsForbidden && !singleRead,
             legwork: r.legwork !== false && !verdict.toolsForbidden && !singleRead,
-            singleRead, toolsForbidden: !!verdict.toolsForbidden,
+            singleRead, singleLookup, toolsForbidden: !!verdict.toolsForbidden,
             primary: on, secondary: on,
             reason: `${verdict.substantial ? verdict.reason : 'every turn with real work'}; one model, ${slots} slots — spare slots run background jobs`,
             substantial: verdict.substantial, easy: false,
@@ -707,7 +730,8 @@ function planHandoff({ roles, targetModel, userText, mode, running, hasAttachmen
     // One page or one file to read: the lead reads it itself in one call, so
     // there is nothing to plan and nothing to hand off (unless the user asked
     // the models to work together).
-    const singleRead = !verdict.explicit && isSingleReadAsk(userText);
+    const singleLookup = !verdict.explicit && !verdict.substantial && !redoText && isSingleLookup(userText, { hasAttachments, hasHistory });
+    const singleRead = !verdict.explicit && (isSingleReadAsk(userText) || singleLookup);
     return {
         runOn: secondary,
         switched: secondary !== requested,
@@ -716,7 +740,7 @@ function planHandoff({ roles, targetModel, userText, mode, running, hasAttachmen
         // there is nothing for a brief to plan either.
         firstPass: r.firstPass !== false && !verdict.toolsForbidden && !singleRead,
         legwork: r.legwork !== false && !verdict.toolsForbidden && !singleRead,
-        singleRead,
+        singleRead, singleLookup,
         toolsForbidden: !!verdict.toolsForbidden,
         primary,
         secondary,
@@ -1576,6 +1600,7 @@ function buildJobPartnerLine({ partnerModel, maxJobs }) {
 }
 
 module.exports = {
+    isSingleLookup,
     parseFoundLine,
     reportGapGoal,
     alreadyExtractedArchive,

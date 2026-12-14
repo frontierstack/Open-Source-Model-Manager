@@ -129,11 +129,20 @@ function createRequestRouter({ now = () => Date.now() } = {}) {
         // No free slot: wait for the queue ahead of us to drain. One turn on a
         // slot takes about a reference reply at the shared speed.
         const queued = Math.max(0, busy - slots + 1);
-        const turnSec = outputTokens / Math.max(0.1, decode / (1 + CONTENTION * (slots - 1)));
-        const waitSec = queued > 0 ? (queued / slots) * turnSec : 0;
         // A warm prefix skips what this instance has been MEASURED to skip;
-        // unmeasured, assume most of it (llama.cpp/SGLang/vLLM all cache).
-        const share = s && s.warmSamples ? s.warmShare : CACHED_PREFIX_SHARE;
+        // unmeasured, what its engine is known to do (`cacheShare`), else
+        // most of it (llama.cpp/SGLang/vLLM all cache) — but never on trust
+        // for a copy with no free slot: an assumed cache hit sent agent after
+        // agent to a busy copy while idle ones sat beside it (measured: 10 s
+        // of queueing per request on an engine that caches nothing).
+        const measured = !!(s && s.warmSamples);
+        const hinted = Number.isFinite(c.cacheShare) ? Math.max(0, Math.min(0.95, c.cacheShare)) : null;
+        const share = measured ? s.warmShare : hinted != null ? hinted : (queued > 0 ? 0 : CACHED_PREFIX_SHARE);
+        // The request ahead of us still has to read its own prompt (taken to
+        // be about this size) and write its reply.
+        const aheadRead = (Math.max(0, Number(promptTokens) || 0) * (1 - (measured ? s.warmShare : hinted != null ? hinted : 0))) / Math.max(1, prefill);
+        const turnSec = outputTokens / Math.max(0.1, decode / (1 + CONTENTION * (slots - 1))) + aheadRead * 0.6;
+        const waitSec = queued > 0 ? (queued / slots) * turnSec : 0;
         const toRead = Math.max(0, Number(promptTokens) || 0) * (warm ? 1 - share : 1);
         // Prefill is shared with whatever else is being prefilled/decoded.
         const readSec = toRead / Math.max(1, prefill / (1 + CONTENTION * sharing * 0.5));
