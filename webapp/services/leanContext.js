@@ -224,4 +224,101 @@ function condenseOldBigResults(messages, { estTokens = 0, ctxTokens = 0, pressur
     return { messages: out || list, condensed: n, savedChars: saved };
 }
 
-module.exports = { cutBigResult, condenseOldBigResults, BIG_READ_TOOLS, focusExcerpt, condenseWebResult, condenseOldWebResults, terms, WEB_NAMES };
+// ---------------------------------------------------------------------------
+// Context hand-off: a teammate writes the notes, the turn continues fresh
+// ---------------------------------------------------------------------------
+// Every loaded copy has its own full window. When the agent doing the work has
+// used a good part of its own, a FREE copy writes working notes of the steps
+// so far while the busy one carries on with its current step; when the notes
+// are ready the raw steps they cover are replaced by them, and the work goes
+// on with a nearly empty context instead of running into the wall.
+
+const HANDOFF_PROMPT = [
+    'You are a teammate of an AI agent that is in the middle of a task and running out of context. Write the WORKING NOTES it will continue from: after this, the raw tool results below are dropped and these notes are all it has of them.',
+    'Rules: (1) copy every concrete value that may be needed again EXACTLY — file paths, line numbers, function and variable names, keys, constants, byte arrays, hashes, URLs, versions, numbers, error messages; (2) say what each step FOUND, not just that it ran; (3) say what was tried and failed, and why; (4) never add a finding that is not in the results, and mark anything uncertain as unverified; (5) no advice, no praise, no preamble.',
+    'Format, in this order: GOAL (one or two lines) · FILES AND SOURCES (paths/URLs with one line each) · FINDINGS SO FAR (bullets with the exact values) · FAILED OR RULED OUT · NOT DONE YET (what remains to answer the user).',
+].join('\n');
+
+function textOf(c) { return typeof c === 'string' ? c : Array.isArray(c) ? c.map(p => (p && typeof p.text === 'string') ? p.text : '').join('\n') : ''; }
+
+/**
+ * What a hand-off would cover: every tool round except the newest `keepRounds`.
+ * Returns null when there is too little to gain.
+ *   { ids: [first tool_call id of each covered round], rounds, chars, transcript }
+ */
+function planContextHandoff(messages, { keepRounds = 2, minRounds = 2, minChars = 24000, perResultChars = 7000, maxTranscriptChars = 110000, ask = '' } = {}) {
+    const list = Array.isArray(messages) ? messages : [];
+    const rounds = [];
+    list.forEach((m, i) => { if (m && m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) rounds.push(i); });
+    if (rounds.length < keepRounds + minRounds) return null;
+    const covered = rounds.slice(0, rounds.length - keepRounds);
+    const end = rounds[rounds.length - keepRounds];
+    const start = covered[0];
+    let chars = 0;
+    for (let i = start; i < end; i++) chars += textOf(list[i] && list[i].content).length;
+    if (chars < minChars) return null;
+    const nameOf = new Map();
+    const parts = [];
+    let step = 0;
+    for (let i = start; i < end; i++) {
+        const m = list[i];
+        if (!m) continue;
+        if (m.role === 'assistant') {
+            const said = textOf(m.content).trim();
+            if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+                step += 1;
+                for (const tc of m.tool_calls) if (tc && tc.id) nameOf.set(tc.id, tc.function && tc.function.name);
+                parts.push(`--- STEP ${step}${said ? ` — the agent wrote: ${said.slice(0, 700)}` : ''}\n` + m.tool_calls.map(tc => `CALL ${tc.function && tc.function.name}(${String((tc.function && tc.function.arguments) || '').slice(0, 500)})`).join('\n'));
+            } else if (said) parts.push(`The agent wrote: ${said.slice(0, 1500)}`);
+        } else if (m.role === 'tool') {
+            const c = textOf(m.content);
+            const body = c.length > perResultChars ? `${c.slice(0, Math.round(perResultChars * 0.75))}\n[… ${c.length - perResultChars} chars left out …]\n${c.slice(-Math.round(perResultChars * 0.25))}` : c;
+            parts.push(`RESULT of ${m.name || nameOf.get(m.tool_call_id) || 'tool'}:\n${body}`);
+        } else if (m.role === 'system' || m.role === 'user') {
+            const c = textOf(m.content).trim();
+            if (c) parts.push(`NOTE the agent received: ${c.slice(0, 600)}`);
+        }
+    }
+    let transcript = parts.join('\n\n');
+    if (transcript.length > maxTranscriptChars) {
+        // Keep the beginning (how the work started) and the most recent covered steps.
+        transcript = `${transcript.slice(0, Math.round(maxTranscriptChars * 0.35))}\n\n[… middle steps left out for length …]\n\n${transcript.slice(-Math.round(maxTranscriptChars * 0.65))}`;
+    }
+    return {
+        ids: covered.map(i => (list[i].tool_calls[0] || {}).id).filter(Boolean),
+        rounds: covered.length, chars,
+        transcript: `THE USER ASKED:\n${String(ask).slice(0, 1500)}\n\nTHE AGENT'S STEPS SO FAR (${covered.length}):\n\n${transcript}`,
+    };
+}
+
+/**
+ * Replace the covered rounds by the notes. Finds them by tool-call id, so it
+ * still applies after other rounds were appended or shortened in the meantime;
+ * returns null when they are no longer all there (e.g. some were trimmed away).
+ */
+function applyContextHandoff(messages, plan, notes, { writer = 'a teammate agent' } = {}) {
+    const list = Array.isArray(messages) ? messages : [];
+    const text = String(notes || '').trim();
+    if (!plan || !Array.isArray(plan.ids) || !plan.ids.length || text.length < 200) return null;
+    const want = new Set(plan.ids);
+    let first = -1, last = -1, found = 0;
+    list.forEach((m, i) => {
+        if (m && m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls[0] && want.has(m.tool_calls[0].id)) { if (first < 0) first = i; last = i; found += 1; }
+    });
+    if (found !== plan.ids.length) return null;
+    // The span ends where the next uncovered tool round begins.
+    let end = list.length;
+    for (let i = last + 1; i < list.length; i++) {
+        const m = list[i];
+        if (m && m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length) { end = i; break; }
+    }
+    let dropped = 0;
+    for (let i = first; i < end; i++) dropped += textOf(list[i] && list[i].content).length;
+    const note = {
+        role: 'system',
+        content: `[CONTEXT HAND-OFF — your context was filling up, so ${writer} wrote these working notes of your first ${plan.rounds} step(s) and the raw results of those steps were dropped to free room. The notes are your record of that work: continue from them, do NOT redo those steps, and do not re-read a whole file you already went through — files are still on disk, so fetch only the exact lines you need (read_file with startLine/endLine, grep_code) or process a file with run_python. If something you need is not in the notes, get just that.]\n\n${text}`,
+    };
+    return { messages: [...list.slice(0, first), note, ...list.slice(end)], droppedChars: dropped, noteChars: note.content.length, rounds: plan.rounds };
+}
+
+module.exports = { HANDOFF_PROMPT, planContextHandoff, applyContextHandoff, cutBigResult, condenseOldBigResults, BIG_READ_TOOLS, focusExcerpt, condenseWebResult, condenseOldWebResults, terms, WEB_NAMES };

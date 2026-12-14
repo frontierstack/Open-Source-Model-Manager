@@ -1317,6 +1317,11 @@ function continuationHintFor(toolName, field, shown) {
 // 50,560-char extract_strings results). The lead keeps the full cap.
 const LEGWORK_RESULT_CHAR_CAP = Math.max(4000, parseInt(process.env.LEGWORK_RESULT_CHAR_CAP || '16000', 10) || 16000);
 // On an engine with no prompt cache every result is re-read on each later round.
+// Context hand-off (see the chat loop): where it starts, how often per turn.
+const CTX_HANDOFF_AT = Math.min(0.9, Math.max(0.2, parseFloat(process.env.CTX_HANDOFF_AT || '0.65') || 0.65));
+const CTX_HANDOFF_AT_LEAN = Math.min(0.9, Math.max(0.2, parseFloat(process.env.CTX_HANDOFF_AT_LEAN || '0.45') || 0.45));
+const CTX_HANDOFF_MAX = Math.max(0, parseInt(process.env.CTX_HANDOFF_MAX ?? '4', 10) || 0);
+const CTX_HANDOFF_NOTE_TOKENS = Math.max(600, parseInt(process.env.CTX_HANDOFF_NOTE_TOKENS || '2200', 10) || 2200);
 const LEAN_RESULT_CHAR_CAP = Math.max(6000, parseInt(process.env.LEAN_RESULT_CHAR_CAP || '16000', 10) || 16000);
 function turnResultCap(contextSize, req, lean = false) {
     let cap = modelFacingResultCap(contextSize);
@@ -25625,6 +25630,7 @@ const chatStreamHandlerInner = async (req, res) => {
         let memoryBudget = (process.env.CORE_MEMORY_BUDGET_ADVISE !== '0' && recalledCore && recalledCore.budget) || null;
         let memoryCallCount = 0, memoryBudgetNudges = 0;
         let leanSavedChars = 0;
+        let ctxHandoff = null, ctxHandoffCount = 0, ctxUsage = 0, ctxAwareNoted = false;
 const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3', 10);
         // Breadth-read budget: N successful whole-file read_file calls in one
         // turn is the "read the repo one file at a time" pattern. Every file is
@@ -27046,6 +27052,59 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 logChatActivity(`Context getting full — shortened ${big.condensed} earlier file result(s) the model had already read (the files stay on disk)`);
                             }
                         } catch (e) { console.warn('[Chat Stream] lean context (files) skipped:', e.message); }
+                    }
+                    // ── Context hand-off ───────────────────────────────────
+                    // Every copy has its own full window. Past CTX_HANDOFF_AT of
+                    // this agent's window a FREE copy writes working notes of
+                    // the steps so far while this one carries on; when they are
+                    // ready the raw steps are replaced by the notes and the
+                    // work continues with room to spare (leanContext.js).
+                    if (!req.delegate) { try { ctxUsage = (Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens) / Math.max(1, contextSize); } catch (_) { /* keep the last figure */ } }
+                    if (CTX_HANDOFF_MAX > 0 && !req.delegate && toolCallRound > 2) {
+                        try {
+                            const est = Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens;
+                            ctxUsage = est / Math.max(1, contextSize);
+                            let at = toolCtx._leanWeb ? CTX_HANDOFF_AT_LEAN : CTX_HANDOFF_AT;
+                            // Test switch: a number in /tmp/ctx-handoff-at overrides the threshold.
+                            try { const v = parseFloat(require('fs').readFileSync('/tmp/ctx-handoff-at', 'utf8')); if (v > 0 && v < 1) at = v; } catch (_) { /* no override */ }
+                            // Nearly full and the notes are on their way: wait for
+                            // them rather than run this round into the wall.
+                            if (ctxHandoff && !ctxHandoff.notes && !ctxHandoff.failed && ctxUsage >= 0.82) {
+                                await Promise.race([ctxHandoff.promise, new Promise(resolve => setTimeout(resolve, 45000))]);
+                            }
+                            if (ctxHandoff && ctxHandoff.failed) ctxHandoff = null;
+                            if (ctxHandoff && ctxHandoff.notes) {
+                                const done = leanContext.applyContextHandoff(currentMessages, ctxHandoff.plan, ctxHandoff.notes, { writer: 'a free agent (another copy of the model)' });
+                                const h = ctxHandoff; ctxHandoff = null;
+                                if (done) {
+                                    currentMessages = done.messages;
+                                    ctxHandoffCount += 1;
+                                    const after = Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens;
+                                    const secs = Math.round((Date.now() - h.startedAt) / 100) / 10;
+                                    console.log(`[Chat Stream] Context hand-off ${ctxHandoffCount}: notes of ${done.rounds} step(s) written by a free copy in ${secs}s — context ~${Math.round(est / 1000)}k → ~${Math.round(after / 1000)}k of ${Math.round(contextSize / 1000)}k tokens`);
+                                    logChatActivity(`Context hand-off: a free agent wrote working notes of the first ${done.rounds} steps (${secs}s) — the work continues with ~${Math.round(after / 1000)}k of ${Math.round(contextSize / 1000)}k tokens used instead of ~${Math.round(est / 1000)}k`);
+                                    if (h.chip) { try { closeHandoffChip(h.chip, { purpose: `A free agent wrote working notes of ${done.rounds} steps — context ${Math.round(est / 1000)}k → ${Math.round(after / 1000)}k tokens`, result: { steps: done.rounds, contextBefore: est, contextAfter: after, seconds: secs } }); } catch (_) { /* chip only */ } }
+                                    ctxUsage = after / Math.max(1, contextSize);
+                                } else if (h.chip) { try { closeHandoffChip(h.chip, { purpose: 'Working notes were not needed (those steps were already trimmed)', result: { skipped: true } }); } catch (_) { /* chip only */ } }
+                            }
+                            if (!ctxHandoff && ctxUsage >= at && ctxHandoffCount < CTX_HANDOFF_MAX) {
+                                const plan = leanContext.planContextHandoff(currentMessages, { ask: leadHandoff.cleanAsk(latestUserText || '') });
+                                if (plan) {
+                                    const h = { plan, startedAt: Date.now(), notes: null, failed: false, chip: null };
+                                    try { h.chip = openHandoffChip({ type: 'native_tool_call', label: 'context_handoff', name: 'context_handoff', model: targetModel, purpose: `Context ${Math.round(ctxUsage * 100)}% used — a free agent is writing working notes so the work can continue with a fresh context`, args: { steps: plan.rounds, used: `${Math.round(ctxUsage * 100)}%` }, _startedAt: h.startedAt }); } catch (_) { h.chip = null; }
+                                    console.log(`[Chat Stream] Context at ${Math.round(ctxUsage * 100)}% (~${Math.round(est / 1000)}k of ${Math.round(contextSize / 1000)}k tokens) — a free copy is writing working notes of ${plan.rounds} step(s) while ${targetModel} continues`);
+                                    logChatActivity(`Context ${Math.round(ctxUsage * 100)}% used — a free agent is writing working notes of ${plan.rounds} steps while the work continues`);
+                                    h.promise = requestModelCompletion({
+                                        messages: [{ role: 'system', content: leanContext.HANDOFF_PROMPT }, { role: 'user', content: plan.transcript }],
+                                        model: targetModel, temperature: 0.1, maxTokens: CTX_HANDOFF_NOTE_TOKENS, disableThinking: true, signal: streamAbortController.signal,
+                                    }).then((r) => {
+                                        const text = r && typeof r.content === 'string' ? r.content.trim() : '';
+                                        if (text.length >= 200) h.notes = text; else h.failed = true;
+                                    }).catch((e) => { h.failed = true; console.warn('[Chat Stream] context hand-off notes failed:', e.message); });
+                                    ctxHandoff = h;
+                                }
+                            }
+                        } catch (e) { console.warn('[Chat Stream] context hand-off skipped:', e.message); }
                     }
                     const trimResult = trimToolHistoryToFit(currentMessages, trimBudget);
                     trimmedThisRound = trimResult.dropped > 0;
@@ -28801,6 +28860,18 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // Learned call budget (core memory): past the point
                             // where this account's tasks of this kind were going
                             // in circles, one reminder rides on the result.
+                            // The agent is told how much of its own context is used
+                            // and that its teammates each have a full one.
+                            if (!ctxAwareNoted && !req.delegate && ctxUsage >= (toolCtx._leanWeb ? 0.3 : 0.5)) {
+                                ctxAwareNoted = true;
+                                resultMsg = attachAdvisory(resultMsg,
+                                    `Context check: about ${Math.round(ctxUsage * 100)}% of your context is used. Everything you read stays in it and is re-read on every step. ` +
+                                    (toolCtx.assistantModel
+                                        ? 'Each agent has its OWN full context: hand the remaining reading or analysis of large files to agents with ask_assistant (give the exact paths, line ranges and what to report back) and keep your own context for combining their findings. '
+                                        : '') +
+                                    'Do not read large files piece by piece: grep for what you need, or process the whole file with run_python and print only the result. Working notes of your earlier steps will replace their raw results if the context keeps filling.');
+                                logChatActivity(`Context ${Math.round(ctxUsage * 100)}% used — told the model to hand large reads to agents or scripts`);
+                            }
                             if (memoryBudget && !req.delegate) {
                                 memoryCallCount += 1;
                                 const adv = toolKnowledge.budgetAdvisory(memoryBudget, memoryCallCount);
