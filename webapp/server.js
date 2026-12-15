@@ -21369,11 +21369,12 @@ async function imageChatTurn(req, res, modelName) {
     }
 
     // Size, count and quality named in the message.
-    const sizeWord = (text.match(/\b(\d{3,4}\s*[x×]\s*\d{3,4}|\d{1,2}:\d{1,2}|square|portrait|landscape|widescreen|wide|tall|vertical|horizontal)\b/i) || [])[1];
+    // An exact size wins over a ratio, a ratio over a word ("a portrait of a sailor, 2160x3840").
+    const sizeWord = (text.match(/\b(\d{3,4}\s*[x×]\s*\d{3,4})\b/i) || text.match(/\b(\d{1,2}:\d{1,2})\b/) || text.match(/\b(square|portrait|landscape|widescreen|wide|tall|vertical|horizontal)\b/i) || [])[1];
     // "4K", "2K", "HD", "high resolution": asked as 4K, which the engine
     // scales down to the largest picture its decode card can finish.
     const bigAsk = /\b(4k|uhd|2k|1440p|1080p|full ?hd|hd|high[- ]res(olution)?|hi[- ]?res)\b/i.test(text);
-    const size = sizeWord ? sizeWord.toLowerCase().replace(/^widescreen$|^horizontal$/, 'wide').replace(/^vertical$/, 'tall') : (bigAsk ? '3840x2160' : undefined);
+    const size = sizeWord ? sizeWord.toLowerCase().replace(/^widescreen$|^horizontal$/, 'wide').replace(/^vertical$/, 'tall') : (bigAsk ? (/\b(2k|1440p)\b/i.test(text) ? '2560x1440' : /\b(1080p|full ?hd|hd)\b/i.test(text) && !/\b(4k|uhd)\b/i.test(text) ? '1920x1080' : '3840x2160') : undefined);
     const count = Math.max(1, Math.min(parseInt((text.match(/\b([2-4])\s+(images|pictures|variations|versions|options)\b/i) || [])[1], 10) || 1, 4));
     const best = /\b(best|high(est)?|max(imum)?)[- ]quality\b|\b35 steps\b/i.test(text);
 
@@ -21403,7 +21404,7 @@ async function imageChatTurn(req, res, modelName) {
         const result = { success: true, images: saved, count: out.images.length, edited: out.edit || undefined, model: out.model, quality: out.modeLabel, steps: out.steps, seconds: out.seconds, shownToUser: artifacts.length > 0, ...(artifacts.length ? { _artifacts: artifacts } : {}) };
         send({ type: 'tool_result', tool_call_id: callId, name: 'generate_image', preview: `${out.images.length} image${out.images.length > 1 ? 's' : ''} in ${out.seconds}s`, result, durationMs: Date.now() - t0 });
         const first = out.images[0];
-        say(`${out.edit ? (editedName ? 'Edited the previous image' : 'Edited your image') : (out.images.length > 1 ? `Generated ${out.images.length} images` : 'Generated')} in ${out.seconds}s · ${first.width}×${first.height} · ${out.modeLabel}${out.images.length === 1 ? ` · seed ${first.seed}` : ''}.`);
+        say(`${out.edit ? (editedName ? 'Edited the previous image' : 'Edited your image') : (out.images.length > 1 ? `Generated ${out.images.length} images` : 'Generated')} in ${out.seconds}s · ${first.width}×${first.height}${out.upscaledFrom ? ` (upscaled from ${out.upscaledFrom[0]}×${out.upscaledFrom[1]})` : ''} · ${out.modeLabel}${out.images.length === 1 ? ` · seed ${first.seed}` : ''}.`);
         console.log(`[Chat Stream] Image turn on ${modelName}: ${out.images.length} image(s) in ${out.seconds}s${out.edit ? ' (edit)' : ''}`);
     } catch (e) {
         send({ type: 'tool_result', tool_call_id: callId, name: 'generate_image', preview: 'failed', result: { success: false, error: e.message }, durationMs: Date.now() - t0 });
@@ -37833,7 +37834,7 @@ app.use((req, res) => {
                         type: 'object',
                         properties: {
                             prompt: { type: 'string', description: 'What the image shows, in detail. For an edit: the change to make.' },
-                            size: { type: 'string', description: 'square (default), portrait, landscape, tall, wide, a ratio like 16:9, or WIDTHxHEIGHT such as 1024x768.' },
+                            size: { type: 'string', description: 'square (default), portrait, landscape, tall, wide, a ratio like 16:9, or WIDTHxHEIGHT such as 1024x768. Large sizes up to 4K (3840x2160) are upscaled.' },
                             count: { type: 'integer', description: 'How many variations (1-4, default 1).' },
                             quality: { type: 'string', enum: ['fast', 'best'], description: `fast (default) or best (slower, more steps).${modeIds.length ? '' : ''}` },
                             images: { type: 'array', items: { type: 'string' }, description: 'Edit mode: /workspace paths of the picture(s) to change (an upload or an earlier generated image).' },

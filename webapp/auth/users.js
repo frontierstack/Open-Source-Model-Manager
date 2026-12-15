@@ -25,15 +25,24 @@ async function ensureDataDir() {
  * @returns {Promise<Array>} Array of user objects
  */
 async function loadUsers() {
-    try {
-        const data = await fs.readFile(USERS_FILE, 'utf8');
-        return JSON.parse(data);
-    } catch (error) {
-        if (error.code === 'ENOENT') {
-            // File doesn't exist yet, return empty array
-            return [];
+    // A read can land while another request is saving. Saves are atomic now
+    // (see saveUsers), and a half-written file from an older writer is read
+    // again instead of failing the request with "Unexpected end of JSON input".
+    for (let attempt = 0; ; attempt++) {
+        try {
+            const data = await fs.readFile(USERS_FILE, 'utf8');
+            return JSON.parse(data);
+        } catch (error) {
+            if (error.code === 'ENOENT') {
+                // File doesn't exist yet, return empty array
+                return [];
+            }
+            if (error instanceof SyntaxError && attempt < 4) {
+                await new Promise(r => setTimeout(r, 40 * (attempt + 1)));
+                continue;
+            }
+            throw error;
         }
-        throw error;
     }
 }
 
@@ -43,7 +52,11 @@ async function loadUsers() {
  */
 async function saveUsers(users) {
     await ensureDataDir();
-    await fs.writeFile(USERS_FILE, JSON.stringify(users, null, 2));
+    // Write beside the file, then rename over it: a reader sees the old file
+    // or the new one, never an empty or partial one.
+    const tmp = `${USERS_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(users, null, 2));
+    try { await fs.rename(tmp, USERS_FILE); } catch (e) { await fs.unlink(tmp).catch(() => {}); throw e; }
 }
 
 /**

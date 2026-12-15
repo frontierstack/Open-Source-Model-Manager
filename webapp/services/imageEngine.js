@@ -59,6 +59,9 @@ const FAMILIES = {
         // (1536x1536 ran out on a card shared with the text encoder and took
         // over five minutes on the CPU); this is only the ceiling above that.
         maxPixels: 2048 * 2048,
+        // Larger pictures (up to 4K) are made at the size that fits and then
+        // enlarged with this model, in tiles.
+        upscaler: { url: 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth', file: 'RealESRGAN_x4plus.pth', bytes: 67040989 },
     },
 };
 
@@ -207,6 +210,7 @@ function create(deps) {
     }
     const baseDir = (family) => path.join(DATA_DIR, 'base', FAMILIES[family].base.dir);
     const adapterPath = (family, key) => path.join(DATA_DIR, 'loras', FAMILIES[family].adapters[key].file);
+    const upscalerPath = (family) => path.join(DATA_DIR, 'upscalers', FAMILIES[family].upscaler.file);
     const manifestPath = (family) => path.join(baseDir(family), '.manifest.json');
 
     // The list of base files with sizes, kept beside them so a later check
@@ -235,6 +239,10 @@ function create(deps) {
                 if (have !== f.size) out.push({ kind: 'base', repo: manifest.repo, path: f.path, dest: path.join(baseDir(family), f.path), bytes: f.size, have: Math.max(0, have) });
             }
         }
+        if (fam.upscaler) {
+            const have = await sizeOf(upscalerPath(family));
+            if (have !== fam.upscaler.bytes) out.push({ kind: 'upscaler', url: fam.upscaler.url, path: fam.upscaler.file, dest: upscalerPath(family), bytes: fam.upscaler.bytes, have: Math.max(0, have), exact: true });
+        }
         for (const [key, a] of Object.entries(fam.adapters || {})) {
             const have = await sizeOf(adapterPath(family, key));
             if (have < a.approxBytes * 0.9) out.push({ kind: 'adapter', key, repo: a.repo, path: a.file, dest: adapterPath(family, key), bytes: a.approxBytes, have: Math.max(0, have) });
@@ -242,9 +250,9 @@ function create(deps) {
         return out;
     }
 
-    async function downloadFile(repo, file, dest, expected, onBytes) {
+    async function downloadFile(repo, file, dest, expected, onBytes, directUrl) {
         await fs.mkdir(path.dirname(dest), { recursive: true });
-        const url = `https://huggingface.co/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}`;
+        const url = directUrl || `https://huggingface.co/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}`;
         for (let attempt = 0; ; attempt++) {
             let have = Math.max(0, await sizeOf(dest));
             if (expected && have === expected) return;
@@ -252,7 +260,7 @@ function create(deps) {
             try {
                 const resp = await axios.get(url, {
                     responseType: 'stream', timeout: 60000, maxRedirects: 5,
-                    headers: { ...hfHeaders(), ...(have ? { Range: `bytes=${have}-` } : {}) },
+                    headers: { ...(directUrl ? {} : hfHeaders()), ...(have ? { Range: `bytes=${have}-` } : {}) },
                     validateStatus: s => s === 200 || s === 206,
                 });
                 const append = resp.status === 206 && have > 0;
@@ -302,7 +310,7 @@ function create(deps) {
             const queue = missing.slice().sort((a, b) => a.bytes - b.bytes);
             await Promise.all(Array.from({ length: 4 }, async () => {
                 for (let m = queue.shift(); m; m = queue.shift()) {
-                    await downloadFile(m.repo, m.path, m.dest, m.kind === 'base' ? m.bytes : 0, onBytes);
+                    await downloadFile(m.repo, m.path, m.dest, (m.kind === 'base' || m.exact) ? m.bytes : 0, onBytes, m.url);
                 }
             }));
             state.status = 'done';
@@ -376,7 +384,7 @@ function create(deps) {
             name, model, file, family, familyLabel: fam.label || family, backend: 'image', containerName, status, stage, error,
             config, startedAt, readyAt: readyAt || null, generated: generated || 0, lastImageAt: lastImageAt || null,
             modes: (health && health.modes) || {}, defaultMode: (health && health.defaultMode) || config?.defaultMode || null,
-            supportsEdit: !!(health && health.supportsEdit), maxPixels: (health && health.maxPixels) || null, devices: (health && health.devices) || [], placement: (health && health.placement) || null,
+            supportsEdit: !!(health && health.supportsEdit), maxPixels: (health && health.maxPixels) || null, upscaler: (health && health.upscaler) || null, upscaleMaxSide: (health && health.upscaleMaxSide) || null, devices: (health && health.devices) || [], placement: (health && health.placement) || null,
             busy: !!(health && health.busy), lastSeconds: (health && health.lastSeconds) || null,
             download: status === 'downloading' && dl ? { totalBytes: dl.totalBytes, doneBytes: dl.doneBytes } : null,
         };
@@ -460,6 +468,7 @@ function create(deps) {
             `IMAGE_MODES=${JSON.stringify(modes)}`,
             `IMAGE_DEFAULT_MODE=${defaultMode}`,
             `IMAGE_MAIN_RESERVE_GIB=${fam.overheadGiB}`,
+            ...(fam.upscaler && (await sizeOf(upscalerPath(inst.family))) > 0 ? [`IMAGE_UPSCALER=${upscalerPath(inst.family)}`] : []),
             `IMAGE_MAX_PIXELS=${process.env.IMAGE_MAX_PIXELS || fam.maxPixels || 2048 * 2048}`,
             // Everything it reads is local: no hub access, and no optional compiled
             // kernels fetched from the hub at start.
@@ -634,6 +643,7 @@ function create(deps) {
         const images = (opts.images || []).map(b => (Buffer.isBuffer(b) ? b.toString('base64') : String(b)));
         const body = {
             prompt, mode: mode || undefined, steps: opts.steps || undefined, cfg: opts.cfg ?? undefined, seed: opts.seed ?? undefined,
+            upscale: opts.upscale === false ? false : undefined,
             n: opts.n || 1, negative_prompt: opts.negativePrompt || undefined, images: images.length ? images : undefined,
             ...(size ? { width: size[0], height: size[1] } : {}),
         };
@@ -651,7 +661,7 @@ function create(deps) {
             inst.lastImageAt = Date.now();
             return {
                 model: inst.name, mode: data.mode, modeLabel: (modes[data.mode] || {}).label || data.mode, steps: data.steps, cfg: data.cfg,
-                seconds: data.seconds, edit: !!data.edit,
+                seconds: data.seconds, edit: !!data.edit, upscaledFrom: data.upscaledFrom || null,
                 images: data.images.map(i => ({ buffer: Buffer.from(i.b64, 'base64'), seed: i.seed, width: i.width, height: i.height })),
             };
         } finally {

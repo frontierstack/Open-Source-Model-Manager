@@ -44,6 +44,9 @@ try:
 except ValueError:
     MODES = {}
 MIN_SIDE, MAX_SIDE = 256, 2048
+UPSCALER = os.environ.get("IMAGE_UPSCALER", "")          # Real-ESRGAN family model file (x4)
+UPSCALE_MAX_SIDE = int(os.environ.get("IMAGE_UPSCALE_MAX_SIDE", "4096"))
+UPSCALE_TILE = int(os.environ.get("IMAGE_UPSCALE_TILE", "384"))
 MAX_PIXELS = int(os.environ.get("IMAGE_MAX_PIXELS", str(2048 * 2048)))
 
 STATE = {
@@ -247,8 +250,15 @@ def generate_qwen_image21(req):
 
     images = [decode_image(b) for b in (req.get("images") or [])][:4]
     width, height = req.get("width"), req.get("height")
+    target = None
     if width and height:
-        width, height = clamp_size(int(width), int(height))
+        asked_w, asked_h = int(width), int(height)
+        width, height = clamp_size(asked_w, asked_h)
+        # Larger than this card can decode: make it at the size that fits and
+        # enlarge it afterwards with the upscaling model.
+        if upscaler_available() and req.get("upscale") is not False and asked_w * asked_h > width * height * 1.2:
+            s_ = min(1.0, UPSCALE_MAX_SIDE / asked_w, UPSCALE_MAX_SIDE / asked_h)
+            target = (max(64, int(asked_w * s_) // 8 * 8), max(64, int(asked_h * s_) // 8 * 8))
     elif not images:
         width, height = 1024, 1024
     else:
@@ -306,11 +316,19 @@ def generate_qwen_image21(req):
             image = pipe(**kwargs).images[0]
         if PROGRESS.get("cancel"):
             raise Cancelled()
+        if target:
+            PROGRESS["phase"] = "upscaling"
+            base = (image.width, image.height)
+            t_up = time.time()
+            width, height = base   # what the model actually produced
+            image = upscale_image(image, target[0], target[1])
+            log(f"upscaled {base[0]}x{base[1]} -> {image.width}x{image.height} in {time.time() - t_up:.1f}s")
         PROGRESS["phase"] = "encoding the image"
         buf = io.BytesIO()
         image.save(buf, format="PNG")
         out.append({"b64": base64.b64encode(buf.getvalue()).decode(), "seed": s, "width": image.width, "height": image.height})
-    return {"images": out, "mode": mode_name, "steps": steps, "cfg": cfg, "edit": bool(images)}
+    return {"images": out, "mode": mode_name, "steps": steps, "cfg": cfg, "edit": bool(images),
+            "upscaledFrom": [width, height] if target else None}
 
 
 FAMILIES = {
@@ -321,6 +339,63 @@ FAMILIES = {
 # ----------------------------------------------------------------- helpers --
 class Cancelled(Exception):
     pass
+
+
+def upscaler_available():
+    return bool(UPSCALER) and os.path.isfile(UPSCALER)
+
+
+def load_upscaler():
+    """The upscaling model, loaded on first use onto the decode card (it is
+    small: tens of MB of weights, a few GB while a tile runs)."""
+    if RUNTIME.get("upscaler") is not None:
+        return RUNTIME["upscaler"]
+    torch = RUNTIME["torch"]
+    from spandrel import ModelLoader
+    dev = RUNTIME.get("vae_state", {}).get("device") or RUNTIME["main"]
+    model = ModelLoader().load_from_file(UPSCALER)
+    model.to(dev).eval()
+    RUNTIME["upscaler"] = (model, dev)
+    log(f"upscaler {os.path.basename(UPSCALER)} (x{model.scale}) loaded on {dev}")
+    return RUNTIME["upscaler"]
+
+
+def upscale_image(image, target_w, target_h):
+    """Enlarge a finished picture with the upscaling model, tile by tile so the
+    memory needed does not grow with the picture, then fit it to the size asked for."""
+    import numpy as np
+    from PIL import Image
+    torch = RUNTIME["torch"]
+    model, dev = load_upscaler()
+    scale = int(model.scale)
+    src = torch.from_numpy(np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0)
+    _, _, h, w = src.shape
+    out = torch.zeros((3, h * scale, w * scale), dtype=torch.float32)
+    tile, pad = UPSCALE_TILE, 24
+    ys, xs = list(range(0, h, tile)), list(range(0, w, tile))
+    total, done = len(ys) * len(xs), 0
+    for y in ys:
+        for x in xs:
+            if PROGRESS.get("cancel"):
+                raise Cancelled()
+            y0, y1, x0, x1 = max(0, y - pad), min(h, y + tile + pad), max(0, x - pad), min(w, x + tile + pad)
+            with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev.type == "cuda"):
+                piece = model(src[:, :, y0:y1, x0:x1].to(dev)).float().clamp_(0, 1)[0].cpu()
+            ty, tx = (y - y0) * scale, (x - x0) * scale
+            th, tw = (min(h, y + tile) - y) * scale, (min(w, x + tile) - x) * scale
+            out[:, y * scale:y * scale + th, x * scale:x * scale + tw] = piece[:, ty:ty + th, tx:tx + tw]
+            done += 1
+            PROGRESS["phase"] = f"upscaling ({done}/{total})"
+    big = Image.fromarray((out.permute(1, 2, 0).numpy() * 255.0 + 0.5).astype("uint8"))
+    if (big.width, big.height) != (target_w, target_h):
+        # Fill the target and trim the overhang, so a slightly different shape
+        # is cropped by a few pixels instead of stretched.
+        f = max(target_w / big.width, target_h / big.height)
+        w2, h2 = max(target_w, round(big.width * f)), max(target_h, round(big.height * f))
+        big = big.resize((w2, h2), Image.LANCZOS)
+        left, top = (w2 - target_w) // 2, (h2 - target_h) // 2
+        big = big.crop((left, top, left + target_w, top + target_h))
+    return big
 
 
 def pixel_limit():
@@ -412,6 +487,8 @@ class Handler(BaseHTTPRequestHandler):
             state["busy"] = PROGRESS.get("running", False)
             if STATE["status"] == "ready":
                 state["maxPixels"] = pixel_limit()
+                state["upscaler"] = os.path.basename(UPSCALER) if upscaler_available() else None
+                state["upscaleMaxSide"] = UPSCALE_MAX_SIDE if upscaler_available() else None
             return self.send_json(200, state)
         if path == "/progress":
             p = {k: v for k, v in PROGRESS.items() if k not in ("base", "cancel")}
@@ -467,6 +544,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    # As PID 1 a plain Python process ignores SIGTERM, so a stop waited out the
+    # whole grace period before being killed.
+    import signal
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     log(f"model {MODEL} (family {FAMILY}), base {BASE}, port {PORT}")
     threading.Thread(target=load, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

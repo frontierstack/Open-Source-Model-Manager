@@ -15,6 +15,9 @@ RUN pip install torch==${TORCH_VERSION} torchvision \
       accelerate gguf peft safetensors pillow sentencepiece protobuf bitsandbytes \
  && python -c "import torch, diffusers, transformers, gguf, peft; print(torch.__version__, diffusers.__version__, transformers.__version__)"
 
+# Upscaler loader (Real-ESRGAN family), its own layer so the big one above stays cached.
+RUN pip install spandrel==0.4.2 && python -c "import spandrel; print('spandrel', spandrel.__version__)"
+
 LABEL modelserver.engine=image modelserver.engine.version=${DIFFUSERS_VERSION}
 
 WORKDIR /app
