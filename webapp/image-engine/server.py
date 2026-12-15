@@ -259,6 +259,9 @@ def generate_qwen_image21(req):
         if upscaler_available() and req.get("upscale") is not False and asked_w * asked_h > width * height * 1.2:
             s_ = min(1.0, UPSCALE_MAX_SIDE / asked_w, UPSCALE_MAX_SIDE / asked_h)
             target = (max(64, int(asked_w * s_) // 8 * 8), max(64, int(asked_h * s_) // 8 * 8))
+            # Compose at the SAME shape as the final picture, so enlarging it
+            # needs no cropping (1408x768 for a 16:9 target lost its edges).
+            width, height = shaped_size(asked_w, asked_h)
     elif not images:
         width, height = 1024, 1024
     else:
@@ -316,19 +319,62 @@ def generate_qwen_image21(req):
             image = pipe(**kwargs).images[0]
         if PROGRESS.get("cancel"):
             raise Cancelled()
-        if target:
+        goal = target
+        if not goal and upscaler_available() and req.get("upscale") is not False:
+            # An edit keeps its source's shape; enlarge the result as it is,
+            # to a long side asked for or back to the size of a larger source.
+            want = int(req.get("upscale_long") or 0)
+            if not want and images and req.get("match_source"):
+                src_long = max(images[0].width, images[0].height)
+                want = src_long if src_long >= max(image.width, image.height) * 1.25 else 0
+            if want:
+                goal = long_side_size(image.width, image.height, want)
+                if images and not req.get("upscale_long"):
+                    # Same shape as the source give or take the rounding to the
+                    # model's grid: return exactly the source's size, so a
+                    # picture edited many times does not drift (3840x2160 -> x2144).
+                    sw, sh = images[0].width, images[0].height
+                    if abs((sw / sh) / (image.width / image.height) - 1) < 0.03 and max(sw, sh) <= UPSCALE_MAX_SIDE:
+                        goal = (sw, sh)
+                if goal[0] * goal[1] <= image.width * image.height * 1.2:
+                    goal = None
+        upscaled = bool(goal)
+        if goal:
             PROGRESS["phase"] = "upscaling"
             base = (image.width, image.height)
             t_up = time.time()
             width, height = base   # what the model actually produced
-            image = upscale_image(image, target[0], target[1])
+            image = upscale_image(image, goal[0], goal[1])
             log(f"upscaled {base[0]}x{base[1]} -> {image.width}x{image.height} in {time.time() - t_up:.1f}s")
         PROGRESS["phase"] = "encoding the image"
         buf = io.BytesIO()
         image.save(buf, format="PNG")
         out.append({"b64": base64.b64encode(buf.getvalue()).decode(), "seed": s, "width": image.width, "height": image.height})
     return {"images": out, "mode": mode_name, "steps": steps, "cfg": cfg, "edit": bool(images),
-            "upscaledFrom": [width, height] if target else None}
+            "upscaledFrom": [width, height] if upscaled else None}
+
+
+def upscale_only(req):
+    """Enlarge a picture as it is: no model pass, same content, same shape."""
+    if not upscaler_available():
+        raise ValueError("No upscaling model is installed for this image engine.")
+    images = [decode_image(b) for b in (req.get("images") or [])][:1]
+    if not images:
+        raise ValueError("upscale_only needs one image.")
+    image = images[0].convert("RGB")
+    src = (image.width, image.height)
+    want = int(req.get("upscale_long") or 0) or min(UPSCALE_MAX_SIDE, max(src) * 2)
+    goal = long_side_size(src[0], src[1], want)
+    PROGRESS.update({"running": True, "step": 0, "steps": 1, "startedAt": time.time(), "mode": "upscale",
+                     "width": goal[0], "height": goal[1], "phase": "upscaling", "cancel": False})
+    if goal[0] * goal[1] <= src[0] * src[1]:
+        raise ValueError(f"The picture is already {src[0]}x{src[1]}, as large as what was asked for.")
+    image = upscale_image(image, goal[0], goal[1])
+    log(f"upscaled {src[0]}x{src[1]} -> {image.width}x{image.height} (no model pass)")
+    buf = io.BytesIO()
+    image.save(buf, format="PNG")
+    return {"images": [{"b64": base64.b64encode(buf.getvalue()).decode(), "seed": 0, "width": image.width, "height": image.height}],
+            "mode": "upscale", "steps": 0, "cfg": 0, "edit": False, "upscaleOnly": True, "upscaledFrom": [src[0], src[1]]}
 
 
 FAMILIES = {
@@ -368,6 +414,12 @@ def upscale_image(image, target_w, target_h):
     torch = RUNTIME["torch"]
     model, dev = load_upscaler()
     scale = int(model.scale)
+    # A source far larger than needed is reduced first: the model multiplies
+    # by a fixed factor and the work grows with the source's pixel count.
+    need = max(target_w / image.width, target_h / image.height)
+    if need < scale / 2 and image.width * image.height > 1500 * 1500:
+        f0 = max(need * 2 / scale, 0.25)
+        image = image.resize((max(64, round(image.width * f0)), max(64, round(image.height * f0))), Image.LANCZOS)
     src = torch.from_numpy(np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0)
     _, _, h, w = src.shape
     out = torch.zeros((3, h * scale, w * scale), dtype=torch.float32)
@@ -419,6 +471,32 @@ def clamp_size(width, height):
     scale = min(1.0, (pixel_limit() / (width * height)) ** 0.5, MAX_SIDE / width, MAX_SIDE / height)
     width, height = int(width * scale), int(height * scale)
     return max(MIN_SIDE, width // 16 * 16), max(MIN_SIDE, height // 16 * 16)
+
+
+def shaped_size(asked_w, asked_h):
+    """Largest size the model can make with (as near as possible) the SHAPE
+    asked for. Sides are multiples of 16, so only some sizes keep a shape
+    exactly: 16:9 has 1280x720 but not 1408x768."""
+    limit = min(pixel_limit(), MAX_SIDE * MAX_SIDE)
+    ratio = asked_w / asked_h
+    best = None
+    for h in range(MIN_SIDE, MAX_SIDE + 1, 16):
+        w = int(round(h * ratio / 16)) * 16
+        if w < MIN_SIDE or w > MAX_SIDE or w * h > limit:
+            continue
+        err = abs(w / h - ratio) / ratio
+        # an exact shape at 70% of the pixels beats a 3% crop at 100%
+        score = (w * h / limit) - err * 30
+        if best is None or score > best[0]:
+            best = (score, w, h)
+    return (best[1], best[2]) if best else clamp_size(asked_w, asked_h)
+
+
+def long_side_size(w, h, long_side):
+    """The size with this long side and exactly the picture's own shape."""
+    long_side = max(64, min(int(long_side), UPSCALE_MAX_SIDE))
+    f = long_side / max(w, h)
+    return max(2, round(w * f / 2) * 2), max(2, round(h * f / 2) * 2)
 
 
 def decode_image(data):
@@ -513,12 +591,13 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(raw or b"{}")
         except ValueError:
             return self.send_json(400, {"error": "Body must be JSON."})
-        if not str(req.get("prompt") or "").strip():
+        only_upscale = bool(req.get("upscale_only"))
+        if not only_upscale and not str(req.get("prompt") or "").strip():
             return self.send_json(400, {"error": "prompt is required."})
         with GEN_LOCK:
             started = time.time()
             try:
-                result = FAMILIES[FAMILY][1](req)
+                result = upscale_only(req) if only_upscale else FAMILIES[FAMILY][1](req)
                 result["seconds"] = round(time.time() - started, 2)
                 STATE["generated"] += len(result["images"])
                 STATE["lastSeconds"] = result["seconds"]

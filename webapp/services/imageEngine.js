@@ -631,7 +631,7 @@ function create(deps) {
             throw fail(503, loading ? `The image model ${loading.name} is still loading (${loading.stage}).` : 'No image model is loaded. Load one from My Models.');
         }
         const prompt = String(opts.prompt || '').trim();
-        if (!prompt) throw fail(400, 'prompt is required');
+        if (!prompt && !opts.upscaleOnly) throw fail(400, 'prompt is required');
         const modes = (inst.health && inst.health.modes) || {};
         let mode = opts.mode ? String(opts.mode).toLowerCase() : null;
         if (mode && !modes[mode]) {
@@ -644,6 +644,7 @@ function create(deps) {
         const body = {
             prompt, mode: mode || undefined, steps: opts.steps || undefined, cfg: opts.cfg ?? undefined, seed: opts.seed ?? undefined,
             upscale: opts.upscale === false ? false : undefined,
+            upscale_only: opts.upscaleOnly ? true : undefined, upscale_long: opts.upscaleLong || undefined, match_source: opts.matchSource ? true : undefined,
             n: opts.n || 1, negative_prompt: opts.negativePrompt || undefined, images: images.length ? images : undefined,
             ...(size ? { width: size[0], height: size[1] } : {}),
         };
@@ -661,7 +662,7 @@ function create(deps) {
             inst.lastImageAt = Date.now();
             return {
                 model: inst.name, mode: data.mode, modeLabel: (modes[data.mode] || {}).label || data.mode, steps: data.steps, cfg: data.cfg,
-                seconds: data.seconds, edit: !!data.edit, upscaledFrom: data.upscaledFrom || null,
+                seconds: data.seconds, edit: !!data.edit, upscaledFrom: data.upscaledFrom || null, upscaleOnly: !!data.upscaleOnly,
                 images: data.images.map(i => ({ buffer: Buffer.from(i.b64, 'base64'), seed: i.seed, width: i.width, height: i.height })),
             };
         } finally {

@@ -21313,8 +21313,16 @@ function retargetBusy(req, model) {
 // message is the prompt and the reply is the picture. A picture attached to
 // the message is edited instead; so is the last picture of this chat when the
 // message reads as a change to it ("make it night", "add a hat").
-const IMAGE_FOLLOWUP_RE = /^(now |and |then |please |ok(ay)?,? )*(make|change|turn|add|remove|replace|edit|give|put|swap|recolou?r|zoom|crop|fix|keep)\b|^(same|again)\b|\b(it|its|this (image|picture|one)|that (image|picture|one)|the (image|picture|last one|previous one))\b/i;
-const IMAGE_NEW_RE = /^\s*(new( image| picture)?|another|different|generate|draw|create|paint|a |an |the )\b/i;
+// In a chat that already holds a picture, a message changes THAT picture
+// unless it reads as a request for a different one. (The first cut edited only
+// on a short list of verbs, so "the sky should be darker" drew a new picture.)
+const IMAGE_NEW_RE = /^\s*(please\s+)?((a\s+)?new|another|(a\s+)?different|generate|draw|create|paint|render|imagine|design|show me|give me (a|an)\b|start over|from scratch|a |an )\b|\b(new|another|different|separate) (image|picture|photo|one|drawing)\b|\bstart over\b|\bfrom scratch\b/i;
+const IMAGE_REFERS_RE = /\b(it|its|this|that|the (image|picture|photo|last one|previous one|same)|same (image|picture|photo))\b/i;
+const IMAGE_ORIGINAL_RE = /\b(the )?(original|first|very first|initial) (image|picture|photo|one|version)\b|\bfrom the original\b/i;
+// Words that set size, count or quality: read as settings, not drawn.
+const IMAGE_SIZE_TOKENS_RE = /\b(?:in|at|as|to|into)?\s*\b(?:4k|uhd|2k|1440p|1080p|full ?hd|hi(?:gh)?[- ]?res(?:olution)?)\b(?:\s+(?:resolution|quality|version|size))?|\b\d{3,4}\s*[x×]\s*\d{3,4}\b(?:\s*(?:px|pixels))?|\b\d{1,2}:\d{1,2}\b(?:\s+aspect(?:\s+ratio)?)?|\b[2-4]\s+(?:images|pictures|variations|versions|options)\b(?:\s+of)?|\b(?:best|high(?:est)?|max(?:imum)?)[- ]quality\b|\b35 steps\b/gi;
+const IMAGE_UPSCALE_RE = /\b(upscale[ds]?|upscaling|up-?res|upsize|enlarge|enhance (the )?resolution|increase (the )?(resolution|size)|(higher|more|bigger|larger) resolution|make (it|this|that|the (image|picture|photo)) (bigger|larger|sharper|higher res\w*))\b/i;
+const IMAGE_FILLER_RE = /\b(please|now|and|then|ok|okay|can|could|you|would|just|make|convert|turn|give|me|get|want|i|it|this|that|the|a|an|to|in|into|at|as|of|for|with|image|picture|photo|one|version|resolution|quality|size|same|again|previous|last|original|first|keeping|keep|everything|else|is|as-is|exactly|without|changing|anything|change|changes|no|nothing|don'?t|do|not|bigger|larger|sharper|higher|more|up|scale|x[24]|[24]x)\b/gi;
 async function imageChatTurn(req, res, modelName) {
     const { messages, message, conversationId } = req.body || {};
     const list = Array.isArray(messages) && messages.length ? messages : [{ role: 'user', content: message }];
@@ -21354,37 +21362,78 @@ async function imageChatTurn(req, res, modelName) {
 
     // What to edit: the attached picture(s), else this chat's last picture
     // when the message reads as a change to it.
-    let sources = attached, editedName = null;
-    if (!sources.length && artifactsDir && conversationId && IMAGE_FOLLOWUP_RE.test(text) && !IMAGE_NEW_RE.test(text)) {
-        try {
-            const pngs = [];
-            for (const f of await fs.readdir(artifactsDir)) {
-                if (!/\.(png|jpe?g|webp)$/i.test(f)) continue;
-                const st = await fs.stat(path.join(artifactsDir, f));
-                pngs.push({ f, t: st.mtimeMs });
-            }
-            pngs.sort((a, b) => b.t - a.t);
-            if (pngs[0]) { sources = [await fs.readFile(path.join(artifactsDir, pngs[0].f))]; editedName = pngs[0].f; }
-        } catch (_) { /* no earlier picture */ }
+    // Settings named in the message are read out of it; the rest is the prompt.
+    const rawText = text;
+    const promptText = text.replace(IMAGE_SIZE_TOKENS_RE, ' ').replace(/\s+([,.;:!?])/g, '$1').replace(/([,;:])(\s*[,;:.])+/g, '$1').replace(/^[\s,;:.-]+|[\s,;:-]+$/g, '').replace(/\s+/g, ' ').trim();
+    const wantsUpscale = IMAGE_UPSCALE_RE.test(rawText);
+    // Nothing left to draw once the settings and filler words are gone:
+    // the message only asks for a bigger copy of the picture.
+    const leftover = promptText.replace(IMAGE_UPSCALE_RE, ' ').replace(IMAGE_FILLER_RE, ' ').replace(/[^a-z0-9]+/gi, ' ').trim();
+    let sources = attached, editedName = null, usedOriginal = false, assumedEdit = false;
+    if (!sources.length && artifactsDir && conversationId) {
+        const wantsOriginal = IMAGE_ORIGINAL_RE.test(rawText);
+        const refers = IMAGE_REFERS_RE.test(rawText) || wantsOriginal || wantsUpscale || !leftover;
+        if (refers || !IMAGE_NEW_RE.test(rawText)) {
+            try {
+                const pngs = [];
+                for (const f of await fs.readdir(artifactsDir)) {
+                    if (!/\.(png|jpe?g|webp)$/i.test(f)) continue;
+                    const st = await fs.stat(path.join(artifactsDir, f));
+                    pngs.push({ f, t: st.mtimeMs });
+                }
+                pngs.sort((a, b) => b.t - a.t);
+                // "the original": the picture the user first attached in this
+                // chat, else the first one made here.
+                if (wantsOriginal) {
+                    for (const m of list) {
+                        if (!m || m.role !== 'user' || !Array.isArray(m.content)) continue;
+                        const p0 = m.content.find(p => p && p.type === 'image_url' && p.image_url && /^data:image\//.test(String(p.image_url.url || '')));
+                        if (p0) { sources = [Buffer.from(String(p0.image_url.url).split(',', 2)[1] || '', 'base64')]; usedOriginal = true; break; }
+                    }
+                    if (!sources.length && pngs.length) { const o = pngs[pngs.length - 1]; sources = [await fs.readFile(path.join(artifactsDir, o.f))]; editedName = o.f; usedOriginal = true; }
+                } else if (pngs[0]) {
+                    sources = [await fs.readFile(path.join(artifactsDir, pngs[0].f))]; editedName = pngs[0].f;
+                    assumedEdit = !refers;
+                }
+            } catch (_) { /* no earlier picture */ }
+        }
     }
+    const upscaleOnly = sources.length > 0 && !leftover;
+    text = promptText;
 
     // Size, count and quality named in the message.
     // An exact size wins over a ratio, a ratio over a word ("a portrait of a sailor, 2160x3840").
     const sizeWord = (text.match(/\b(\d{3,4}\s*[x×]\s*\d{3,4})\b/i) || text.match(/\b(\d{1,2}:\d{1,2})\b/) || text.match(/\b(square|portrait|landscape|widescreen|wide|tall|vertical|horizontal)\b/i) || [])[1];
     // "4K", "2K", "HD", "high resolution": asked as 4K, which the engine
     // scales down to the largest picture its decode card can finish.
+    text = rawText;
     const bigAsk = /\b(4k|uhd|2k|1440p|1080p|full ?hd|hd|high[- ]res(olution)?|hi[- ]?res)\b/i.test(text);
-    const size = sizeWord ? sizeWord.toLowerCase().replace(/^widescreen$|^horizontal$/, 'wide').replace(/^vertical$/, 'tall') : (bigAsk ? (/\b(2k|1440p)\b/i.test(text) ? '2560x1440' : /\b(1080p|full ?hd|hd)\b/i.test(text) && !/\b(4k|uhd)\b/i.test(text) ? '1920x1080' : '3840x2160') : undefined);
+    // The long side a size word stands for.
+    const longSide = /\b(4k|uhd)\b/i.test(text) ? 3840 : /\b(2k|1440p)\b/i.test(text) ? 2560 : /\b(1080p|full ?hd|hd)\b/i.test(text) ? 1920 : (bigAsk ? 3840 : 0);
+    let size = sizeWord ? sizeWord.toLowerCase().replace(/^widescreen$|^horizontal$/, 'wide').replace(/^vertical$/, 'tall') : (bigAsk ? (/\b(2k|1440p)\b/i.test(text) ? '2560x1440' : /\b(1080p|full ?hd|hd)\b/i.test(text) && !/\b(4k|uhd)\b/i.test(text) ? '1920x1080' : '3840x2160') : undefined);
     const count = Math.max(1, Math.min(parseInt((text.match(/\b([2-4])\s+(images|pictures|variations|versions|options)\b/i) || [])[1], 10) || 1, 4));
     const best = /\b(best|high(est)?|max(imum)?)[- ]quality\b|\b35 steps\b/i.test(text);
+    text = promptText;
+    // A change to an existing picture keeps that picture's shape: a size word
+    // alone ("make it night, 4k") enlarges the result, it does not reframe it.
+    const editing = sources.length > 0;
+    let upscaleLong = 0;
+    // Only an exact size, a ratio or a plainly stated format reshapes an
+    // edit ("make her tall" is about her, not the frame).
+    const reshape = !!sizeWord && (/\d/.test(sizeWord) || /\b(portrait|landscape|square|wide(screen)?|tall|vertical|horizontal) (orientation|format|mode|aspect|crop|version|shape)\b|\bmake (it|this|that|the (image|picture|photo)) (a )?(square|wide|widescreen|portrait|landscape|vertical|horizontal|tall)\b/i.test(rawText));
+    if (editing && !reshape) { size = undefined; upscaleLong = longSide || (wantsUpscale ? 3840 : 0); }
+    if (!editing && !text) { say('Describe the image you want and I will generate it.'); return finish(); }
 
     const callId = `image_${Date.now().toString(36)}`;
-    const args = { prompt: text || 'Improve this image', ...(size ? { size } : {}), ...(count > 1 ? { count } : {}), ...(best ? { quality: 'best' } : {}), ...(sources.length ? { images: editedName ? [`/workspace/artifacts/${editedName}`] : attached.map((_, i) => `attachment ${i + 1}`) } : {}) };
-    const purpose = sources.length ? (editedName ? 'Editing the previous image' : 'Editing the attached image') : 'Generating the image';
+    const args = { prompt: upscaleOnly ? 'Upscale the image' : (text || 'Improve this image'), ...(upscaleOnly ? { upscale: upscaleLong ? `long side ${upscaleLong}` : '2x' } : {}), ...(size ? { size } : {}), ...(count > 1 ? { count } : {}), ...(best ? { quality: 'best' } : {}), ...(sources.length ? { images: editedName ? [`/workspace/artifacts/${editedName}`] : attached.map((_, i) => `attachment ${i + 1}`) } : {}) };
+    const which = usedOriginal ? 'the original image' : (editedName ? 'the previous image' : 'the attached image');
+    const purpose = upscaleOnly ? `Upscaling ${which}` : sources.length ? `Editing ${which}` : 'Generating the image';
     send({ type: 'tool_executing', tool_call_id: callId, name: 'generate_image', arguments: JSON.stringify(args), purpose, contentOffset: 0, model: modelName });
     const t0 = Date.now();
     try {
-        const out = await imageEngine.generate({ model: modelName, prompt: args.prompt, size, n: count, mode: best ? 'quality' : undefined, images: sources, signal: ac.signal });
+        const out = upscaleOnly
+            ? await imageEngine.generate({ model: modelName, upscaleOnly: true, upscaleLong: upscaleLong || undefined, images: sources.slice(0, 1), signal: ac.signal })
+            : await imageEngine.generate({ model: modelName, prompt: args.prompt, size, n: count, mode: best ? 'quality' : undefined, images: sources, upscaleLong: upscaleLong || undefined, matchSource: editing && !reshape, signal: ac.signal });
         const artifacts = [], saved = [];
         if (artifactsDir) {
             await fs.mkdir(artifactsDir, { recursive: true });
@@ -21392,7 +21441,7 @@ async function imageChatTurn(req, res, modelName) {
             const slug = args.prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
             const convQ = conversationId ? `?conv=${encodeURIComponent(conversationId)}` : '';
             for (const im of out.images) {
-                const name = `${slug}-${im.seed}.png`;
+                const name = `${slug}-${im.seed || Date.now().toString(36)}.png`;
                 await fs.writeFile(path.join(artifactsDir, name), im.buffer);
                 await fs.chmod(path.join(artifactsDir, name), 0o666).catch(() => {});
                 await fs.chown(path.join(artifactsDir, name), 1000, 1000).catch(() => {});
@@ -21404,11 +21453,12 @@ async function imageChatTurn(req, res, modelName) {
         const result = { success: true, images: saved, count: out.images.length, edited: out.edit || undefined, model: out.model, quality: out.modeLabel, steps: out.steps, seconds: out.seconds, shownToUser: artifacts.length > 0, ...(artifacts.length ? { _artifacts: artifacts } : {}) };
         send({ type: 'tool_result', tool_call_id: callId, name: 'generate_image', preview: `${out.images.length} image${out.images.length > 1 ? 's' : ''} in ${out.seconds}s`, result, durationMs: Date.now() - t0 });
         const first = out.images[0];
-        say(`${out.edit ? (editedName ? 'Edited the previous image' : 'Edited your image') : (out.images.length > 1 ? `Generated ${out.images.length} images` : 'Generated')} in ${out.seconds}s · ${first.width}×${first.height}${out.upscaledFrom ? ` (upscaled from ${out.upscaledFrom[0]}×${out.upscaledFrom[1]})` : ''} · ${out.modeLabel}${out.images.length === 1 ? ` · seed ${first.seed}` : ''}.`);
+        if (out.upscaleOnly) say(`Upscaled ${which} as it is in ${out.seconds}s · ${out.upscaledFrom[0]}×${out.upscaledFrom[1]} → ${first.width}×${first.height}.`);
+        else say(`${out.edit ? `Edited ${which === 'the attached image' ? 'your image' : which}` : (out.images.length > 1 ? `Generated ${out.images.length} images` : 'Generated')} in ${out.seconds}s · ${first.width}×${first.height}${out.upscaledFrom ? ` (upscaled from ${out.upscaledFrom[0]}×${out.upscaledFrom[1]})` : ''} · ${out.modeLabel}${out.images.length === 1 ? ` · seed ${first.seed}` : ''}.${assumedEdit ? ' Start a message with "new image" for a different picture.' : ''}`);
         console.log(`[Chat Stream] Image turn on ${modelName}: ${out.images.length} image(s) in ${out.seconds}s${out.edit ? ' (edit)' : ''}`);
     } catch (e) {
         send({ type: 'tool_result', tool_call_id: callId, name: 'generate_image', preview: 'failed', result: { success: false, error: e.message }, durationMs: Date.now() - t0 });
-        if (e.statusCode !== 499) say(`The image could not be generated: ${e.message}`);
+        if (e.statusCode !== 499) say(upscaleOnly ? `Not upscaled: ${e.message}` : `The image could not be generated: ${e.message}`);
         console.log(`[Chat Stream] Image turn on ${modelName} failed: ${e.message}`);
     }
     finish();
@@ -37907,7 +37957,7 @@ app.use((req, res) => {
                     const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
                     const convQ = chatScope.convQuery(ctx);
                     for (const im of out.images) {
-                        const name = `${slug}-${im.seed}.png`;
+                        const name = `${slug}-${im.seed || Date.now().toString(36)}.png`;
                         await fs.writeFile(path.join(dir, name), im.buffer);
                         await fs.chmod(path.join(dir, name), 0o666).catch(() => {});
                         await fs.chown(path.join(dir, name), 1000, 1000).catch(() => {});
