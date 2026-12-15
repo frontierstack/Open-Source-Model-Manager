@@ -1,4 +1,8 @@
-# Image-generation engine: Diffusers behind a small HTTP API (image/server.py).
+# Image-generation engine, LIBRARIES ONLY: Diffusers and what it needs. Built
+# once into the tagged image modelserver-image-base:<hash of this file>; the
+# engine's own code goes on top of it from Dockerfile.app, so a change to
+# server.py never re-installs the libraries.
+# Image-generation engine: Diffusers behind a small HTTP API (server.py).
 # Runs diffusion image models (GGUF or safetensors transformers) that the text
 # engines cannot load. The webapp starts one container per loaded image model.
 FROM python:3.12-slim
@@ -19,8 +23,3 @@ RUN pip install torch==${TORCH_VERSION} torchvision \
 RUN pip install spandrel==0.4.2 && python -c "import spandrel; print('spandrel', spandrel.__version__)"
 
 LABEL modelserver.engine=image modelserver.engine.version=${DIFFUSERS_VERSION}
-
-WORKDIR /app
-COPY server.py /app/server.py
-EXPOSE 8001
-ENTRYPOINT ["python", "/app/server.py"]

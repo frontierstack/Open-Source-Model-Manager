@@ -73,10 +73,21 @@ function containerNameFor(model) { return `${CONTAINER_PREFIX}${model}`; }
 
 function sourceHash() {
     const h = crypto.createHash('sha1');
-    for (const f of ['Dockerfile', 'server.py']) {
+    for (const f of ['Dockerfile', 'Dockerfile.app', 'server.py']) {
         try { h.update(fsSync.readFileSync(path.join(SRC_DIR, f))); } catch (_) { h.update(`missing:${f}`); }
     }
     return h.digest('hex').slice(0, 16);
+}
+
+// The libraries live in their own TAGGED image, named after the Dockerfile
+// that installs them. Docker's layer cache for this kind of build is a chain of
+// untagged images, which any cleanup of dangling images removes: every rebuild
+// after an update then re-installed ~6 GB of libraries (about ten minutes).
+const BASE_REPO = 'modelserver-image-base';
+function baseRef() {
+    const h = crypto.createHash('sha1');
+    try { h.update(fsSync.readFileSync(path.join(SRC_DIR, 'Dockerfile'))); } catch (_) { h.update('missing'); }
+    return `${BASE_REPO}:${h.digest('hex').slice(0, 12)}`;
 }
 
 // "1024x768", "portrait", {width,height} -> [w, h] or null.
@@ -151,13 +162,13 @@ function create(deps) {
     }
 
     // Builds modelserver-image from image-engine/. The dependency layer is the
-    // long part (a few GB of wheels) and is cached, so a rebuild after a change
+    // long part (a few GB of wheels) and lives in its own tagged image, so a rebuild after a change
     // to server.py takes seconds.
     function buildImage() {
         if (build && build.status === 'building') return build;
         const state = { status: 'building', startedAt: Date.now(), lines: [], error: null };
         build = state;
-        logLine('building the image engine (the first build downloads a few GB of libraries)');
+        logLine('building the image engine');
         const note = (text) => {
             const t = String(text || '').trim();
             if (!t) return;
@@ -166,19 +177,35 @@ function create(deps) {
             if (/^Step \d+\/\d+|Successfully|error|ERROR/.test(t)) logLine(`build: ${t.slice(0, 200)}`);
         };
         state.promise = (async () => {
-            const stream = await docker.buildImage({ context: SRC_DIR, src: ['Dockerfile', 'server.py'] }, {
-                t: IMAGE_REF, labels: { 'modelserver.image.src': sourceHash() }, rm: true, forcerm: true,
+            const run = async (src, options) => {
+                const stream = await docker.buildImage({ context: SRC_DIR, src }, { rm: true, forcerm: true, ...options });
+                await new Promise((resolve, reject) => {
+                    docker.modem.followProgress(stream, (err, out) => {
+                        if (err) return reject(err);
+                        const bad = (out || []).find(o => o && (o.error || o.errorDetail));
+                        if (bad) return reject(new Error(bad.error || bad.errorDetail?.message || 'build failed'));
+                        resolve();
+                    }, (ev) => note(ev && (ev.stream || ev.status || ev.error)));
+                });
+            };
+            const base = baseRef();
+            const haveBase = await docker.getImage(base).inspect().then(() => true, () => false);
+            if (!haveBase) {
+                logLine('installing the image engine\'s libraries (a few GB, about ten minutes; kept for later rebuilds)');
+                await run(['Dockerfile'], { t: base, dockerfile: 'Dockerfile' });
+            }
+            await run(['Dockerfile.app', 'server.py'], {
+                t: IMAGE_REF, dockerfile: 'Dockerfile.app', buildargs: { BASE: base }, labels: { 'modelserver.image.src': sourceHash() },
             });
-            await new Promise((resolve, reject) => {
-                docker.modem.followProgress(stream, (err, out) => {
-                    if (err) return reject(err);
-                    const bad = (out || []).find(o => o && (o.error || o.errorDetail));
-                    if (bad) return reject(new Error(bad.error || bad.errorDetail?.message || 'build failed'));
-                    resolve();
-                }, (ev) => note(ev && (ev.stream || ev.status || ev.error)));
-            });
+            // Library images of earlier Dockerfile versions are no longer needed.
+            try {
+                for (const im of await docker.listImages({ filters: { reference: [BASE_REPO] } })) {
+                    for (const tag of im.RepoTags || []) if (tag.startsWith(`${BASE_REPO}:`) && tag !== base) await docker.getImage(tag).remove().catch(() => {});
+                }
+            } catch (_) { /* cleanup only */ }
             state.status = 'done';
-            logLine('image engine installed', 'success');
+            logLine(`image engine installed${haveBase ? '' : ' (libraries kept as ' + base + ')'}`, 'success');
+            await reloadIdleInstances();
         })().catch((e) => {
             state.status = 'failed';
             state.error = e.message;
@@ -189,9 +216,27 @@ function create(deps) {
 
     // After an update of the webapp the engine's sources may be newer than its
     // image: rebuild it (the libraries are cached, so this takes seconds).
+    // A loaded model keeps running on the image it was started from: once the
+    // new one is built, restart it with the same settings unless it is busy.
+    async function reloadIdleInstances() {
+        const st = await imageStatus();
+        for (const inst of [...instances.values()]) {
+            if (inst.status !== 'running' || !inst.containerId) continue;
+            try {
+                const c = await docker.getContainer(inst.containerId).inspect();
+                if (c.Image === st.id) continue;
+                const p = await progress(inst.name);
+                if (p && p.running) { logLine(`${inst.name} is generating: it keeps the earlier engine build until it is reloaded`, 'warning'); continue; }
+                const opts = { model: inst.name, file: inst.file, gpuDevices: inst.config.gpuDevices, defaultMode: inst.config.defaultMode };
+                logLine(`reloading ${inst.name} on the new engine build`);
+                await stop(inst.name);
+                await load(opts);
+            } catch (e) { logLine(`${inst.name} was not reloaded on the new engine build: ${e.message}`, 'warning'); }
+        }
+    }
     async function refreshIfStale() {
         const st = await imageStatus();
-        if (!st.installed || st.current || instances.size || (build && build.status === 'building')) return false;
+        if (!st.installed || st.current || (build && build.status === 'building')) return false;
         logLine('the image engine sources changed: rebuilding it');
         buildImage();
         return true;
@@ -783,7 +828,6 @@ function create(deps) {
 
         app.post('/api/image/install', requireAuth, async (req, res) => {
             if (!callerIsAdmin(req)) return res.status(403).json({ error: 'Admin only' });
-            if (instances.size) return res.status(409).json({ error: 'Unload the running image model first.' });
             buildImage();
             res.status(202).json({ message: 'Building the image engine. Progress appears in Logs.' });
         });
@@ -793,6 +837,9 @@ function create(deps) {
             if (instances.size) return res.status(409).json({ error: 'Unload the running image model first.' });
             try {
                 await docker.getImage(IMAGE_REF).remove({ force: true });
+                for (const im of await docker.listImages({ filters: { reference: [BASE_REPO] } }).catch(() => [])) {
+                    for (const tag of im.RepoTags || []) if (tag.startsWith(`${BASE_REPO}:`)) await docker.getImage(tag).remove({ force: true }).catch(() => {});
+                }
                 logLine('image engine removed');
                 res.json({ message: 'Image engine removed.' });
             } catch (e) { res.status(e.statusCode === 404 ? 404 : 500).json({ error: e.json?.message || e.message }); }
