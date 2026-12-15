@@ -402,7 +402,7 @@ function fmtBytes(n) {
     return gb >= 10 ? `${Math.round(gb)} GB` : gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.max(1, Math.round(n / 1e6))} MB`;
 }
 const IMAGE_KIND = { current: 'In use', 'test-build': 'Test build', rollback: 'Rollback point', 'other-version': 'Older version' };
-const ENGINE_MARK = { llamacpp: 'LC', sglang: 'SG', vllm: 'vL', strata: 'St' };
+const ENGINE_MARK = { llamacpp: 'LC', sglang: 'SG', vllm: 'vL', strata: 'St', image: 'Im' };
 
 function jsonFetch(url, method, body) {
     return fetch(url, {
@@ -461,6 +461,94 @@ function RemoveDialog({ open, scope, engine, onClose, onDone, showSnackbar }) {
                 </Button>
             </DialogActions>
         </Dialog>
+    );
+}
+
+// The image-generation engine is built on this server from the webapp's own
+// sources and has no upstream release to follow, so its card is simpler:
+// install (a build), update when the sources changed, remove.
+function ImageEngineCard({ engine, isAdmin, showSnackbar, onChanged }) {
+    const [busy, setBusy] = useState(false);
+    const [confirmRemove, setConfirmRemove] = useState(false);
+    const running = engine.running.length;
+    const building = !!engine.building;
+    useEffect(() => {
+        if (!building) return undefined;
+        const t = setInterval(() => onChanged?.(), 4000);
+        return () => clearInterval(t);
+    }, [building, onChanged]);
+    const call = (url, method) => {
+        setBusy(true);
+        jsonFetch(url, method)
+            .then((j) => { showSnackbar?.(j.message || j.error, j.ok ? 'info' : 'error'); onChanged?.(); })
+            .catch(e => showSnackbar?.(e.message, 'error'))
+            .finally(() => setBusy(false));
+    };
+    let status;
+    if (building) status = <StatusBadge tone="ok">Building…</StatusBadge>;
+    else if (!engine.installed) status = <StatusBadge tone="muted">Not installed</StatusBadge>;
+    else if (running) status = <StatusBadge tone="ok">Running · {running}</StatusBadge>;
+    else status = <StatusBadge>Installed</StatusBadge>;
+    return (
+        <div className={`mm-ecard ${building ? 'is-busy' : ''}`}>
+            <div className="mm-ecard__head">
+                <span className="mm-ecard__mark" aria-hidden="true">{ENGINE_MARK.image}</span>
+                <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="mm-ecard__title">{engine.label}</span>
+                        {status}
+                        {engine.needsRebuild && !building && <StatusBadge tone="warn">Update ready</StatusBadge>}
+                    </div>
+                    <div className="mm-ecard__meta">
+                        {engine.installed ? `Diffusers ${engine.version || ''}`.trim() : 'Not on this server'}
+                        {engine.diskBytes > 0 && ` · ${fmtBytes(engine.diskBytes)}`}
+                        {' · built here'}
+                    </div>
+                </div>
+            </div>
+            <div className="mm-ecard__summary">{engine.summary}</div>
+            <div className="mm-ecard__formats">
+                {(engine.families || []).map(f => <span key={f.id} className="mm-ecard__fmt">{f.label}</span>)}
+            </div>
+            {building && (
+                <div>
+                    <LinearProgress sx={{ my: 0.5, borderRadius: 1 }} />
+                    <div className="truncate text-[0.7rem]" style={{ color: 'var(--text-tertiary)' }}>{(engine.buildLog || []).slice(-1)[0] || 'Starting the build…'}</div>
+                </div>
+            )}
+            {engine.buildError && !building && <Alert severity="error" sx={{ py: 0 }}>The build failed: {engine.buildError}</Alert>}
+            <div className="mm-ecard__actions">
+                <div className="flex-1" />
+                {isAdmin && !building && (!engine.installed || engine.needsRebuild) && (
+                    <Tooltip title={running ? 'Stop the running image model first.' : engine.installed ? 'Rebuilds the engine from the current sources. Takes seconds unless its libraries changed.' : 'Builds the engine on this server. The first build downloads a few GB of libraries (about 10 minutes).'}>
+                        <span>
+                            <Button size="small" variant="contained" disabled={busy || !!running} startIcon={<Download size={14} />} onClick={() => call('/api/image/install', 'POST')} sx={SMALL_BTN}>
+                                {engine.installed ? 'Update' : 'Install'}
+                            </Button>
+                        </span>
+                    </Tooltip>
+                )}
+                {isAdmin && engine.installed && !building && (
+                    <Tooltip title={running ? 'Stop the running image model first.' : 'Remove the engine from this server. Downloaded models stay.'}>
+                        <span>
+                            <Button size="small" variant="outlined" disabled={busy || !!running} onClick={() => setConfirmRemove(true)} sx={{ ...SMALL_BTN, px: 0.75 }} aria-label="Remove the image engine">
+                                <Trash2 size={15} />
+                            </Button>
+                        </span>
+                    </Tooltip>
+                )}
+            </div>
+            <Dialog open={confirmRemove} onClose={() => setConfirmRemove(false)} maxWidth="xs" fullWidth>
+                <DialogTitle sx={{ fontSize: '1rem' }}>Remove the image engine?</DialogTitle>
+                <DialogContent>
+                    <Typography variant="body2">This frees {fmtBytes(engine.diskBytes)}. Your image models and their downloaded components stay on disk; installing the engine again brings everything back.</Typography>
+                </DialogContent>
+                <DialogActions>
+                    <Button size="small" onClick={() => setConfirmRemove(false)} sx={SMALL_BTN}>Cancel</Button>
+                    <Button size="small" color="error" variant="contained" onClick={() => { setConfirmRemove(false); call('/api/image/engine', 'DELETE'); }} sx={SMALL_BTN}>Remove</Button>
+                </DialogActions>
+            </Dialog>
+        </div>
     );
 }
 
@@ -723,7 +811,7 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
             <div className="flex flex-col gap-4">
                 <UpgradeToolbar data={data} upgrades={upgrades} isAdmin={isAdmin} onRefresh={refresh} reloadUpgrades={loadUpgrades} showSnackbar={showSnackbar} />
                 <div className="mm-egrid">
-                    {data.engines.map(e => <EngineCard key={e.id} engine={e} upgrade={upgrades?.engines?.[e.id]} busyEngine={upgrades?.busy} reloadUpgrades={loadUpgrades} isAdmin={isAdmin} onInstall={install} showSnackbar={showSnackbar} onChanged={() => { refresh(); loadUpgrades(); }} />)}
+                    {data.engines.map(e => e.kind === 'image' ? <ImageEngineCard key={e.id} engine={e} isAdmin={isAdmin} showSnackbar={showSnackbar} onChanged={refresh} /> : <EngineCard key={e.id} engine={e} upgrade={upgrades?.engines?.[e.id]} busyEngine={upgrades?.busy} reloadUpgrades={loadUpgrades} isAdmin={isAdmin} onInstall={install} showSnackbar={showSnackbar} onChanged={() => { refresh(); loadUpgrades(); }} />)}
                 </div>
 
                 <div className="mm-panel">
@@ -946,6 +1034,9 @@ export function EnginePicker({ engines, recommended, value, onChange, disabled }
 }
 
 export function defaultEngineForm(option) {
+    if (option && option.id === 'image') {
+        return { gpus: [], defaultMode: (option.image && option.image.defaultMode) || '' };
+    }
     if (option && option.id === 'strata') {
         return { context: 131072, kv: option.defaultKv || 'int8', parallel: option.singleCard ? 4 : 1, contextShift: true, compressMemory: false, gpu: 'auto' };
     }
@@ -956,6 +1047,40 @@ export function defaultEngineForm(option) {
 // its own full form).
 export function EngineLoadForm({ engine, option, gpus = [], form, setForm }) {
     const set = (k) => (v) => setForm({ ...form, [k]: v });
+    if (engine === 'image') {
+        const im = (option && option.image) || {};
+        const auto = im.placement ? `GPU ${im.placement.devices.join(', ')}` : 'chosen at load';
+        return (
+            <div className="flex flex-col gap-3">
+                <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
+                    <b>{im.familyLabel || 'Image model'}</b>{im.files && im.files[0] ? ` · ${im.files[0].file} · ${fmtBytes(im.files[0].bytes)}` : ''}
+                </div>
+                <div className="mm-fields">
+                    <Field label="GPUs">
+                        <Select size="small" multiple displayEmpty value={form.gpus || []} onChange={e => set('gpus')(e.target.value)}
+                            renderValue={(v) => (v.length ? `GPU ${[...v].sort((a, b) => a - b).join(', ')}` : `Automatic (${auto})`)} sx={SELECT_SX}>
+                            {gpus.map(g => (
+                                <MenuItem key={g.index} value={g.index}>GPU {g.index} · {((g.memoryFreeMiB || 0) / 1024).toFixed(1)} GB free{g.pcieWidth ? ` · PCIe x${g.pcieWidth}` : ''}</MenuItem>
+                            ))}
+                        </Select>
+                    </Field>
+                    <Field label="Default speed">
+                        <Select size="small" value={form.defaultMode || ''} onChange={e => set('defaultMode')(e.target.value)} sx={SELECT_SX}>
+                            {(im.modes || []).map(m => <MenuItem key={m.id} value={m.id}>{m.label}</MenuItem>)}
+                        </Select>
+                    </Field>
+                </div>
+                <div className="text-[0.72rem]" style={{ color: 'var(--text-tertiary)' }}>
+                    The roomiest card runs the image model itself; its text encoder goes on the other cards. Every speed stays available per request.
+                </div>
+                {im.missingBytes > 0 && (
+                    <Alert severity="info" sx={{ py: 0 }}>
+                        This file is the image model only. Its text encoder and VAE ({fmtBytes(im.missingBytes)} from {im.baseRepo}) are downloaded first, once; loading starts by itself when they are in.
+                    </Alert>
+                )}
+            </div>
+        );
+    }
     if (engine === 'strata') {
         const ctxOptions = CONTEXTS.some(([v]) => v === form.context) ? CONTEXTS : [...CONTEXTS, [form.context, `${Math.round(form.context / 1024)}K`]];
         return (

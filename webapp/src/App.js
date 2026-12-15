@@ -497,6 +497,10 @@ const App = () => {
         () => instances.filter(i => i.status !== 'stopped' && i.status !== 'oom_killed'),
         [instances]
     );
+    // Image-generation models run on their own engine and are not chat models,
+    // so they are kept apart from `instances`.
+    const [imageInstances, setImageInstances] = useState([]);
+    const imagePending = imageInstances.some(i => i.status !== 'running' && i.status !== 'failed');
     const [logs, setLogs] = useState(() => {
         // Load logs from localStorage on mount
         try {
@@ -1319,6 +1323,13 @@ const App = () => {
     const [copyStarting, setCopyStarting] = useState(null);
     const handleRunCopy = (name) => setCopyStarting(name);
 
+    // An image model that is downloading its components or loading: follow it.
+    useEffect(() => {
+        if (!imagePending) return undefined;
+        const t = setInterval(() => { fetchInstances(); fetchModels(); }, 4000);
+        return () => clearInterval(t);
+    }, [imagePending]); // eslint-disable-line react-hooks/exhaustive-deps
+
     const fetchInstances = async () => {
         try {
             const [llamacppRes, sglangRes, enginesRes] = await Promise.allSettled([
@@ -1349,6 +1360,10 @@ const App = () => {
             }
 
             setInstances(allInstances);
+            fetch('/api/image/status', { credentials: 'include' })
+                .then(r => (r.ok ? r.json() : null))
+                .then((j) => { if (j && Array.isArray(j.instances)) setImageInstances(j.instances); })
+                .catch(() => {});
         } catch (error) {
             console.error('Error fetching instances:', error);
         }
@@ -7279,7 +7294,12 @@ console.log(chip);`
         if (!modelName || !opt) return;
         setLlamacppLoading(true);
         const f = engineForm;
-        const req = loadEngine === 'strata'
+        const req = loadEngine === 'image'
+            ? fetch('/api/image/load', {
+                method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model: modelName, defaultMode: f.defaultMode || undefined, ...(Array.isArray(f.gpus) && f.gpus.length ? { gpuDevices: f.gpus } : {}) }),
+            })
+            : loadEngine === 'strata'
             ? fetch('/api/engines/strata/load', {
                 method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ size: opt.strataSize, context: f.context, kv: f.kv, parallel: f.parallel, contextShift: f.contextShift, compressMemory: f.compressMemory, ...(f.gpu && f.gpu !== 'auto' ? { gpuDevices: [Number(f.gpu)] } : {}) }),
@@ -7290,7 +7310,9 @@ console.log(chip);`
             });
         req.then(r => r.json().catch(() => ({})).then(d => { if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`); return d; }))
             .then((d) => {
-                showSnackbar(`${opt.label} is starting ${d.name || modelName} — progress appears in Logs`, 'success');
+                showSnackbar(d.downloading
+                    ? `Downloading the text encoder and VAE for ${d.name || modelName} first — it loads by itself when they are in (progress in Logs)`
+                    : `${opt.label} is starting ${d.name || modelName} — progress appears in Logs`, 'success');
                 fetchModels();
                 fetchInstances();
                 setLlamacppLoadDialog({ open: false, modelName: '' });
@@ -7398,7 +7420,9 @@ console.log(chip);`
         // HF-repo instance keys contain '/' (e.g. owner/name), which would split
         // the URL into too many segments and fall through to a 404 — encode it.
         const encodedName = encodeURIComponent(modelName);
-        const endpoint = backend === 'sglang'
+        const endpoint = backend === 'image'
+            ? `/api/image/instances/${encodedName}`
+            : backend === 'sglang'
             ? `/api/sglang/instances/${encodedName}`
             : (backend === 'strata' || backend === 'vllm')
                 ? `/api/engines/instances/${encodedName}`
@@ -9269,17 +9293,18 @@ console.log(chip);`
                         {/* My Models Tab */}
                         {visibleTabOrder[activeTab] === 1 && (
                             <MyModelsPanel
-                                instancesLoaded={liveInstances.length}
+                                instancesLoaded={liveInstances.length + imageInstances.filter(i => i.status === 'running').length}
                                 modelsCount={models.filter(m => !m.externalInstance).length}
                                 diskBytes={models.filter(m => !m.externalInstance).reduce((n, m) => n + (Number(m.fileSize) || 0), 0)}
                                 hasHfCache={hfCacheEntries.length > 0}
                             >
                             <Grid container spacing={1.5}>
                                 {/* Running Instances — Phase 7 Tailwind port */}
-                                {liveInstances.length > 0 && (
+                                {(liveInstances.length > 0 || imageInstances.length > 0) && (
                                     <Grid item xs={12}>
                                         <RunningInstancesPanel
                                             instances={liveInstances}
+                                            imageInstances={imageInstances}
                                             onStop={handleStopInstance}
                                             gpus={systemStats?.gpus}
                                         />
@@ -9589,15 +9614,15 @@ console.log(chip);`
                                                         const paramSize = extractParameterSize(model.name);
                                                         // A crashed container stays in modelInstances (status stopped/oom_killed)
                                                         // so the UI can show it died — it must still be loadable from here.
-                                                        const isCrashed = model.instanceStatus === 'stopped' || model.instanceStatus === 'oom_killed';
+                                                        const isCrashed = model.instanceStatus === 'stopped' || model.instanceStatus === 'oom_killed' || model.instanceStatus === 'failed';
                                                         // Strata serves a model under its own name (folder
                                                         // Qwen3.8-Flash-Next-Q2_0 runs as Qwen3.8-Flash-Next).
                                                         const engineInstance = liveInstances.find(i => (i.backend === 'strata' || i.backend === 'vllm') && (i.config?.modelFolder ? i.config.modelFolder === model.name : model.name.startsWith(i.name)));
-                                                        const isRunning = !isCrashed && (model.loadedIn === 'sglang' || model.loadedIn === 'llamacpp' || !!engineInstance);
+                                                        const isRunning = !isCrashed && (model.loadedIn === 'sglang' || model.loadedIn === 'llamacpp' || model.loadedIn === 'image' || !!engineInstance);
                                                         // Copies of a single-card Strata model (one per GPU).
                                                         const engineCopies = engineInstance ? liveInstances.filter(i => i.backend === engineInstance.backend && (i.name === engineInstance.name || new RegExp(`^${engineInstance.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-\\d+$`).test(i.name))).length : 0;
                                                         const canCopy = !!(engineInstance && engineInstance.backend === 'strata' && engineInstance.config && engineInstance.config.singleCard && !isCrashed);
-                                                        const isLoading = model.status.includes('Starting') || model.status.includes('Loading');
+                                                        const isLoading = model.status.includes('Starting') || model.status.includes('Loading') || model.status.includes('Downloading components');
                                                         // Interrupted / truncated download: never let it look healthy.
                                                         const ds = model.downloadState || {};
                                                         const isIncomplete = model.incomplete === true;
@@ -9706,6 +9731,11 @@ console.log(chip);`
                                                                         <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mb: 1 }}>
                                                                             {paramSize && (
                                                                                 <Chip label={paramSize} size="small" color="secondary" />
+                                                                            )}
+                                                                            {model.kind === 'image' && (
+                                                                                <Tooltip title={`Image-generation model (${model.imageFamily || 'diffusion'}). It runs on the Image engine, not on a text engine.`}>
+                                                                                    <Chip label="Image" size="small" color="secondary" />
+                                                                                </Tooltip>
                                                                             )}
                                                                             {model.quantization && (
                                                                                 <Chip

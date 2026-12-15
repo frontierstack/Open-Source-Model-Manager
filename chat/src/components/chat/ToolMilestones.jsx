@@ -21,6 +21,7 @@ const VERBS = {
     load_skill:        ['Loading skill',           'Loaded'],
     render_chart:      ['Rendering chart',         'Rendered'],
     take_screenshot:   ['Taking a screenshot',     'Screenshot'],
+    generate_image:    ['Generating an image',     'Generated an image'],
     fetch_timeseries:  ['Fetching data',           'Fetched'],
     read_file:         ['Reading',                 'Read'],
     head_file:         ['Reading head of',         'Read head of'],

@@ -477,4 +477,33 @@ async function summarizeModelCached(primaryPath, opts = {}) {
     return r;
 }
 
-module.exports = { inspectGguf, inspectGgufCached, summarizeModel, summarizeModelCached, splitParts, GGML_TYPES, NGRAM_TABLE_RE, _parseHeader: parseHeader };
+
+// ---------------------------------------------------------------------------
+// What kind of model a GGUF holds. GGUF is a container: diffusion image/video
+// models ship in it too, and no text engine can load those. A language model
+// always carries a token embedding table; a diffusion transformer never does.
+// ---------------------------------------------------------------------------
+const IMAGE_ARCH_RE = /image|flux|^sd\d|sdxl|stable[-_ ]?diffusion|wan|hunyuan|ltx|lumina|hidream|chroma|cosmos|aura|pixart|kandinsky|kolors|omnigen|sana/i;
+const SIDECAR_ARCH_RE = /^(clip|mmproj)$/i;
+const kindCache = new Map();
+async function modelKind(filePath) {
+    let st;
+    try { st = await fsp.stat(filePath); } catch (_) { return { kind: 'unknown', architecture: null }; }
+    const key = `${filePath}:${st.size}:${st.mtimeMs}`;
+    if (kindCache.has(key)) return kindCache.get(key);
+    let out = { kind: 'unknown', architecture: null };
+    try {
+        const { header } = await readHeader(filePath);
+        const arch = header.architecture || null;
+        const hasTokens = header.tensors.some(t => /^(token_embd|tok_embeddings|per_layer_token_embd)\b/.test(t.name));
+        let kind = 'text';
+        if (arch && SIDECAR_ARCH_RE.test(arch)) kind = 'sidecar';
+        else if (!hasTokens && header.tensors.length > 0) kind = (arch && IMAGE_ARCH_RE.test(arch)) || header.tensors.some(t => /^(transformer_blocks|double_blocks|single_blocks|input_blocks|img_in|x_embedder|model\.diffusion_model)\b/.test(t.name)) ? 'image' : 'other';
+        out = { kind, architecture: arch, tensorCount: header.tensorCount };
+    } catch (_) { /* unreadable header: leave it to the engine */ }
+    if (kindCache.size > 500) kindCache.clear();
+    kindCache.set(key, out);
+    return out;
+}
+
+module.exports = { modelKind, inspectGguf, inspectGgufCached, summarizeModel, summarizeModelCached, splitParts, GGML_TYPES, NGRAM_TABLE_RE, _parseHeader: parseHeader };

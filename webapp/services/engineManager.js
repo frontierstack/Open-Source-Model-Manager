@@ -733,6 +733,7 @@ function create(deps) {
                         images: inventory[n].images, diskBytes: inventory[n].diskBytes,
                     };
                 });
+                if (deps.extraEngines) engines.push(...await deps.extraEngines().catch(() => []));
                 res.json({ engines, hardware, flashNextSizes: { ...router.FLASH_NEXT_SIZES, ...await localSizes() }, checkedAt: upstreamCache.at || null });
             } catch (error) { res.status(500).json({ error: error.message }); }
         });

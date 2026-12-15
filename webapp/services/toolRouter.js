@@ -122,6 +122,10 @@ const INTENT_RULES = [
     // time, releases per year) -> count_entries: models reading the text and
     // counting by eye got every month wrong (81 vs 136 posts on one leak site).
     [/\b(graph|chart|plot|count|counts|counting|tally|how many|number of|trend|trending|per (?:month|week|day|year|quarter)|by (?:month|week|year|quarter)|monthly|weekly|over time)\b[^.\n]{0,80}\b(posts?|breach\w*|victims?|entries|releases?|incidents?|attacks?|articles?|leaks?|events?|activity|commits?|issues?|cves?|vulnerabilit\w+|listings?|jobs?|reviews?|uploads?|announcements?|outages?|filings?|cases?)\b|\b(posts?|breach\w*|victims?|entries|releases?|incidents?|attacks?|articles?|leaks?|events?|commits?|issues?|cves?|listings?|jobs?|reviews?|uploads?|outages?|filings?|cases?)\b[^.\n]{0,40}\b(per|by|each|every) (?:month|week|day|year|quarter)\b/i, ['count_entries', 'render_chart']],
+    // A NEW picture (or an edit of one) -> the image model, when one is loaded
+    // (generate_image is only built then). Ahead of find_image, which is for
+    // existing pictures from the web.
+    [/\b(generate|draw|paint|sketch|illustrate|render|design|create|make|produce|imagine|whip up)\b[^.\n]{0,60}\b(image|picture|pic|photo|illustration|drawing|painting|artwork|art|logo|icon|wallpaper|poster|portrait|avatar|sticker|meme|banner|cover art|concept art)s?\b|\b(draw|paint|sketch|illustrate)\b (me |us )?(a|an|the|some|my)\b|\b(text[- ]to[- ]image|image generation|img2img)\b|\b(edit|change|modify|restyle|retouch|recolou?r) (this|the|that|my) (image|picture|photo|pic)\b/i, ['generate_image']],
     [/\b(picture|image|photo|drawing|logo|icon) of\b|show me (a|an) (picture|image|photo)/i, ['find_image']],
     // Image EXTRACTION from a page ("extract/grab the main image from <url>")
     // and screenshot asks — without these the model flails with generic

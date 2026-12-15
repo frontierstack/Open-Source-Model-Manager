@@ -4774,3 +4774,8 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 .mm-ag-seg__btn.is-on .mm-ag-seg__name { color: var(--accent-primary); }
 .mm-ag-seg__best { font-size: 0.66rem; color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .mm-ag-seg__line { margin: 8px 2px 0; font-size: 0.76rem; line-height: 1.5; color: var(--text-secondary); }
+
+/* Image engine: the progress bar on an image model's card. */
+.mm-imgtry__bar { height: 4px; margin-top: 8px; border-radius: 999px; background: var(--bg-tertiary); overflow: hidden; }
+.mm-imgtry__bar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent-primary); transition: width .4s ease; }
+@media (prefers-reduced-motion: reduce) { .mm-imgtry__bar > span { transition: none; } }

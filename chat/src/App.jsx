@@ -445,6 +445,8 @@ function AppContent() {
                 fetch('/api/sglang/instances', { credentials: 'include' }),
                 fetch('/api/engines/instances', { credentials: 'include' }).catch(() => null),
             ]);
+            // Image-generation models: pickable too (the message is the prompt).
+            const imageRes = await fetch('/api/image/status', { credentials: 'include' }).catch(() => null);
 
             if (modelsRes.ok) {
                 const modelsData = await modelsRes.json();
@@ -468,6 +470,11 @@ function AppContent() {
                 if (enginesRes && enginesRes.ok) {
                     const managed = await enginesRes.json();
                     if (Array.isArray(managed)) managed.forEach(i => runningMap.set(i.name, i));
+                }
+                if (imageRes && imageRes.ok) {
+                    const img = await imageRes.json().catch(() => null);
+                    (img && Array.isArray(img.instances) ? img.instances : []).filter(i => i.status === 'running')
+                        .forEach(i => runningMap.set(i.name, { name: i.name, status: 'running', backend: 'image', kind: 'image', contextSize: 0 }));
                 }
 
                 const merged = modelsArray.map(m => {

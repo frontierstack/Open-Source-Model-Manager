@@ -57,6 +57,7 @@ const TOOL_VERBS = {
     load_skill: 'Loading skill',
     render_chart: 'Rendering chart',
     take_screenshot: 'Taking a screenshot',
+    generate_image: 'Generating an image',
     fetch_timeseries: 'Fetching data',
     read_file: 'Reading file',
     head_file: 'Reading file',
@@ -1508,7 +1509,7 @@ export default React.memo(function ChatMessage({
                         same pattern as charts. The chip dropdown still shows
                         them for transparency, but the user shouldn't have to
                         expand a tool chip to grab a file they just asked for. */}
-                    {!isUser && !notesLayout && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
+                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
                         const all = [];
                         for (const tc of toolCalls) {
                             if (Array.isArray(tc?.artifacts)) {

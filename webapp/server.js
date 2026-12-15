@@ -718,6 +718,7 @@ const engineRouter = require('./services/engineRouter');
 const strataFiles = require('./services/strataFiles');
 const engineManagerModule = require('./services/engineManager');
 let engineManager = null;   // created once the helpers it needs are defined
+let imageEngine = null;    // image-generation engine (services/imageEngine.js)
 
 // In-memory store for model instances (supports both sglang and llama.cpp backends)
 // Map structure: modelName -> { containerId, port, status, config, backend }
@@ -5190,6 +5191,21 @@ app.get('/api/models', requireAuth, async (req, res) => {
                 status = dl.statusLabel;
             }
 
+            // An image-generation model: the image engine's state, never a text engine's.
+            const imageInfo = hasGGUF && imageEngine ? await imageEngine.describeFolder(modelName).catch(() => null) : null;
+            const imageState = imageInfo ? imageEngine.libraryStatus(modelName) : null;
+            if (imageInfo) {
+                if (imageState) status = imageState.label;
+                quantization = quantization || ((imageInfo.files[0].file.match(/[_.-](Q\d+_[A-Z0-9_]+|BF16|F16)\.gguf$/i) || [])[1] || null);
+                return {
+                    name: modelName, status, kind: 'image', imageFamily: imageInfo.familyLabel, imageSupported: imageInfo.supported,
+                    incomplete: dl.incomplete, missingFiles: dl.missingFiles || null, downloadState: dl.downloadState, integrity: dl.integrity,
+                    instanceStatus: imageState ? imageState.status : undefined,
+                    format: 'Image (GGUF)', targetBackend: 'image', loadedIn: imageState && imageState.status === 'running' ? 'image' : null,
+                    fileSize, quantization, contextSize: null, isThinkingModel: false,
+                };
+            }
+
             return {
                 name: modelName,
                 status,
@@ -5311,6 +5327,27 @@ app.post('/api/models/:modelName/load', requireAuth, async (req, res) => {
 
     if (!isValidModelName(modelName)) {
         return res.status(400).json({ error: 'Invalid model name' });
+    }
+
+    // An image-generation model (a diffusion transformer in a GGUF) is not a
+    // language model: every text engine fails on it with "unknown model
+    // architecture". It loads on the image engine instead.
+    const imageModel = imageEngine ? await imageEngine.describeFolder(modelName).catch(() => null) : null;
+    if (imageModel) {
+        if (backend === 'image' || backend === 'auto') {
+            try {
+                return res.json({ message: 'Loading', ...(await imageEngine.load({ ...req.body, model: modelName })) });
+            } catch (error) {
+                return res.status(error.statusCode || 500).json({ error: error.message });
+            }
+        }
+        return res.status(400).json({
+            error: `${modelName} is an image-generation model (${imageModel.familyLabel}), which ${engineRouter.ENGINES[backend]?.label || backend} cannot run: it only runs language models. Load it with the Image engine instead.`,
+            imageModel: true,
+        });
+    }
+    if (backend === 'image') {
+        return res.status(400).json({ error: `${modelName} is not an image-generation model, so the Image engine cannot load it.` });
     }
 
     if (backend === 'auto') {
@@ -5854,11 +5891,24 @@ app.delete('/api/models/hf-cache/:dirName', requireAuth, async (req, res) => {
 
 // Load a HuggingFace repo directly via sglang (non-GGUF formats: safetensors,
 // AWQ, GPTQ, FP8, NVFP4, BnB, compressed-tensors). sglang handles the download.
+// Image generation (diffusion models) has its own engine and its own instance
+// list: see services/imageEngine.js. Its routes come first so an image model's
+// folder is answered there (engine picker) before the text engines' route.
+imageEngine = require('./services/imageEngine').create({
+    docker, broadcast, execPromise, instanceNetAlias, instanceNetworkingConfig, gpuDeviceRequests, gpuDevicesEnv,
+    getNvidiaDeviceCgroupRules, getGpuCount, normalizeGpuDevices, removeStaleContainerByName, isValidModelName, getModelsVolumeBind,
+});
+imageEngine.registerRoutes(app, { requireAuth, checkPermission, callerIsAdmin });
+setTimeout(() => {
+    imageEngine.adopt().catch(e => console.warn('[Image] adopt failed:', e.message))
+        .then(() => imageEngine.refreshIfStale()).catch(e => console.warn('[Image] refresh failed:', e.message));
+}, 4000).unref();
 engineManager = engineManagerModule.create({
     docker, modelInstances, broadcast, execPromise, allocatePort, instanceNetAlias, instanceNetworkingConfig, instanceHost,
     gpuDeviceRequests, gpuDevicesEnv, getNvidiaDeviceCgroupRules, getGpuCount, normalizeGpuDevices, removeStaleContainerByName,
     streamContainerLogs, monitorContainerHealth, startSystemMonitoring, stopSystemMonitoring, isValidModelName, isValidHfRepoId,
     getModelsVolumeBind,
+    extraEngines: async () => [await imageEngine.engineEntry()],
 });
 engineManager.registerRoutes(app, { requireAuth, checkPermission, callerIsAdmin });
 // Engine upgrades from the console (llama.cpp, SGLang, Strata, vLLM: get the new
@@ -8338,6 +8388,13 @@ app.get('/api/system/resources', requireAuth, async (req, res) => {
                         : null;
                     if (pinned === null || pinned.includes(g.index)) {
                         g.instances.push({ modelName: name, pinned: pinned !== null });
+                    }
+                }
+                if (imageEngine) {
+                    for (const inst of imageEngine.instances.values()) {
+                        if (!['loading', 'running'].includes(inst.status)) continue;
+                        const on = inst.config && Array.isArray(inst.config.gpuDevices) ? inst.config.gpuDevices : null;
+                        if (on === null || on.includes(g.index)) g.instances.push({ modelName: inst.name, pinned: on !== null, kind: 'image' });
                     }
                 }
             }
@@ -21252,6 +21309,110 @@ function retargetBusy(req, model) {
     modelBusyInc(next);
 }
 
+// A chat turn aimed at an IMAGE model. It cannot hold a conversation: the
+// message is the prompt and the reply is the picture. A picture attached to
+// the message is edited instead; so is the last picture of this chat when the
+// message reads as a change to it ("make it night", "add a hat").
+const IMAGE_FOLLOWUP_RE = /^(now |and |then |please |ok(ay)?,? )*(make|change|turn|add|remove|replace|edit|give|put|swap|recolou?r|zoom|crop|fix|keep)\b|^(same|again)\b|\b(it|its|this (image|picture|one)|that (image|picture|one)|the (image|picture|last one|previous one))\b/i;
+const IMAGE_NEW_RE = /^\s*(new( image| picture)?|another|different|generate|draw|create|paint|a |an |the )\b/i;
+async function imageChatTurn(req, res, modelName) {
+    const { messages, message, conversationId } = req.body || {};
+    const list = Array.isArray(messages) && messages.length ? messages : [{ role: 'user', content: message }];
+    const last = [...list].reverse().find(m => m && m.role === 'user') || {};
+    const parts = Array.isArray(last.content) ? last.content : [{ type: 'text', text: String(last.content || '') }];
+    let text = parts.filter(p => p && p.type === 'text').map(p => p.text || '').join('\n');
+    // Only the user's own words are the prompt: drop runtime notes and the
+    // attachment blocks the client inlines (file text, OCR output).
+    text = leadHandoff.cleanAsk(text)
+        .replace(/===\s*FILE \d+[\s\S]*?===\s*END FILE \d+\s*===/g, ' ')
+        .replace(/\[(Image|Attached image|File|Archive uploaded|Binary file)[^\]]*\]/gi, ' ')
+        .replace(/\s+/g, ' ').trim();
+    const attached = parts.filter(p => p && p.type === 'image_url' && p.image_url && /^data:image\//.test(String(p.image_url.url || '')))
+        .map(p => Buffer.from(String(p.image_url.url).split(',', 2)[1] || '', 'base64')).filter(b => b.length > 0).slice(0, 4);
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+    let open = true;
+    const ac = new AbortController();
+    res.on('close', () => { open = false; if (!res.writableEnded) ac.abort(); });
+    const send = (obj) => { if (!open) return; try { res.write(`data: ${JSON.stringify(obj)}\n\n`); if (res.flush) res.flush(); } catch (_) { open = false; } };
+    const say = (t) => send({ token: t, choices: [{ delta: { content: t }, index: 0 }] });
+    const finish = () => {
+        send({ done: true, choices: [{ delta: {}, index: 0, finish_reason: 'stop' }], model: modelName });
+        try { res.write('data: [DONE]\n\n'); res.end(); } catch (_) { /* gone */ }
+    };
+    if (!text && !attached.length) { say('Describe the image you want and I will generate it.'); return finish(); }
+
+    const userId = req.userId ?? req.apiKeyData?.id ?? null;
+    const sbRunner = require('./services/sandboxRunner');
+    let ws = null;
+    try { ws = await sbRunner.ensureWorkspace(userId, conversationId || null, null); } catch (_) { /* shown without a saved copy */ }
+    const artifactsDir = ws ? path.join(ws.localInContainer, 'artifacts') : null;
+
+    // What to edit: the attached picture(s), else this chat's last picture
+    // when the message reads as a change to it.
+    let sources = attached, editedName = null;
+    if (!sources.length && artifactsDir && conversationId && IMAGE_FOLLOWUP_RE.test(text) && !IMAGE_NEW_RE.test(text)) {
+        try {
+            const pngs = [];
+            for (const f of await fs.readdir(artifactsDir)) {
+                if (!/\.(png|jpe?g|webp)$/i.test(f)) continue;
+                const st = await fs.stat(path.join(artifactsDir, f));
+                pngs.push({ f, t: st.mtimeMs });
+            }
+            pngs.sort((a, b) => b.t - a.t);
+            if (pngs[0]) { sources = [await fs.readFile(path.join(artifactsDir, pngs[0].f))]; editedName = pngs[0].f; }
+        } catch (_) { /* no earlier picture */ }
+    }
+
+    // Size, count and quality named in the message.
+    const sizeWord = (text.match(/\b(\d{3,4}\s*[x×]\s*\d{3,4}|\d{1,2}:\d{1,2}|square|portrait|landscape|widescreen|wide|tall|vertical|horizontal)\b/i) || [])[1];
+    // "4K", "2K", "HD", "high resolution": asked as 4K, which the engine
+    // scales down to the largest picture its decode card can finish.
+    const bigAsk = /\b(4k|uhd|2k|1440p|1080p|full ?hd|hd|high[- ]res(olution)?|hi[- ]?res)\b/i.test(text);
+    const size = sizeWord ? sizeWord.toLowerCase().replace(/^widescreen$|^horizontal$/, 'wide').replace(/^vertical$/, 'tall') : (bigAsk ? '3840x2160' : undefined);
+    const count = Math.max(1, Math.min(parseInt((text.match(/\b([2-4])\s+(images|pictures|variations|versions|options)\b/i) || [])[1], 10) || 1, 4));
+    const best = /\b(best|high(est)?|max(imum)?)[- ]quality\b|\b35 steps\b/i.test(text);
+
+    const callId = `image_${Date.now().toString(36)}`;
+    const args = { prompt: text || 'Improve this image', ...(size ? { size } : {}), ...(count > 1 ? { count } : {}), ...(best ? { quality: 'best' } : {}), ...(sources.length ? { images: editedName ? [`/workspace/artifacts/${editedName}`] : attached.map((_, i) => `attachment ${i + 1}`) } : {}) };
+    const purpose = sources.length ? (editedName ? 'Editing the previous image' : 'Editing the attached image') : 'Generating the image';
+    send({ type: 'tool_executing', tool_call_id: callId, name: 'generate_image', arguments: JSON.stringify(args), purpose, contentOffset: 0, model: modelName });
+    const t0 = Date.now();
+    try {
+        const out = await imageEngine.generate({ model: modelName, prompt: args.prompt, size, n: count, mode: best ? 'quality' : undefined, images: sources, signal: ac.signal });
+        const artifacts = [], saved = [];
+        if (artifactsDir) {
+            await fs.mkdir(artifactsDir, { recursive: true });
+            await fs.chmod(artifactsDir, 0o777).catch(() => {});
+            const slug = args.prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
+            const convQ = conversationId ? `?conv=${encodeURIComponent(conversationId)}` : '';
+            for (const im of out.images) {
+                const name = `${slug}-${im.seed}.png`;
+                await fs.writeFile(path.join(artifactsDir, name), im.buffer);
+                await fs.chmod(path.join(artifactsDir, name), 0o666).catch(() => {});
+                await fs.chown(path.join(artifactsDir, name), 1000, 1000).catch(() => {});
+                const runId = crypto.randomBytes(8).toString('hex');
+                artifacts.push({ name, size: im.buffer.length, url: `/api/tool-artifacts/${runId}/${encodeURIComponent(name)}${convQ}`, runId });
+                saved.push({ path: `/workspace/artifacts/${name}`, width: im.width, height: im.height, seed: im.seed });
+            }
+        }
+        const result = { success: true, images: saved, count: out.images.length, edited: out.edit || undefined, model: out.model, quality: out.modeLabel, steps: out.steps, seconds: out.seconds, shownToUser: artifacts.length > 0, ...(artifacts.length ? { _artifacts: artifacts } : {}) };
+        send({ type: 'tool_result', tool_call_id: callId, name: 'generate_image', preview: `${out.images.length} image${out.images.length > 1 ? 's' : ''} in ${out.seconds}s`, result, durationMs: Date.now() - t0 });
+        const first = out.images[0];
+        say(`${out.edit ? (editedName ? 'Edited the previous image' : 'Edited your image') : (out.images.length > 1 ? `Generated ${out.images.length} images` : 'Generated')} in ${out.seconds}s · ${first.width}×${first.height} · ${out.modeLabel}${out.images.length === 1 ? ` · seed ${first.seed}` : ''}.`);
+        console.log(`[Chat Stream] Image turn on ${modelName}: ${out.images.length} image(s) in ${out.seconds}s${out.edit ? ' (edit)' : ''}`);
+    } catch (e) {
+        send({ type: 'tool_result', tool_call_id: callId, name: 'generate_image', preview: 'failed', result: { success: false, error: e.message }, durationMs: Date.now() - t0 });
+        if (e.statusCode !== 499) say(`The image could not be generated: ${e.message}`);
+        console.log(`[Chat Stream] Image turn on ${modelName} failed: ${e.message}`);
+    }
+    finish();
+}
+
 const chatStreamHandlerInner = async (req, res) => {
     // Support both single message (legacy) and messages array (OpenAI compatible)
     const { message, messages: inputMessages, model, temperature, top_p, topP, maxTokens, max_tokens, conversationId, continueProcessing, chunkingStrategy } = req.body;
@@ -21281,6 +21442,11 @@ const chatStreamHandlerInner = async (req, res) => {
     // Check permission
     if (!checkPermission(req.apiKeyData, 'query')) {
         return res.status(403).json({ error: 'Query permission required' });
+    }
+
+    // An image model picked in the chat: the message is the prompt.
+    if (model && imageEngine && imageEngine.instances.has(model) && !req.delegate && !req.sidecar) {
+        return imageChatTurn(req, res, model);
     }
 
     try {
@@ -32582,6 +32748,7 @@ app.delete('/api/models/:modelName', requireAuth, async (req, res) => {
     console.log(`Request to delete model: ${modelName}`);
 
     try {
+        if (imageEngine && imageEngine.instances.has(modelName)) await imageEngine.stop(modelName).catch(() => {});
         // Stop instance if running
         if (modelInstances.has(modelName)) {
             broadcast({ type: 'log', message: `Stopping instance for ${modelName}...` });
@@ -37638,6 +37805,127 @@ app.use((req, res) => {
                 pageText: shot.text,
                 note: 'The screenshot is shown to the user in the chat. You cannot see it: describe it from pageText, and do not paste the image path or a markdown image into your reply.',
                 ...(artifact ? { _artifacts: [artifact] } : {}),
+            };
+        },
+    });
+
+    // generate_image: a NEW picture from a description (or an edit of a picture
+    // the user supplied), made by the image model loaded on the image engine.
+    // Offered only while one is loaded. The picture is saved in the workspace
+    // and shown in the reply; the model cannot see it.
+    tools.registerTool({
+        name: 'generate_image',
+        build(ctx) {
+            if (!imageEngine || !imageEngine.available()) return null;
+            const inst = imageEngine.readyInstances()[0];
+            const pub = imageEngine.publicInstance(inst);
+            const modeIds = Object.keys(pub.modes || {});
+            return {
+                type: 'function',
+                function: {
+                    name: 'generate_image',
+                    description: 'Create a NEW image from a text description, or edit an image the user supplied, with the local image model; use for draw / generate / make / design requests. ' +
+                        'The image is shown to the user in the chat and saved under /workspace/artifacts/. You cannot see it. ' +
+                        'Write the prompt as a full visual description: subject, setting, style, lighting, composition, and any text to render in quotes. ' +
+                        (pub.supportsEdit ? 'To edit or restyle an existing picture pass its /workspace path in images and describe the change. ' : '') +
+                        'For an existing real photo from the web use find_image instead.',
+                    parameters: {
+                        type: 'object',
+                        properties: {
+                            prompt: { type: 'string', description: 'What the image shows, in detail. For an edit: the change to make.' },
+                            size: { type: 'string', description: 'square (default), portrait, landscape, tall, wide, a ratio like 16:9, or WIDTHxHEIGHT such as 1024x768.' },
+                            count: { type: 'integer', description: 'How many variations (1-4, default 1).' },
+                            quality: { type: 'string', enum: ['fast', 'best'], description: `fast (default) or best (slower, more steps).${modeIds.length ? '' : ''}` },
+                            images: { type: 'array', items: { type: 'string' }, description: 'Edit mode: /workspace paths of the picture(s) to change (an upload or an earlier generated image).' },
+                            negative_prompt: { type: 'string', description: 'Things to keep out of the image (used with quality best).' },
+                            seed: { type: 'integer', description: 'Reuse a seed to get the same image again with a changed prompt.' },
+                        },
+                        required: ['prompt'],
+                    },
+                },
+            };
+        },
+        async execute(args, ctx) {
+            if (!imageEngine || !imageEngine.available()) return { success: false, error: 'No image model is loaded on this server. Tell the user to load one from My Models.' };
+            const prompt = String(args?.prompt || args?.description || '').trim();
+            if (prompt.length < 3) return { success: false, error: 'prompt is required: describe the image.' };
+            const sbRunner = require('./services/sandboxRunner');
+            let ws = null;
+            try { ws = await sbRunner.ensureWorkspace(ctx?.userId ?? null, ctx?.conversationId || null, ctx?.workspaceBucket || null); } catch (_) { /* generated without a workspace copy */ }
+            // Edit mode: the pictures to change, read from this chat's workspace.
+            const wanted = [].concat(args?.images || args?.image || []).filter(x => typeof x === 'string' && x.trim()).slice(0, 4);
+            const sources = [];
+            for (const ref of wanted) {
+                if (!ws) return { success: false, error: 'This chat has no workspace to read the picture from.' };
+                const rel = ref.trim().replace(/^\/?workspace\//, '').replace(/^\/+/, '');
+                const root = path.resolve(ws.localInContainer);
+                let file = path.resolve(root, rel);
+                const inside = (f) => f === root || f.startsWith(root + path.sep);
+                let ok = inside(file) && await fs.stat(file).then(st => st.isFile()).catch(() => false);
+                if (!ok) {
+                    // A bare or mistyped name: the same file name in uploads/ or artifacts/.
+                    for (const d of ['uploads', 'artifacts']) {
+                        const cand = path.join(root, d, path.basename(rel));
+                        if (await fs.stat(cand).then(st => st.isFile()).catch(() => false)) { file = cand; ok = true; break; }
+                    }
+                }
+                if (!ok) {
+                    const have = [];
+                    for (const d of ['uploads', 'artifacts']) {
+                        for (const f of await fs.readdir(path.join(root, d)).catch(() => [])) if (/\.(png|jpe?g|webp|bmp|gif)$/i.test(f)) have.push(`/workspace/${d}/${f}`);
+                    }
+                    return { success: false, error: `Picture not found: ${ref}`, picturesInWorkspace: have.slice(0, 20), hint: have.length ? 'Pass one of these exact paths in images.' : 'There is no picture in this chat\'s workspace. Ask the user to attach one, or generate without images.' };
+                }
+                const buf = await fs.readFile(file);
+                if (buf.length > 30 * 1024 * 1024) return { success: false, error: `${ref} is too large to edit (over 30 MB).` };
+                sources.push(buf);
+            }
+            const quality = String(args?.quality || args?.mode || '').toLowerCase();
+            const askedBest = /\b(best|high(est)?|max(imum)?)[- ]quality\b|\bhigh[- ]?res|\bdetailed render\b/i.test(String(ctx?.latestUserText || ''));
+            const t0 = Date.now();
+            let out;
+            try {
+                out = await imageEngine.generate({
+                    prompt, size: args?.size || args?.aspect || args?.aspect_ratio, width: args?.width, height: args?.height,
+                    n: Math.max(1, Math.min(parseInt(args?.count || args?.n, 10) || 1, 4)),
+                    mode: /best|quality|high|hd/.test(quality) || (!quality && askedBest) ? 'quality' : (quality === 'fastest' ? 'fastest' : undefined),
+                    seed: Number.isInteger(args?.seed) ? args.seed : undefined,
+                    negativePrompt: args?.negative_prompt || args?.negativePrompt, images: sources,
+                    signal: ctx?.abortSignal || undefined,
+                });
+            } catch (e) {
+                console.log(`[generate_image] failed after ${Date.now() - t0}ms: ${e.message}`);
+                return { success: false, error: e.message, ...(e.statusCode === 503 ? { hint: 'Tell the user the image model is not ready; do not retry in a loop.' } : {}) };
+            }
+            const artifacts = [], saved = [];
+            if (ws) {
+                try {
+                    const dir = path.join(ws.localInContainer, 'artifacts');
+                    await fs.mkdir(dir, { recursive: true });
+                    await fs.chmod(dir, 0o777).catch(() => {});
+                    const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
+                    const convQ = chatScope.convQuery(ctx);
+                    for (const im of out.images) {
+                        const name = `${slug}-${im.seed}.png`;
+                        await fs.writeFile(path.join(dir, name), im.buffer);
+                        await fs.chmod(path.join(dir, name), 0o666).catch(() => {});
+                        await fs.chown(path.join(dir, name), 1000, 1000).catch(() => {});
+                        const runId = crypto.randomBytes(8).toString('hex');
+                        artifacts.push({ name, size: im.buffer.length, url: `/api/tool-artifacts/${runId}/${encodeURIComponent(name)}${convQ}`, runId });
+                        saved.push({ path: `/workspace/artifacts/${name}`, width: im.width, height: im.height, seed: im.seed });
+                    }
+                } catch (e) { console.warn('[generate_image] save failed:', e.message); }
+            }
+            console.log(`[generate_image] ${out.images.length} image(s) ${out.images[0].width}x${out.images[0].height} on ${out.model} (${out.mode}, ${out.steps} steps${out.edit ? ', edit' : ''}) in ${out.seconds}s`);
+            return {
+                success: true,
+                images: saved, count: out.images.length, edited: out.edit || undefined,
+                model: out.model, quality: out.modeLabel, steps: out.steps, seconds: out.seconds,
+                shownToUser: artifacts.length > 0,
+                note: artifacts.length
+                    ? 'The image is shown to the user in the chat. You cannot see it: say in one or two sentences what you asked the model for, and do not paste the path or a markdown image. To change it, call generate_image again with images set to its path and the change as the prompt.'
+                    : 'The image was generated but could not be saved to the workspace, so it is not shown.',
+                ...(artifacts.length ? { _artifacts: artifacts } : {}),
             };
         },
     });

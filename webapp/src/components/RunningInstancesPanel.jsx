@@ -231,7 +231,95 @@ function InstanceCard({ instance, onStop, stats, gpus }) {
     );
 }
 
-export default function RunningInstancesPanel({ instances = [], onStop, gpus }) {
+// ---- Image-generation models ----------------------------------------------
+const IMAGE_STATUS = { downloading: 'downloading components', loading: 'loading', starting: 'starting', failed: 'failed' };
+
+function fmtAgoShort(ts) {
+    if (!ts) return '—';
+    const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+    if (s < 60) return `${s}s ago`;
+    if (s < 3600) return `${Math.round(s / 60)} min ago`;
+    return `${Math.round(s / 3600)} h ago`;
+}
+
+function ImageInstanceCard({ instance, onStop }) {
+    const ready = instance.status === 'running';
+    const failed = instance.status === 'failed';
+    const dl = instance.download;
+    const dlPct = dl && dl.totalBytes ? Math.round(100 * dl.doneBytes / dl.totalBytes) : null;
+    const cfg = instance.config || {};
+    const modes = Object.values(instance.modes || {});
+    const vram = (instance.devices || []).reduce((a, d) => a + (d.usedGiB || 0), 0);
+    const specs = [
+        ['GPUs', Array.isArray(cfg.gpuDevices) && cfg.gpuDevices.length ? `GPU ${cfg.gpuDevices.join(', ')}` : 'All GPUs', 'The roomiest card runs the image model; its text encoder is spread over the others.'],
+        ['Model file', instance.file || '—', instance.file],
+        ['Default speed', (instance.modes && instance.modes[instance.defaultMode] && instance.modes[instance.defaultMode].label) || '—', modes.length ? `Available: ${modes.map(m => m.label).join(', ')}` : ''],
+        ['Image editing', instance.supportsEdit ? 'Yes' : '—', 'Can change a supplied picture as well as make new ones.', !!instance.supportsEdit],
+        ['GPU memory', vram ? `${vram.toFixed(1)} GB` : '—', (instance.devices || []).map(d => `GPU slot ${d.index}: ${d.usedGiB} GB`).join(' · ')],
+        ['Largest picture', instance.maxPixels ? `${(instance.maxPixels / 1e6).toFixed(1)} MP` : '—', 'Set by the free memory on the card that finishes (decodes) the picture. Loading with every GPU selected gives that step a card to itself. Larger requests are scaled down to this.'],
+        ['Images made', String(instance.generated || 0), instance.lastSeconds ? `Last one took ${instance.lastSeconds}s` : ''],
+        ['Last image', fmtAgoShort(instance.lastImageAt), ''],
+    ];
+    return (
+        <div className="mm-instance flex flex-col rounded-xl border" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-primary)' }}>
+            <div className="flex items-center gap-3 px-4 pt-3.5 pb-3">
+                <span
+                    className="h-2 w-2 flex-shrink-0 rounded-full"
+                    style={{ backgroundColor: ready ? '#22c55e' : failed ? '#ef4444' : '#f59e0b', boxShadow: `0 0 0 3px ${ready ? 'rgba(34,197,94,0.15)' : failed ? 'rgba(239,68,68,0.15)' : 'rgba(245,158,11,0.15)'}` }}
+                    title={ready ? 'Running' : instance.status}
+                />
+                <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }} title={instance.name}>{instance.name}</div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                        <span className="font-medium" style={{ color: 'var(--text-secondary)' }}>Image engine</span>
+                        <span>·</span>
+                        <span>{instance.familyLabel}</span>
+                        {ready && instance.busy && (<><span>·</span><span style={{ color: 'var(--accent-primary)' }}>generating</span></>)}
+                        {!ready && (<><span>·</span><span style={{ color: failed ? '#ef4444' : '#f59e0b' }}>{IMAGE_STATUS[instance.status] || instance.status}{!failed && instance.status !== 'downloading' && instance.stage ? `: ${instance.stage}` : ''}{dlPct != null ? ` ${dlPct}%` : ''}</span></>)}
+                    </div>
+                </div>
+                <Tooltip title={failed ? 'Clear this entry' : 'Stop this model and free its GPUs'}>
+                    <button
+                        type="button"
+                        onClick={() => onStop(instance.name, 'image')}
+                        aria-label={`Stop ${instance.name}`}
+                        className="mm-stop inline-flex h-8 flex-shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium"
+                    >
+                        <StopIcon size={12} strokeWidth={2.5} />
+                        {failed ? 'Dismiss' : 'Stop'}
+                    </button>
+                </Tooltip>
+            </div>
+            {dl && dl.totalBytes > 0 && (
+                <div className="px-4 pb-3">
+                    <div className="mm-imgtry__bar"><span style={{ width: `${Math.max(2, dlPct || 0)}%` }} /></div>
+                    <div className="mt-1 text-[0.7rem]" style={{ color: 'var(--text-tertiary)' }}>Text encoder and VAE: {(dl.doneBytes / 1e9).toFixed(1)} of {(dl.totalBytes / 1e9).toFixed(1)} GB. The model loads by itself when they are in.</div>
+                </div>
+            )}
+            {failed && instance.error && (
+                <div className="px-4 pb-3 text-xs" style={{ color: '#ef4444', overflowWrap: 'anywhere' }}>{instance.error}</div>
+            )}
+            {(cfg.notes || []).map(n => <div key={n} className="px-4 pb-3 text-[0.72rem]" style={{ color: '#f59e0b' }}>{n}</div>)}
+            {ready && (
+                <div className="border-t px-4 py-2.5 text-[0.72rem]" style={{ borderColor: 'var(--border-primary)', color: 'var(--text-tertiary)' }}>
+                    Use it in the web chat: pick this model there and describe the image, or keep a chat model selected and ask it for a picture.
+                </div>
+            )}
+            <dl className="mm-specs grid border-t px-4 py-3" style={{ borderColor: 'var(--border-primary)' }}>
+                {specs.map(([label, value, tip, on]) => (
+                    <Tooltip key={label} title={tip || ''} placement="top" disableInteractive>
+                        <div className="min-w-0">
+                            <dt className="truncate text-[0.68rem]" style={{ color: 'var(--text-tertiary)' }}>{label}</dt>
+                            <dd className="m-0 truncate text-[0.8rem] font-medium tabular-nums" style={{ color: on ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{value}</dd>
+                        </div>
+                    </Tooltip>
+                ))}
+            </dl>
+        </div>
+    );
+}
+
+export default function RunningInstancesPanel({ instances = [], imageInstances = [], onStop, gpus }) {
     // Live statistics, every 2 s while the page is visible.
     const [live, setLive] = useState(null);
     useEffect(() => {
@@ -246,18 +334,21 @@ export default function RunningInstancesPanel({ instances = [], onStop, gpus }) 
         const t = setInterval(load, 2000);
         return () => { stop = true; clearInterval(t); };
     }, [instances.length]);
-    if (!instances.length) return null;
+    if (!instances.length && !imageInstances.length) return null;
     return (
         <ModelsSection
             id="running"
             icon={MemoryIcon}
             title="Running"
-            count={instances.length}
+            count={instances.length + imageInstances.length}
             summary="Models loaded right now: live speed and load, and the settings they run with"
         >
             <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                 {instances.map((instance) => (
                     <InstanceCard key={instance.name} instance={instance} onStop={onStop} stats={live?.[instance.name]} gpus={gpus} />
+                ))}
+                {imageInstances.map((instance) => (
+                    <ImageInstanceCard key={`image:${instance.name}`} instance={instance} onStop={onStop} />
                 ))}
             </div>
         </ModelsSection>

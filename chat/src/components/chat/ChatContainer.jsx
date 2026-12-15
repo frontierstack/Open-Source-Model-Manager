@@ -795,6 +795,17 @@ export default function ChatContainer({
                     });
                 }
 
+                // Image-generation models (the message is the prompt).
+                try {
+                    const imgRes = await fetch('/api/image/status', { credentials: 'include' });
+                    if (imgRes.ok) {
+                        const img = await imgRes.json();
+                        (Array.isArray(img.instances) ? img.instances : []).filter(i => i.status === 'running').forEach((i) => {
+                            instances.push({ name: i.name, status: 'running', backend: 'image', kind: 'image', contextSize: 0 });
+                        });
+                    }
+                } catch (_) { /* no image engine on this server */ }
+
                 setRunningInstances(instances);
             } catch (error) {
                 console.error('Failed to fetch running instances:', error);
