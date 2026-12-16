@@ -32996,15 +32996,49 @@ const protonVpnReply = (res, fn) => Promise.resolve().then(fn).then(
         const human = e && e.code === 9001;
         res.status(human ? 409 : (e && e.name === 'ProtonError' ? 400 : 500)).json({
             error: (e && e.message) || 'Proton VPN request failed',
-            ...(human ? { humanVerification: true } : {}),
+            ...(human ? { humanVerification: true, captchaToken: (e.details && e.details.captchaToken) || null } : {}),
         });
     });
 app.get('/api/system/proton-vpn', requireAdmin, (req, res) => res.json(webRoute.protonVpn.status()));
 app.post('/api/system/proton-vpn/login', requireAdmin, (req, res) => protonVpnReply(res, () => {
     const b = req.body || {};
     if (b.twoFactorCode && !b.password) return webRoute.protonVpn.twoFactor(b.twoFactorCode);
-    return webRoute.protonVpn.login({ username: b.username, password: b.password, twoFactorCode: b.twoFactorCode });
+    const hv = b.humanVerification && typeof b.humanVerification.token === 'string' && b.humanVerification.token.length < 4000
+        ? { token: b.humanVerification.token, type: 'captcha' } : undefined;
+    return webRoute.protonVpn.login({ username: b.username, password: b.password, twoFactorCode: b.twoFactorCode, humanVerification: hv });
 }));
+// Proton's human check, shown inside the sign-in form. Proton's CAPTCHA page
+// may only be framed by Proton's own sites, so it is relayed from here: the
+// wrapper page below and the CAPTCHA's own files under /captcha/v1/. The admin
+// solves it; the answer comes back to the form as a window message and rides
+// on the next sign-in request. Admin-only, GET-only, fixed upstream host.
+const PROTON_CAPTCHA_CSP = "default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self'; frame-ancestors 'self'";
+app.get('/api/system/proton-vpn/captcha', requireAdmin, async (req, res) => {
+    try {
+        const protonApi = require('./services/protonApi');
+        let html = await protonApi.captchaPage(String(req.query.token || ''));
+        const nonce = crypto.randomBytes(16).toString('base64');
+        html = html.replace(/<script nonce="[^"]*">/g, `<script nonce="${nonce}">`)
+            .replace(/var theme = '[a-z]*';/, `var theme = '${req.query.dark === '1' ? 'dark' : 'light'}';`)
+            .replace('<html lang="en" style="background-color: white;">', `<html lang="en" style="background-color: ${req.query.dark === '1' ? '#1c1b24' : 'white'};">`);
+        res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; frame-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'`);
+        res.setHeader('Cache-Control', 'no-store');
+        res.type('html').send(html);
+    } catch (e) {
+        res.status(502).type('text').send(`The CAPTCHA could not be loaded: ${e.message}`);
+    }
+});
+app.get('/captcha/v1/*', requireAdmin, async (req, res) => {
+    try {
+        const up = await require('./services/protonApi').captchaAsset(req.originalUrl, req.headers);
+        res.status(up.statusCode || 502);
+        for (const h of ['content-type', 'cache-control', 'etag', 'last-modified', 'content-encoding']) if (up.headers[h]) res.setHeader(h, up.headers[h]);
+        res.setHeader('Content-Security-Policy', PROTON_CAPTCHA_CSP);
+        up.pipe(res);
+    } catch (e) {
+        res.status(502).type('text').send(`CAPTCHA relay: ${e.message}`);
+    }
+});
 app.post('/api/system/proton-vpn/config', requireAdmin, (req, res) => protonVpnReply(res, () => webRoute.protonVpn.setConfig(String((req.body && req.body.config) || '').slice(0, 20000))));
 app.post('/api/system/proton-vpn/country', requireAdmin, (req, res) => protonVpnReply(res, () => webRoute.protonVpn.setCountry(req.body && req.body.country)));
 app.post('/api/system/proton-vpn/reconnect', requireAdmin, (req, res) => protonVpnReply(res, () => webRoute.protonVpn.reconnect()));

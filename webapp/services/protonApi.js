@@ -26,7 +26,7 @@ class ProtonError extends Error {
 }
 
 /** One JSON request to the Proton API, always straight from this host. */
-function request(method, path, { body, session, timeoutMs = 30000 } = {}) {
+function request(method, path, { body, session, timeoutMs = 30000, humanVerification } = {}) {
     return new Promise((resolve, reject) => {
         const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
         const headers = {
@@ -37,6 +37,11 @@ function request(method, path, { body, session, timeoutMs = 30000 } = {}) {
         if (data) { headers['Content-Type'] = 'application/json'; headers['Content-Length'] = data.length; }
         if (session && session.uid) headers['x-pm-uid'] = session.uid;
         if (session && session.accessToken) headers.Authorization = `Bearer ${session.accessToken}`;
+        if (humanVerification && humanVerification.token) {
+            // The answer to Proton's human check, solved by the person signing in.
+            headers['x-pm-human-verification-token-type'] = String(humanVerification.type || 'captcha');
+            headers['x-pm-human-verification-token'] = String(humanVerification.token);
+        }
         const req = https.request({ host: API_HOST, path: API_PREFIX + path, method, headers, timeout: timeoutMs }, (res) => {
             const chunks = [];
             res.on('data', d => chunks.push(d));
@@ -140,7 +145,12 @@ function srpProofs({ password, salt, modulus, serverEphemeral, version }) {
 function friendlyAuthError(e) {
     if (!(e instanceof ProtonError)) return e;
     if (e.code === 9001) {
-        return new ProtonError('Proton wants a human check (CAPTCHA) before this sign-in. Sign in once at account.proton.me from a browser on this network and try again, or paste a WireGuard configuration instead.', { code: 9001, status: e.status, details: e.details });
+        const d = e.details || {};
+        const captcha = (d.HumanVerificationMethods || []).includes('captcha') && d.HumanVerificationToken;
+        return new ProtonError(captcha
+            ? 'Proton asks for a human check before this sign-in. Complete the CAPTCHA below.'
+            : 'Proton asks for a human check this page cannot show (email or SMS code). Sign in once at account.proton.me and try again, or paste a WireGuard configuration instead.',
+        { code: 9001, status: e.status, details: { captchaToken: captcha || null, methods: d.HumanVerificationMethods || [] } });
     }
     if (e.code === 8002) return new ProtonError('Proton did not accept that email and password.', { code: e.code, status: e.status });
     if (e.code === 5003) return new ProtonError('Proton rejected this client version. Set PROTON_APP_VERSION to a current one, or paste a WireGuard configuration instead.', { code: e.code, status: e.status });
@@ -151,14 +161,14 @@ function friendlyAuthError(e) {
  * Sign in. Resolves { session:{uid, accessToken, refreshToken}, needsTwoFactor }.
  * With `twoFactorCode` the second step is done here too.
  */
-async function login({ username, password, twoFactorCode }) {
+async function login({ username, password, twoFactorCode, humanVerification }) {
     username = String(username || '').trim();
     if (!username || !password) throw new ProtonError('Enter the Proton account email and password.');
     try {
         // The web API hands out an anonymous session first; the sign-in runs inside it.
         const anon = await request('POST', '/auth/v4/sessions', { body: {} });
         const pre = { uid: anon.UID, accessToken: anon.AccessToken };
-        const info = await request('POST', '/core/v4/auth/info', { session: pre, body: { Username: username } });
+        const info = await request('POST', '/core/v4/auth/info', { session: pre, humanVerification, body: { Username: username } });
         const modulus = modulusFromSigned(info.Modulus);
         const proofs = srpProofs({
             password: String(password),
@@ -168,7 +178,7 @@ async function login({ username, password, twoFactorCode }) {
             version: info.Version,
         });
         const auth = await request('POST', '/core/v4/auth', {
-            session: pre,
+            session: pre, humanVerification,
             body: {
                 Username: username,
                 ClientEphemeral: proofs.clientEphemeral.toString('base64'),
@@ -212,6 +222,45 @@ async function logout(session) {
 }
 
 // ---------------------------------------------------------------------------
+// Human check (CAPTCHA). Proton's CAPTCHA page only lets Proton's own sites
+// frame it, so the admin page cannot show it straight from Proton. The server
+// relays Proton's page instead (the same thing a desktop client's web view
+// does): the person signing in solves it in the admin page, and the answer is
+// sent with the next sign-in request. Nothing here solves or skips the check.
+// ---------------------------------------------------------------------------
+
+const CAPTCHA_HOST = process.env.PROTON_CAPTCHA_HOST || 'verify-api.proton.me';
+const CAPTCHA_TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/;
+
+function rawGet(host, path, { headers = {}, timeoutMs = 20000 } = {}) {
+    return new Promise((resolve, reject) => {
+        const req = https.request({ host, path, method: 'GET', timeout: timeoutMs, headers: { 'User-Agent': USER_AGENT, ...headers } }, resolve);
+        req.on('timeout', () => req.destroy(new ProtonError('Proton did not answer in time', { status: 0 })));
+        req.on('error', e => reject(e instanceof ProtonError ? e : new ProtonError(`Could not reach Proton: ${e.message}`, { status: 0 })));
+        req.end();
+    });
+}
+
+/** Proton's CAPTCHA wrapper page for a human-verification token, as HTML text. */
+async function captchaPage(token) {
+    if (!CAPTCHA_TOKEN_RE.test(String(token || ''))) throw new ProtonError('That is not a Proton verification token.');
+    const res = await rawGet(API_HOST, `${API_PREFIX}/core/v4/captcha?Token=${encodeURIComponent(token)}&ForceWebMessaging=1`, { headers: { 'x-pm-appversion': APP_VERSION, Accept: 'text/html' } });
+    const chunks = [];
+    for await (const c of res) chunks.push(c);
+    const html = Buffer.concat(chunks).toString('utf8');
+    if (res.statusCode !== 200 || !/pm_captcha/.test(html)) throw new ProtonError(`Proton did not return its CAPTCHA page (HTTP ${res.statusCode}).`, { status: res.statusCode });
+    return html;
+}
+
+/** One file of the CAPTCHA itself (script, picture, challenge data): the upstream response stream. */
+function captchaAsset(pathAndQuery, reqHeaders = {}) {
+    if (!/^\/captcha\/v1\//.test(pathAndQuery) || /\.\.|[\r\n]/.test(pathAndQuery)) return Promise.reject(new ProtonError('Not a CAPTCHA path.'));
+    const headers = { Accept: reqHeaders.accept || '*/*', Referer: `https://${CAPTCHA_HOST}/captcha/v1/assets/` };
+    if (reqHeaders['accept-language']) headers['Accept-Language'] = reqHeaders['accept-language'];
+    return rawGet(CAPTCHA_HOST, pathAndQuery, { headers });
+}
+
+// ---------------------------------------------------------------------------
 // VPN
 // ---------------------------------------------------------------------------
 
@@ -243,6 +292,6 @@ function registerKey(session, { publicKeyPem, deviceName, persistent = true, fea
 }
 
 module.exports = {
-    ProtonError, request, login, submitTwoFactor, refresh, logout, vpnInfo, logicals, newWireguardKey, registerKey,
+    ProtonError, request, login, submitTwoFactor, captchaPage, captchaAsset, refresh, logout, vpnInfo, logicals, newWireguardKey, registerKey,
     _internals: { pmHash, leToBig, bigToLe, modPow, modulusFromSigned, hashPassword, srpProofs },
 };

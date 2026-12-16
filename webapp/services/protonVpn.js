@@ -191,8 +191,8 @@ async function finishLogin(session, username) {
     return status();
 }
 
-async function login({ username, password, twoFactorCode }) {
-    const r = await api.login({ username, password, twoFactorCode });
+async function login({ username, password, twoFactorCode, humanVerification }) {
+    const r = await api.login({ username, password, twoFactorCode, humanVerification });
     if (r.needsTwoFactor) {
         pendingLogin = { session: r.session, username: String(username).trim(), at: Date.now() };
         return { needsTwoFactor: true, ...status() };

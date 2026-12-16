@@ -7,6 +7,11 @@ import {
     ShieldAlert as ShieldAlertIcon,
     ShieldCheck as ShieldCheckIcon,
     Loader2 as SpinnerIcon,
+    Layers as LayersIcon,
+    Server as ServerIcon,
+    Ban as BanIcon,
+    ChevronDown as ChevronDownIcon,
+    ArrowRight as ArrowRightIcon,
 } from 'lucide-react';
 
 // Phase 5: Tailwind chrome for the Apps tab.
@@ -255,16 +260,85 @@ function NetworkAccessCard() {
     );
 }
 
+const TOR_COLOR = '#8b5cf6';
 const PROTON_GREEN = '#22c55e';
+const IP_COLOR = '#f59e0b';
+const MUTED = 'var(--text-secondary)';
+const LINE = 'var(--border-color, rgba(255,255,255,0.1))';
 const routeName = (r) => (r === 'tor' ? 'Tor' : r === 'proton' ? 'Proton VPN' : 'server IP');
 const inputStyle = { borderColor: 'var(--border-color, rgba(255,255,255,0.15))', background: 'var(--bg-primary, transparent)', color: 'var(--text-primary)' };
+const tint = (color, pct) => `color-mix(in oklab, ${color} ${pct}%, transparent)`;
 
-// Proton VPN: the route between Tor and this server's own IP. Setup is either
-// the Proton account (email + password, two-factor code when the account has
-// one) or a WireGuard configuration from the Proton account page
+function RouteSwitch({ on, color, disabled, onClick, label, title }) {
+    return (
+        <button
+            type="button"
+            role="switch"
+            aria-checked={on}
+            aria-label={label}
+            title={title}
+            disabled={disabled}
+            onClick={(e) => { e.stopPropagation(); onClick(); }}
+            className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
+            style={{ background: on ? color : 'var(--border-color, rgba(255,255,255,0.2))' }}
+        >
+            <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-[22px]' : 'translate-x-[2px]'}`} />
+        </button>
+    );
+}
+
+// One collapsible row of the routing card: icon tile, name, live status, an
+// optional switch, and a body that eases open (.mm-collapse, shared with the
+// My Models sections). Closed by default; the open/closed choice is remembered.
+function RouteSection({ icon: Icon, color, active, title, step, status, statusColor, control, open, onToggle, children }) {
+    return (
+        <div className="rounded-lg border" style={{ borderColor: LINE, background: 'var(--bg-primary, transparent)' }}>
+            <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={open}
+                onClick={onToggle}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } }}
+                className="flex cursor-pointer select-none items-center gap-3 px-3 py-2.5"
+            >
+                <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                    style={{ background: tint(active ? color : '#94a3b8', 14), color: active ? color : MUTED }}
+                >
+                    <Icon size={16} />
+                </span>
+                <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2">
+                        <span className="truncate text-[0.84rem] font-semibold" style={{ color: 'var(--text-primary)' }}>{title}</span>
+                        {step && (
+                            <span className="shrink-0 rounded-full px-1.5 py-px text-[0.62rem] font-medium uppercase tracking-wide" style={{ background: tint('#94a3b8', 14), color: MUTED }}>{step}</span>
+                        )}
+                    </span>
+                    <span className="mt-0.5 flex items-center gap-1.5 text-[0.72rem]" style={{ color: statusColor || MUTED }}>
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: statusColor || '#94a3b8' }} />
+                        <span className="truncate">{status}</span>
+                    </span>
+                </span>
+                {control}
+                <ChevronDownIcon size={16} className="shrink-0 transition-transform" style={{ color: MUTED, transform: open ? 'rotate(180deg)' : 'none' }} />
+            </div>
+            <div className={`mm-collapse ${open ? 'is-open' : ''}`} aria-hidden={!open}>
+                <div className="mm-collapse-inner">
+                    <div className="border-t px-3 py-3 text-[0.75rem] leading-relaxed" style={{ borderColor: LINE, color: MUTED }}>
+                        {children}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+// Proton VPN setup and controls (the body of its section). Setup is either the
+// Proton account (email + password, Proton's CAPTCHA and a two-factor code
+// when asked) or a WireGuard configuration from the Proton account page
 // (services/protonVpn.js; /api/system/proton-vpn*). Module scope on purpose:
 // a component defined inside the card would remount its inputs on every poll.
-function ProtonVpnSection({ st, torOn, saving, saveRoute, reload }) {
+function ProtonVpnBody({ st, saving, saveRoute, reload, onNeedsAttention }) {
     const p = (st && st.proton) || {};
     const [tab, setTab] = useState('account');
     const [username, setUsername] = useState('');
@@ -275,6 +349,10 @@ function ProtonVpnSection({ st, torOn, saving, saveRoute, reload }) {
     const [busy, setBusy] = useState(false);
     const [msg, setMsg] = useState(null);
     const [replace, setReplace] = useState(false);
+    const [captcha, setCaptcha] = useState(null);       // { token } while Proton's human check is shown
+    const [captchaHeight, setCaptchaHeight] = useState(640);
+    const frameRef = React.useRef(null);
+    const signInRef = React.useRef(null);
 
     const call = async (path, method, body) => {
         const r = await fetch(`/api/system/proton-vpn${path}`, {
@@ -283,27 +361,56 @@ function ProtonVpnSection({ st, torOn, saving, saveRoute, reload }) {
             body: body === undefined ? undefined : JSON.stringify(body),
         });
         const d = await r.json().catch(() => ({}));
-        if (!r.ok) { const e = new Error(d.error || `HTTP ${r.status}`); e.humanVerification = !!d.humanVerification; throw e; }
+        if (!r.ok) {
+            const e = new Error(d.error || `HTTP ${r.status}`);
+            e.humanVerification = !!d.humanVerification; e.captchaToken = d.captchaToken || null;
+            throw e;
+        }
         return d;
     };
 
     const finishSetup = async () => {
-        setPassword(''); setCode(''); setNeedCode(false); setConfig(''); setReplace(false);
+        setPassword(''); setCode(''); setNeedCode(false); setConfig(''); setReplace(false); setCaptcha(null);
         setMsg(null);
         await saveRoute({ webRouteProton: true });
     };
 
-    const signIn = async () => {
+    const signIn = async (humanVerification) => {
         setBusy(true); setMsg(null);
         try {
-            const d = await call('/login', 'POST', needCode && !password ? { twoFactorCode: code } : { username, password, twoFactorCode: code || undefined });
+            const body = needCode && !password ? { twoFactorCode: code } : { username, password, twoFactorCode: code || undefined, humanVerification };
+            const d = await call('/login', 'POST', body);
+            setCaptcha(null);
             if (d.needsTwoFactor) { setNeedCode(true); setPassword(''); setMsg({ error: false, text: 'Enter the 6-digit code from your authenticator app.' }); }
             else await finishSetup();
         } catch (e) {
-            setMsg({ error: true, text: e.message });
-            if (e.humanVerification) setTab('config');
+            if (e.humanVerification && e.captchaToken) {
+                setCaptcha({ token: e.captchaToken });
+                setMsg({ error: false, text: humanVerification ? 'Proton asked for the check once more. Please complete it again.' : 'Proton asks for a quick human check. Solve the puzzle and the sign-in continues by itself.' });
+                if (onNeedsAttention) onNeedsAttention();
+            } else {
+                setCaptcha(null);
+                setMsg({ error: true, text: e.message });
+                if (e.humanVerification) setTab('config');
+            }
         } finally { setBusy(false); reload(false); }
     };
+    signInRef.current = signIn;
+
+    // The CAPTCHA frame (served from this server) posts its answer to this window.
+    useEffect(() => {
+        if (!captcha) return undefined;
+        const onMessage = (ev) => {
+            if (ev.origin !== window.location.origin) return;
+            if (!frameRef.current || ev.source !== frameRef.current.contentWindow) return;
+            const d = ev.data || {};
+            if (d.type === 'pm_height' && Number(d.height) > 0) setCaptchaHeight(Math.min(820, Math.max(640, Number(d.height) + 180)));
+            else if (d.type === 'pm_captcha' && typeof d.token === 'string') signInRef.current({ token: d.token, type: 'captcha' });
+            else if (d.type === 'pm_captcha_expired') { setCaptcha(null); setMsg({ error: true, text: 'The check expired. Press Sign in again.' }); }
+        };
+        window.addEventListener('message', onMessage);
+        return () => window.removeEventListener('message', onMessage);
+    }, [captcha]);
 
     const saveConfig = async () => {
         setBusy(true); setMsg(null);
@@ -320,57 +427,26 @@ function ProtonVpnSection({ st, torOn, saving, saveRoute, reload }) {
     };
 
     const on = !!p.enabled;
-    const where = p.server ? `${p.server.name}${p.server.country ? ` · ${p.server.country}` : ''}` : '';
-    const statusText = !p.installed ? 'The VPN tunnel program is not in this image yet — rebuild the webapp image'
-        : !p.configured ? 'Not set up — connect your Proton account below'
-        : !on ? 'Off'
-        : p.ready ? `Connected${where ? ` · ${where}` : ''}${p.exitIp ? ` · exit IP ${p.exitIp}` : ''}`
-        : p.connecting ? `Connecting${where ? ` to ${where}` : ''}…`
-        : (p.lastError || 'Not connected');
-    const statusColor = !on || !p.configured ? 'var(--text-secondary)' : p.ready ? PROTON_GREEN : '#f59e0b';
     const showSetup = !p.configured || replace;
-
+    const isDark = typeof document !== 'undefined' && !/theme-(light|research)(\s|$)/.test(document.documentElement.className);
     return (
-        <div className="mt-4 border-t pt-4" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.1))' }}>
-            <div className="flex items-start justify-between gap-4">
-                <div className="flex items-start gap-3 min-w-0">
-                    <ShieldCheckIcon size={18} className="mt-0.5 shrink-0" style={{ color: on ? PROTON_GREEN : 'var(--text-secondary)' }} />
-                    <div className="min-w-0">
-                        <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                            {torOn ? 'Then Proton VPN' : 'Route web traffic through Proton VPN'}
-                        </div>
-                        <div className="mt-0.5 text-[0.78rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                            {torOn
-                                ? 'Used only for a site where Tor failed or was refused. This server\'s own IP comes after it.'
-                                : 'Tor is off, so web tools use your Proton VPN connection first. This server\'s own IP comes after it.'}
-                        </div>
-                        <div className="mt-1.5 text-[0.75rem] font-medium" style={{ color: statusColor }}>{statusText}</div>
-                        {on && p.ready && p.lastError && <div className="text-[0.72rem]" style={{ color: 'var(--text-secondary)' }}>{p.lastError}</div>}
-                    </div>
-                </div>
-                <button
-                    type="button"
-                    role="switch"
-                    aria-checked={on}
-                    aria-label="Proton VPN"
-                    disabled={!st || saving || busy || (!on && !p.configured)}
-                    onClick={() => saveRoute({ webRouteProton: !on })}
-                    title={!p.configured ? 'Connect your Proton account first' : on ? 'Turn Proton VPN off' : 'Turn Proton VPN on'}
-                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
-                    style={{ background: on ? PROTON_GREEN : 'var(--border-color, rgba(255,255,255,0.2))' }}
-                >
-                    <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-[22px]' : 'translate-x-[2px]'}`} />
-                </button>
+        <div className="space-y-3">
+            <div>
+                Used only for a site where Tor failed or was refused (or first, while Tor is off). This server's own IP comes after it.
+                The connection is a WireGuard tunnel inside the app: only web tool traffic uses it, nothing else on this server changes.
             </div>
 
             {p.configured && !replace && (
-                <div className="mt-3 ml-[30px] space-y-2 text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>
-                    <div>
-                        <span style={{ color: 'var(--text-primary)' }}>{p.source === 'account' ? (p.account || 'Proton account') : 'WireGuard configuration'}</span>
-                        {p.plan && p.source === 'account' ? ` · ${p.plan}` : ''}
-                        {p.needsSignIn ? ' · the Proton session has ended; the connection keeps working, sign in again to change servers' : ''}
+                <>
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
+                        <Fact label="Connected with">{p.source === 'account' ? (p.account || 'Proton account') : 'WireGuard configuration'}</Fact>
+                        <Fact label="Server">{p.server ? `${p.server.name}${p.server.country ? ` · ${p.server.country}` : ''}` : '—'}</Fact>
+                        <Fact label="Exit IP">{p.exitIp || '—'}</Fact>
+                        <Fact label="Plan">{p.source === 'account' ? (p.plan || '—') : '—'}</Fact>
                     </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    {p.needsSignIn && <div>The Proton session has ended. The connection keeps working; sign in again to change servers.</div>}
+                    {on && !p.ready && p.lastError && <div style={{ color: IP_COLOR }}>{p.lastError}</div>}
+                    <div className="flex flex-wrap items-center gap-2">
                         {p.source === 'account' && (p.countries || []).length > 0 && (
                             <label className="flex items-center gap-1.5">
                                 Country
@@ -378,7 +454,7 @@ function ProtonVpnSection({ st, torOn, saving, saveRoute, reload }) {
                                     value={p.country || ''}
                                     disabled={busy}
                                     onChange={(e) => act('/country', 'POST', { country: e.target.value })}
-                                    className="rounded border px-1.5 py-0.5 text-[0.75rem]"
+                                    className="rounded border px-1.5 py-1 text-[0.75rem]"
                                     style={inputStyle}
                                 >
                                     <option value="">Fastest available</option>
@@ -386,98 +462,144 @@ function ProtonVpnSection({ st, torOn, saving, saveRoute, reload }) {
                                 </select>
                             </label>
                         )}
-                        {on && p.source === 'account' && <button type="button" className="underline" disabled={busy} onClick={() => act('/reconnect', 'POST', {})}>Switch server</button>}
-                        {on && p.ready && <button type="button" className="underline" disabled={busy} onClick={() => act('/check', 'POST', {})}>Check exit IP</button>}
-                        <button type="button" className="underline" disabled={busy} onClick={() => { setReplace(true); setMsg(null); }}>Change account</button>
-                        <button type="button" className="underline" disabled={busy} onClick={() => act('', 'DELETE')}>Remove</button>
+                        {on && p.source === 'account' && <GhostButton disabled={busy} onClick={() => act('/reconnect', 'POST', {})}>Switch server</GhostButton>}
+                        {on && p.ready && <GhostButton disabled={busy} onClick={() => act('/check', 'POST', {})}>Check exit IP</GhostButton>}
+                        <GhostButton disabled={busy} onClick={() => { setReplace(true); setMsg(null); }}>Change account</GhostButton>
+                        <GhostButton disabled={busy} danger onClick={() => act('', 'DELETE')}>Remove</GhostButton>
                     </div>
-                </div>
+                </>
             )}
 
             {showSetup && (
-                <div className="mt-3 ml-[30px]">
-                    <div className="inline-flex rounded border text-[0.75rem]" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))' }}>
+                <div>
+                    <div className="inline-flex overflow-hidden rounded-md border text-[0.75rem]" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))' }}>
                         {[['account', 'Proton account'], ['config', 'WireGuard configuration']].map(([id, label]) => (
                             <button
                                 key={id}
                                 type="button"
-                                onClick={() => { setTab(id); }}
-                                className="px-3 py-1"
-                                style={tab === id ? { background: PROTON_GREEN, color: '#fff' } : { color: 'var(--text-secondary)' }}
+                                onClick={() => { setTab(id); setMsg(null); }}
+                                className="px-3 py-1.5"
+                                style={tab === id ? { background: PROTON_GREEN, color: '#fff' } : { color: MUTED }}
                             >
                                 {label}
                             </button>
                         ))}
                     </div>
                     {tab === 'account' ? (
-                        <form className="mt-2 space-y-2" onSubmit={(e) => { e.preventDefault(); signIn(); }}>
-                            <div className="text-[0.72rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        <form className="mt-2.5 space-y-2.5" onSubmit={(e) => { e.preventDefault(); signIn(); }}>
+                            <div>
                                 Your password is sent to Proton for this sign-in only and is not saved here. What is kept (encrypted, on this server) is
                                 the session and a WireGuard key registered on your account.
                             </div>
                             {!needCode && (
                                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                     <input type="text" autoComplete="username" placeholder="Proton email or username" value={username} onChange={(e) => setUsername(e.target.value)}
-                                        className="rounded border px-2 py-1.5 text-[0.8rem]" style={inputStyle} />
+                                        disabled={!!captcha} className="rounded border px-2 py-1.5 text-[0.8rem] disabled:opacity-60" style={inputStyle} />
                                     <input type="password" autoComplete="current-password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)}
-                                        className="rounded border px-2 py-1.5 text-[0.8rem]" style={inputStyle} />
+                                        disabled={!!captcha} className="rounded border px-2 py-1.5 text-[0.8rem] disabled:opacity-60" style={inputStyle} />
                                 </div>
                             )}
                             {needCode && (
                                 <input type="text" inputMode="numeric" autoComplete="one-time-code" placeholder="Two-factor code" value={code} onChange={(e) => setCode(e.target.value)}
                                     className="w-44 rounded border px-2 py-1.5 text-[0.8rem]" style={inputStyle} />
                             )}
-                            <div className="flex flex-wrap items-center gap-3">
-                                <button type="submit" disabled={busy || (needCode ? !code : (!username || !password))}
-                                    className="rounded px-3 py-1 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: PROTON_GREEN, color: '#fff' }}>
-                                    {busy ? 'Signing in…' : needCode ? 'Confirm code' : 'Sign in and connect'}
-                                </button>
-                                {replace && <button type="button" className="text-[0.72rem] underline" style={{ color: 'var(--text-secondary)' }} onClick={() => { setReplace(false); setMsg(null); }}>Cancel</button>}
-                            </div>
+                            {captcha && (
+                                <div className="overflow-hidden rounded-lg border" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))' }}>
+                                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-[0.72rem]" style={{ background: tint(PROTON_GREEN, 10), color: 'var(--text-primary)' }}>
+                                        <span>Proton human check — solve it to continue signing in</span>
+                                        <button type="button" className="underline" style={{ color: MUTED }} onClick={() => { setCaptcha(null); setMsg(null); }}>Cancel</button>
+                                    </div>
+                                    <iframe
+                                        ref={frameRef}
+                                        title="Proton human verification"
+                                        src={`/api/system/proton-vpn/captcha?token=${encodeURIComponent(captcha.token)}${isDark ? '&dark=1' : ''}`}
+                                        style={{ display: 'block', width: '100%', height: captchaHeight, border: 0, background: isDark ? '#1c1b24' : '#fff' }}
+                                    />
+                                </div>
+                            )}
+                            {!captcha && (
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button type="submit" disabled={busy || (needCode ? !code : (!username || !password))}
+                                        className="rounded-md px-3 py-1.5 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: PROTON_GREEN, color: '#fff' }}>
+                                        {busy ? 'Signing in…' : needCode ? 'Confirm code' : 'Sign in and connect'}
+                                    </button>
+                                    {replace && <GhostButton onClick={() => { setReplace(false); setMsg(null); }}>Cancel</GhostButton>}
+                                </div>
+                            )}
                         </form>
                     ) : (
-                        <div className="mt-2 space-y-2">
-                            <div className="text-[0.72rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                        <div className="mt-2.5 space-y-2.5">
+                            <div>
                                 In your Proton account open <span style={{ color: 'var(--text-primary)' }}>account.protonvpn.com → Downloads → WireGuard configuration</span>,
                                 choose platform <span style={{ color: 'var(--text-primary)' }}>Router</span> (or GNU/Linux), pick a server, press Create, and paste the text here.
-                                Works for every account, including ones Proton asks to pass a CAPTCHA at sign-in.
                             </div>
                             <textarea value={config} onChange={(e) => setConfig(e.target.value)} rows={7} spellCheck={false}
                                 placeholder={'[Interface]\nPrivateKey = …\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = …\nEndpoint = …:51820'}
                                 className="w-full rounded border p-2 font-mono text-[0.75rem]" style={inputStyle} />
-                            <div className="flex flex-wrap items-center gap-3">
+                            <div className="flex flex-wrap items-center gap-2">
                                 <button type="button" onClick={saveConfig} disabled={busy || !/\[Interface\]/i.test(config)}
-                                    className="rounded px-3 py-1 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: PROTON_GREEN, color: '#fff' }}>
+                                    className="rounded-md px-3 py-1.5 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: PROTON_GREEN, color: '#fff' }}>
                                     {busy ? 'Saving…' : 'Save and connect'}
                                 </button>
-                                {replace && <button type="button" className="text-[0.72rem] underline" style={{ color: 'var(--text-secondary)' }} onClick={() => { setReplace(false); setMsg(null); }}>Cancel</button>}
+                                {replace && <GhostButton onClick={() => { setReplace(false); setMsg(null); }}>Cancel</GhostButton>}
                             </div>
                         </div>
                     )}
                 </div>
             )}
-            {msg && (
-                <div className="mt-2 ml-[30px] text-[0.72rem] leading-relaxed" style={{ color: msg.error ? '#ef4444' : 'var(--text-secondary)' }}>{msg.text}</div>
-            )}
+            {msg && <div style={{ color: msg.error ? '#ef4444' : 'var(--text-primary)' }}>{msg.text}</div>}
         </div>
     );
 }
 
-// Web traffic routing: Tor and Proton VPN switches (order Tor -> Proton VPN ->
-// this server's own IP), the own-IP fallback, live state and the sites that
-// were moved to a later route (services/webRoute.js; GET /api/system/web-route).
+function Fact({ label, children }) {
+    return (
+        <div className="min-w-0">
+            <div className="text-[0.65rem] font-medium uppercase tracking-wide" style={{ color: MUTED }}>{label}</div>
+            <div className="truncate text-[0.78rem]" style={{ color: 'var(--text-primary)' }}>{children}</div>
+        </div>
+    );
+}
+
+function GhostButton({ children, onClick, disabled, danger }) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            disabled={disabled}
+            className="rounded-md border px-2.5 py-1 text-[0.72rem] font-medium transition-colors disabled:opacity-50"
+            style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))', color: danger ? '#ef4444' : 'var(--text-primary)' }}
+        >
+            {children}
+        </button>
+    );
+}
+
+const ROUTE_SECTIONS_KEY = 'appsRouteSections';
+
+// Web traffic routing: Tor and Proton VPN (order Tor -> Proton VPN -> this
+// server's own IP), the own-IP last resort, the sites moved to a later route
+// and the blocklist. Every part is a collapsible section, closed by default
+// (services/webRoute.js; GET /api/system/web-route).
 function TorRoutingCard() {
-    const [mode, setMode] = useState(null);
     const [st, setSt] = useState(null);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
-    const [showSites, setShowSites] = useState(false);
-    // Blocklist: sites that go through Tor only and never fall back to this
-    // server's own IP (domains, IPs, IPv4 CIDR ranges; one per line).
+    const [open, setOpen] = useState(() => {
+        try { return JSON.parse(localStorage.getItem(ROUTE_SECTIONS_KEY) || '{}') || {}; } catch (_) { return {}; }
+    });
+    // Blocklist: sites that go through Tor / Proton VPN only and never fall back
+    // to this server's own IP (domains, IPs, IPv4 CIDR ranges; one per line).
     const [listText, setListText] = useState('');
     const [listSaved, setListSaved] = useState('');
     const [listMsg, setListMsg] = useState(null);
     const [listSaving, setListSaving] = useState(false);
+
+    const toggle = (id, force) => setOpen(prev => {
+        const next = { ...prev, [id]: force === undefined ? !prev[id] : force };
+        try { localStorage.setItem(ROUTE_SECTIONS_KEY, JSON.stringify(next)); } catch (_) { /* private mode */ }
+        return next;
+    });
 
     useEffect(() => {
         let cancelled = false;
@@ -521,9 +643,8 @@ function TorRoutingCard() {
         try {
             const r = await fetch(`/api/system/web-route${checkExit ? '?checkExit=1' : ''}`, { credentials: 'include' });
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const d = await r.json();
-            setSt(d);
-            setMode(d.mode);
+            setSt(await r.json());
+            setError(null);
         } catch (e) { setError(e.message); }
     }, []);
 
@@ -545,7 +666,6 @@ function TorRoutingCard() {
             });
             const d = await r.json().catch(() => ({}));
             if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-            setMode(d.webRouteMode);
             await load(false);
         } catch (e) {
             setError(e.message || 'Failed to save');
@@ -563,137 +683,176 @@ function TorRoutingCard() {
 
     const tor = (st && st.tor) || {};
     const proton = (st && st.proton) || {};
-    const on = !!tor.enabled;
-    const anyPrivate = on || !!proton.enabled;
+    const torOn = !!tor.enabled;
+    const protonOn = !!proton.enabled;
+    const anyPrivate = torOn || protonOn;
     const fallback = !st || st.directFallback !== false;
     const refused = (st && st.refused) || [];
     const stats = (st && st.stats) || {};
-    const statusText = !on ? (proton.enabled ? 'Off — Proton VPN is the first route' : 'Off — web tools connect from this server\'s own IP')
-        : !tor.installed ? 'Tor is not installed in this image — rebuild the webapp image'
+    const blockCount = listSaved.split('\n').filter(l => l.trim()).length;
+
+    const torStatus = !st ? 'Loading…' : !torOn ? 'Off'
+        : !tor.installed ? 'Not installed in this image — rebuild the webapp image'
         : tor.ready ? `Connected${tor.exitIp ? ` · exit IP ${tor.exitIp}` : ''}`
         : tor.running ? `Starting… ${tor.bootstrap || 0}%` : 'Not running';
-    const statusColor = !on ? 'var(--text-secondary)' : tor.ready ? '#22c55e' : '#f59e0b';
+    const torColor = !torOn ? undefined : tor.ready ? PROTON_GREEN : IP_COLOR;
+
+    const protonWhere = proton.server ? `${proton.server.name}${proton.server.country ? ` · ${proton.server.country}` : ''}` : '';
+    const protonStatus = !st ? 'Loading…'
+        : !proton.installed ? 'Tunnel program missing in this image — rebuild the webapp image'
+        : !proton.configured ? 'Not set up — open to connect your Proton account'
+        : !protonOn ? 'Off'
+        : proton.ready ? `Connected${protonWhere ? ` · ${protonWhere}` : ''}${proton.exitIp ? ` · exit IP ${proton.exitIp}` : ''}`
+        : proton.connecting ? `Connecting${protonWhere ? ` to ${protonWhere}` : ''}…`
+        : (proton.lastError || 'Not connected');
+    const protonColor = !protonOn || !proton.configured ? undefined : proton.ready ? PROTON_GREEN : IP_COLOR;
+
+    const ipIsOnlyRoute = !anyPrivate;
+    const ipStatus = !st ? 'Loading…'
+        : ipIsOnlyRoute ? 'In use for everything — Tor and Proton VPN are off'
+        : fallback ? `Last resort · ${refused.filter(r => r.route === (protonOn ? 'proton' : 'tor')).length} site${refused.filter(r => r.route === (protonOn ? 'proton' : 'tor')).length === 1 ? '' : 's'} using it now`
+        : 'Never used — sites that refuse the routes above fail';
+    const steps = [torOn && 'tor', protonOn && 'proton', (fallback || ipIsOnlyRoute) && 'direct'].filter(Boolean);
+    const stepOf = (id) => { const i = steps.indexOf(id); return i < 0 ? null : i === 0 ? '1st' : i === 1 ? '2nd' : '3rd'; };
+    const chipColor = { tor: TOR_COLOR, proton: PROTON_GREEN, direct: IP_COLOR };
+    const chipDot = { tor: tor.ready ? PROTON_GREEN : IP_COLOR, proton: proton.ready ? PROTON_GREEN : IP_COLOR, direct: PROTON_GREEN };
 
     return (
-        <div
-            className="rounded-lg border p-4"
-            style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.1))', background: 'var(--bg-secondary, rgba(255,255,255,0.02))' }}
-        >
-            <div className="flex items-start justify-between gap-4">
-                <div className="flex items-start gap-3 min-w-0">
-                    <ShieldAlertIcon size={18} className="mt-0.5 shrink-0" style={{ color: on ? '#8b5cf6' : 'var(--text-secondary)' }} />
+        <div className="rounded-lg border p-4" style={{ borderColor: LINE, background: 'var(--bg-secondary, rgba(255,255,255,0.02))' }}>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 items-start gap-3">
+                    <ShieldAlertIcon size={18} className="mt-0.5 shrink-0" style={{ color: anyPrivate ? TOR_COLOR : MUTED }} />
                     <div className="min-w-0">
-                        <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                            Route web traffic through Tor
+                        <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Web traffic routing</div>
+                        <div className="mt-0.5 text-[0.78rem] leading-relaxed" style={{ color: MUTED }}>
+                            How web searches, page reads, the browser agent and sandbox downloads leave this server. A site moves to the next
+                            step only after the one before failed or was refused.
                         </div>
-                        <div className="mt-0.5 text-[0.78rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                            Web searches, page reads, the browser agent and sandbox downloads leave through Tor instead of
-                            this server's own IP. Model downloads, package installs and chat delivery (Telegram/Slack)
-                            always connect directly.
-                        </div>
-                        <div className="mt-1.5 text-[0.75rem] font-medium" style={{ color: statusColor }}>{statusText}</div>
                     </div>
                 </div>
-                <button
-                    type="button"
-                    role="switch"
-                    aria-checked={on}
-                    disabled={mode === null || saving}
-                    onClick={() => save({ webRouteTor: !on })}
-                    title={on ? 'Turn Tor off' : 'Turn Tor on'}
-                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
-                    style={{ background: on ? '#8b5cf6' : 'var(--border-color, rgba(255,255,255,0.2))' }}
-                >
-                    <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-[22px]' : 'translate-x-[2px]'}`} />
-                </button>
+                {saving && <SpinnerIcon size={14} className="mt-1 animate-spin" style={{ color: MUTED }} />}
             </div>
-            <ProtonVpnSection st={st} torOn={on} saving={saving} saveRoute={save} reload={load} />
-            {anyPrivate && (
-                <div className="mt-4 ml-[30px] space-y-2 border-t pt-3" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.1))' }}>
-                    <label className="flex items-start gap-2 text-[0.78rem] cursor-pointer" style={{ color: 'var(--text-primary)' }}>
-                        <input
-                            type="checkbox"
-                            className="mt-0.5"
-                            checked={fallback}
-                            disabled={saving}
-                            onChange={(e) => save({ webRouteDirectFallback: e.target.checked })}
-                        />
-                        <span>
-                            Last resort: this server's own IP
-                            <span className="block text-[0.72rem]" style={{ color: 'var(--text-secondary)' }}>
-                                Order: {[on && 'Tor', proton.enabled && 'Proton VPN', fallback && 'server IP'].filter(Boolean).join(' → ')}.
-                                A site moves to the next step only after the one before failed or was refused, and stays there for 6 hours.
-                                Off = those sites fail instead of being read from your IP.
-                            </span>
+
+            <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Route order">
+                {steps.map((id, i) => (
+                    <React.Fragment key={id}>
+                        {i > 0 && <ArrowRightIcon size={13} style={{ color: MUTED }} />}
+                        <span
+                            className="inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-[0.72rem] font-medium"
+                            style={{ color: chipColor[id], borderColor: tint(chipColor[id], 35), background: tint(chipColor[id], 10) }}
+                        >
+                            <span className="h-1.5 w-1.5 rounded-full" style={{ background: chipDot[id] }} />
+                            {id === 'direct' ? 'Server IP' : routeName(id)}
                         </span>
-                    </label>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.72rem]" style={{ color: 'var(--text-secondary)' }}>
-                        <span>{stats.tor || 0} connections via Tor · {stats.proton || 0} via Proton VPN · {stats.direct || 0} direct</span>
-                        <button type="button" className="underline" onClick={() => setShowSites(v => !v)}>
-                            {refused.length} site{refused.length === 1 ? '' : 's'} moved to a later route
-                        </button>
-                        {on && tor.ready && (
-                            <button type="button" className="underline" onClick={() => load(true)}>Check Tor exit IP</button>
+                    </React.Fragment>
+                ))}
+                <span className="ml-1 text-[0.72rem]" style={{ color: MUTED }}>
+                    {stats.tor || 0} via Tor · {stats.proton || 0} via Proton VPN · {stats.direct || 0} direct
+                </span>
+            </div>
+
+            <div className="mt-3 space-y-2">
+                <RouteSection
+                    icon={LayersIcon} color={TOR_COLOR} active={torOn} title="Tor" step={stepOf('tor')}
+                    status={torStatus} statusColor={torColor}
+                    open={!!open.tor} onToggle={() => toggle('tor')}
+                    control={<RouteSwitch on={torOn} color={TOR_COLOR} disabled={!st || saving} label="Tor" title={torOn ? 'Turn Tor off' : 'Turn Tor on'} onClick={() => save({ webRouteTor: !torOn })} />}
+                >
+                    <div className="space-y-2.5">
+                        <div>
+                            The first route. Traffic leaves through the Tor network (US exits preferred), so sites see a Tor address instead of
+                            this server's. Model downloads, package installs and chat delivery (Telegram/Slack) always connect directly.
+                        </div>
+                        {torOn && (
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span>Exit IP <span style={{ color: 'var(--text-primary)' }}>{tor.exitIp || '—'}</span></span>
+                                {tor.ready && <GhostButton onClick={() => load(true)}>Check exit IP</GhostButton>}
+                            </div>
                         )}
                     </div>
-                    {showSites && (
-                        <div className="rounded border p-2 text-[0.72rem] max-h-48 overflow-auto" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.1))', color: 'var(--text-secondary)' }}>
-                            {refused.length === 0 ? 'No site has refused a route yet.' : (
-                                <>
+                </RouteSection>
+
+                <RouteSection
+                    icon={ShieldCheckIcon} color={PROTON_GREEN} active={protonOn} title="Proton VPN" step={stepOf('proton')}
+                    status={protonStatus} statusColor={protonColor}
+                    open={!!open.proton} onToggle={() => toggle('proton')}
+                    control={<RouteSwitch on={protonOn} color={PROTON_GREEN} disabled={!st || saving || (!protonOn && !proton.configured)} label="Proton VPN"
+                        title={!proton.configured ? 'Connect your Proton account first' : protonOn ? 'Turn Proton VPN off' : 'Turn Proton VPN on'}
+                        onClick={() => save({ webRouteProton: !protonOn })} />}
+                >
+                    <ProtonVpnBody st={st} saving={saving} saveRoute={save} reload={load} onNeedsAttention={() => toggle('proton', true)} />
+                </RouteSection>
+
+                <RouteSection
+                    icon={ServerIcon} color={IP_COLOR} active={fallback || ipIsOnlyRoute} title="This server's own IP" step={stepOf('direct')}
+                    status={ipStatus} statusColor={ipIsOnlyRoute ? IP_COLOR : undefined}
+                    open={!!open.direct} onToggle={() => toggle('direct')}
+                    control={anyPrivate
+                        ? <RouteSwitch on={fallback} color={IP_COLOR} disabled={!st || saving} label="Fall back to this server's own IP"
+                            title={fallback ? 'Stop falling back to this server\'s own IP' : 'Allow this server\'s own IP as the last resort'}
+                            onClick={() => save({ webRouteDirectFallback: !fallback })} />
+                        : null}
+                >
+                    <div className="space-y-2.5">
+                        <div>
+                            The last resort. A site that refused every route above is read from your own address for 6 hours, then tried from the top again.
+                            Off = those sites fail instead of seeing your IP.
+                        </div>
+                        {refused.length === 0 ? <div>No site has refused a route yet.</div> : (
+                            <div>
+                                <div className="mb-1 text-[0.65rem] font-medium uppercase tracking-wide">Sites moved to a later route</div>
+                                <div className="max-h-48 overflow-auto rounded-md border" style={{ borderColor: LINE }}>
                                     {refused.map(r => (
-                                        <div key={`${r.route}|${r.site}`} className="flex justify-between gap-3 py-0.5">
-                                            <span style={{ color: 'var(--text-primary)' }}>{r.site}</span>
-                                            <span className="truncate">refused {routeName(r.route)} · {r.reason}</span>
+                                        <div key={`${r.route}|${r.site}`} className="flex items-center justify-between gap-3 border-b px-2 py-1 last:border-b-0" style={{ borderColor: LINE }}>
+                                            <span className="truncate" style={{ color: 'var(--text-primary)' }}>{r.site}</span>
+                                            <span className="shrink-0 truncate">refused {routeName(r.route)} · {r.reason}</span>
                                         </div>
                                     ))}
-                                    <button type="button" className="mt-1 underline" onClick={clearSites}>Start them all from the first route again</button>
-                                </>
-                            )}
+                                </div>
+                                <div className="mt-2"><GhostButton onClick={clearSites}>Start them all from the first route again</GhostButton></div>
+                            </div>
+                        )}
+                    </div>
+                </RouteSection>
+
+                <RouteSection
+                    icon={BanIcon} color="#ef4444" active={blockCount > 0} title="Never from this server's IP"
+                    status={blockCount ? `${blockCount} site${blockCount === 1 ? '' : 's'} listed${stats.noFallbackRefused ? ` · ${stats.noFallbackRefused} connection${stats.noFallbackRefused === 1 ? '' : 's'} refused` : ''}` : 'No sites listed'}
+                    open={!!open.block} onToggle={() => toggle('block')}
+                >
+                    <div className="space-y-2">
+                        <div>
+                            One domain, IP address or IPv4 range (e.g. <code>example.com</code>, <code>203.0.113.7</code>, <code>198.51.100.0/24</code>) per line.
+                            These go through Tor and Proton VPN only: if those are refused or fail there is no fallback to your IP, and while both are off
+                            they are not contacted at all. A domain covers its subdomains.
                         </div>
-                    )}
-                </div>
-            )}
-            <div className="mt-3 ml-[30px]">
-                <div className="text-[0.78rem] font-medium" style={{ color: 'var(--text-primary)' }}>
-                    Blocklist — never use this server's IP for these sites
-                </div>
-                <div className="mt-0.5 text-[0.72rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    One domain, IP address or IPv4 range (e.g. <code>example.com</code>, <code>203.0.113.7</code>, <code>198.51.100.0/24</code>) per line.
-                    These go through Tor and Proton VPN only: if those are refused or fail there is no fallback to your IP, and while both are off they are not contacted at all.
-                    A domain covers its subdomains.
-                </div>
-                <textarea
-                    value={listText}
-                    onChange={(e) => setListText(e.target.value)}
-                    rows={Math.min(10, Math.max(3, listText.split('\n').length + 1))}
-                    spellCheck={false}
-                    placeholder={'example.com\n203.0.113.7\n198.51.100.0/24'}
-                    className="mt-2 w-full rounded border p-2 font-mono text-[0.75rem]"
-                    style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))', background: 'var(--bg-primary, transparent)', color: 'var(--text-primary)' }}
-                />
-                <div className="mt-1.5 flex flex-wrap items-center gap-3">
-                    <button
-                        type="button"
-                        onClick={saveList}
-                        disabled={listSaving || listText === listSaved}
-                        className="rounded px-3 py-1 text-[0.75rem] font-medium disabled:opacity-50"
-                        style={{ background: '#8b5cf6', color: '#fff' }}
-                    >
-                        {listSaving ? 'Saving…' : 'Save blocklist'}
-                    </button>
-                    {listMsg && (
-                        <span className="text-[0.72rem]" style={{ color: listMsg.error ? '#ef4444' : 'var(--text-secondary)' }}>{listMsg.text}</span>
-                    )}
-                    {!!stats.noFallbackRefused && (
-                        <span className="text-[0.72rem]" style={{ color: 'var(--text-secondary)' }}>{stats.noFallbackRefused} connection{stats.noFallbackRefused === 1 ? '' : 's'} refused so far</span>
-                    )}
-                </div>
+                        <textarea
+                            value={listText}
+                            onChange={(e) => setListText(e.target.value)}
+                            rows={Math.min(10, Math.max(3, listText.split('\n').length + 1))}
+                            spellCheck={false}
+                            placeholder={'example.com\n203.0.113.7\n198.51.100.0/24'}
+                            className="w-full rounded border p-2 font-mono text-[0.75rem]"
+                            style={inputStyle}
+                        />
+                        <div className="flex flex-wrap items-center gap-3">
+                            <button
+                                type="button"
+                                onClick={saveList}
+                                disabled={listSaving || listText === listSaved}
+                                className="rounded-md px-3 py-1.5 text-[0.75rem] font-medium disabled:opacity-50"
+                                style={{ background: TOR_COLOR, color: '#fff' }}
+                            >
+                                {listSaving ? 'Saving…' : 'Save list'}
+                            </button>
+                            {listMsg && <span style={{ color: listMsg.error ? '#ef4444' : MUTED }}>{listMsg.text}</span>}
+                        </div>
+                    </div>
+                </RouteSection>
             </div>
-            {(saving || error) && (
-                <div className="mt-2 flex items-center gap-1.5 text-[0.72rem]" style={{ color: error ? '#ef4444' : 'var(--text-secondary)' }}>
-                    {saving && <SpinnerIcon size={12} className="animate-spin" />}
-                    {error ? `Couldn't load or save: ${error}` : 'Saving…'}
-                </div>
+
+            {error && (
+                <div className="mt-2 text-[0.72rem]" style={{ color: '#ef4444' }}>Couldn't load or save: {error}</div>
             )}
         </div>
     );
