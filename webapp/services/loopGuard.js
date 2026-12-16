@@ -1063,11 +1063,20 @@ const DUP_TOOL_RULES = [
     [/\b(?:import|from)\s+capstone\b|\bcapstone\.Cs\s*\(|\bCs\s*\(\s*CS_ARCH_|subprocess\.[a-z_]+\([^)]*\bobjdump\b|["']objdump["']\s*,/, 'disassemble',
         'disassemble machine code'],
     // Decompilation / scripted radare2
-    [/\b(?:import|from)\s+r2pipe\b|\br2pipe\.open\s*\(|\br2ghidra\b/, 'decompile',
-        'analyze a binary with radare2 (disassemble/decompile do this directly)'],
-    // UPX unpack
-    [/subprocess\.[a-z_]+\([^)]*\bupx\b|["']upx["']\s*,\s*["']-d["']|\bupx\s+-d\b/, 'unpack_upx',
-        'unpack a UPX-packed executable'],
+    [/\b(?:import|from)\s+r2pipe\b|\br2pipe\.open\s*\(|\br2ghidra\b|["'](?:r2|radare2|rabin2|rasm2)["']\s*,|\b(?:r2|radare2)\s+-[A-Za-z0-9]+\b|\bpdg\b[^\n]{0,40}["']/, 'decompile',
+        'analyze a binary with radare2 (decompile and disassemble do this directly, find functions in stripped and Go files, and cache the analysis; a hand-run `r2 -A` on a large file times out)'],
+    // Managed-code decompilers and bytecode
+    [/["'](?:jadx|ilspycmd|pycdc|pycdas|cfr|procyon|uncompyle6|decompyle3|monodis|apktool|dex2jar|d2j-dex2jar)["']\s*,|\b(?:jadx|ilspycmd|pycdc|uncompyle6|decompyle3)\s+[-\/\w]|\b(?:import|from)\s+(?:uncompyle6|decompyle3|xdis|dnfile|androguard)\b/, 'decompile',
+        'decompile .NET / Java / Android / Python bytecode (decompile picks the engine from the file and returns source)'],
+    // Packed / bundled executables
+    [/subprocess\.[a-z_]+\([^)]*\bupx\b|["']upx["']\s*,\s*["']-d["']|\bupx\s+-d\b|\bpyinstxtractor\b|\bpyi-archive_viewer\b|\bautoit[-_]?ripper\b/, 'unpack_binary',
+        'unpack a packed or bundled executable (UPX incl. altered headers, PyInstaller, AutoIt, appended payloads)'],
+    // Raw byte views
+    [/["'](?:xxd|hexdump)["']\s*,|\b(?:xxd|hexdump)\s+-|\bbinascii\.hexlify\s*\(\s*(?:open|data|buf|f\.read)/, 'hex_dump',
+        'show the bytes of a file (hex_dump reads by file offset or by memory address)'],
+    // Header / symbol inspection from the shell
+    [/["'](?:readelf|nm)["']\s*,\s*["']-|\b(?:readelf|rabin2)\s+-[A-Za-z]+\b/, 'binary_info',
+        "read a compiled binary's format, sections, imports and packer"],
     // PDF text extraction
     [/\b(?:import|from)\s+(?:PyPDF2|pypdf|pdfplumber)\b|\bPdfReader\s*\(|\bPdfFileReader\s*\(|\bpdfplumber\.open\s*\(|\b(?:import|from)\s+fitz\b/, 'read_pdf',
         'extract text from a PDF'],

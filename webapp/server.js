@@ -20050,6 +20050,14 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
             const isEvtx = /\.evtx$/i.test(String(filename || ''));
             const isPcap = /\.pcap(?:ng)?$/i.test(String(filename || ''));
             const onDisk = `/workspace/uploads/${sanitizeUploadName(filename)}`;
+            // Executables and bytecode (by content, then by name): the
+            // analysis tools read them directly — binary_info first.
+            const head4 = buffer.subarray(0, 4);
+            const isProgram = (head4[0] === 0x7f && head4[1] === 0x45 && head4[2] === 0x4c && head4[3] === 0x46)        // ELF
+                || (head4[0] === 0x4d && head4[1] === 0x5a)                                                           // MZ / PE / .NET
+                || [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe].includes(buffer.length >= 4 ? buffer.readUInt32BE(0) : 0)
+                || head4.toString('latin1') === 'dex\n'
+                || /\.(exe|dll|sys|scr|ocx|cpl|elf|so|dylib|ko|efi|apk|jar|dex|class|pyc|pyd)$/i.test(String(filename || ''));
             // Name the parser that is ALREADY in the sandbox: without this the
             // model web-searched for one and pip-installed inside its script.
             const hint = isAudio
@@ -20060,7 +20068,9 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                         ? `Parse with run_python — the parsers are preinstalled, do NOT pip install: \`from evtx import PyEvtxParser; import json; recs=[json.loads(r["data"]) for r in PyEvtxParser("${onDisk}").records_json()]\` (each record's Event.System has EventID/TimeCreated/Provider; Event.EventData holds the fields). python-evtx (\`import Evtx.Evtx\`) is also available. Use the path EXACTLY as written above.`
                         : isPcap
                             ? `Parse with run_python — dpkt is preinstalled (dpkt.pcap.Reader / dpkt.pcapng.Reader). Use the path EXACTLY as written above.`
-                            : `Read with run_python (open(..., 'rb')) or other sandbox skills. Use the path EXACTLY as written above.`;
+                            : isProgram
+                                ? `This is a program file. Start with binary_info(path="${onDisk}") — it says what it is (format, compiler/language, packer) and which tool to use next: unpack_binary if it is packed, decompile for its code (native, .NET, Java/Android, Python), extract_strings for its text. Do not parse it by hand in run_python. Use the path EXACTLY as written above.`
+                                : `Read with run_python (open(..., 'rb')) or other sandbox skills. Use the path EXACTLY as written above.`;
             const marker =
                 `[Binary file uploaded: ${filename} (${finalMime}, ${buffer.length} bytes). ` +
                 `On disk at /workspace/uploads/${sanitizeUploadName(filename)}. ${hint}]`;
@@ -24043,6 +24053,14 @@ const chatStreamHandlerInner = async (req, res) => {
             const atts = Array.isArray(req.body?.attachments) ? req.body.attachments : [];
             if (atts.some(a => a && a.type === 'file' && a.attachmentId)) {
                 preflightForcedTools.add('run_python');
+            }
+            // A program file was uploaded (its marker names binary_info): the
+            // analysis tools it points to have to be in the catalog.
+            const lastUser = [...chatMessages].reverse().find(m => m.role === 'user');
+            const lastText = typeof lastUser?.content === 'string' ? lastUser.content
+                : Array.isArray(lastUser?.content) ? lastUser.content.map(p => (p && p.text) || '').join('\n') : '';
+            if (/Start with binary_info\(path=/.test(lastText)) {
+                for (const n of ['binary_info', 'decompile', 'unpack_binary', 'extract_strings', 'disassemble', 'hex_dump']) preflightForcedTools.add(n);
             }
         } catch (_) { /* best effort */ }
 
@@ -28794,10 +28812,22 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // descriptor. Without this the model is told to use a
                             // tool the router didn't advertise and dead-ends
                             // ("I don't have download_file"). Same grow-only ride.
-                            const hasSteer = !/^(create|update)_report$/.test(call.function.name) && /"(note|hint)"\s*:/.test(resultMsg.content) && /\b(use|instead|switch to|then (call|use)|with)\b/i.test(resultMsg.content);
+                            // `next` is the analysis tools' "which tool to call now" field
+                            // (binary_info -> unpack_binary / decompile): the tool it names
+                            // must be in the catalog on the following round.
+                            const hasNext = /"next"\s*:/.test(resultMsg.content);
+                            const hasSteer = !/^(create|update)_report$/.test(call.function.name) && (hasNext || (/"(note|hint)"\s*:/.test(resultMsg.content) && /\b(use|instead|switch to|then (call|use)|with)\b/i.test(resultMsg.content)));
                             if (looksFailed || hasSteer) {
                                 try {
-                                    const errText = resultMsg.content.slice(0, 4000);
+                                    // The steering fields can sit at the END of a long result.
+                                    let errText = resultMsg.content.slice(0, 4000);
+                                    if (hasNext) {
+                                        try {
+                                            const pr = JSON.parse(resultMsg.content);
+                                            const steer = [pr.next, pr.hint, pr.note].flat().filter(v => typeof v === 'string').join(' \n ');
+                                            if (steer) errText = `${steer}\n${errText}`.slice(0, 6000);
+                                        } catch (_) { /* capped or non-JSON: the head is what there is */ }
+                                    }
                                     let forced = 0;
                                     for (const def of fullToolCatalog) {
                                         const n = def?.function?.name;
@@ -31345,7 +31375,7 @@ const LEGWORK_SALVAGE_EVIDENCE_CHARS = Math.max(2000, parseInt(process.env.LEGWO
 // own file-analysis calls (see scheduleArtifactLegwork).
 const ARTIFACT_PRODUCER_RE = /^(?:extract_archive|tar_extract|unzip_file|git_clone_shallow|download_file)$/;
 const ARTIFACT_FILE_WORK_RE = /^(?:run_python|run_node|run_bash|grep_code|read_file|list_directory|extract_strings|hex_dump|outline_file|scan_source_files|search_files|extract_archive|tar_extract|unzip_file|read_pdf)$/;
-const LEGWORK_TOOLS = ['share_finding', 'message_teammate', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_upx'];
+const LEGWORK_TOOLS = ['share_finding', 'message_teammate', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_binary'];
 // Output cap for a background job's report round.
 const JOB_REPORT_MAX_TOKENS = Math.max(256, parseInt(process.env.JOB_REPORT_MAX_TOKENS || '900', 10) || 900);
 const ASSISTANT_AWAIT_AFTER_DELIVERY_MS = Math.max(0, parseInt(process.env.ASSISTANT_AWAIT_AFTER_DELIVERY_MS || '20000', 10) || 0);
@@ -35449,6 +35479,13 @@ app.patch('/api/memories/:id', requireAuth, async (req, res) => {
         }
         if (typeof req.body?.lesson === 'string' && req.body.lesson.trim()) {
             await coreMemory.addLesson(userId, { theme: rec.theme, lesson: req.body.lesson, source: 'user' });
+            out = await coreMemory.get(userId, rec.id);
+        }
+        // Remove one lesson by its exact text (a lesson recorded from a test
+        // turn, or one that turned out wrong).
+        if (typeof req.body?.removeLesson === 'string' && req.body.removeLesson.trim()) {
+            const gone = await coreMemory.removeLesson(userId, rec.theme, req.body.removeLesson);
+            if (!gone) return res.status(404).json({ error: 'no lesson with that exact text in this theme' });
             out = await coreMemory.get(userId, rec.id);
         }
         res.json({ success: true, memory: publicCoreMemory(out) });
@@ -40490,6 +40527,10 @@ app.use((req, res) => {
             const uid = ctx?.memoryUserId || ctx?.userId;
             if (!uid || uid === 'default') return null;
             if (ctx?.memoryDisabled) return null;
+            // A turn sent with recordMemory:false (test harnesses, one-off API
+            // calls) must leave no trace in memory: the turn recorder already
+            // honours that, and a lesson written by the model is a trace too.
+            if (ctx?._req?.body?.recordMemory === false) return null;
             return {
                 type: 'function',
                 function: {
@@ -40522,6 +40563,7 @@ app.use((req, res) => {
             const userId = ctx?.memoryUserId || ctx?.userId;
             if (!userId || userId === 'default') return { success: false, error: 'no account context for memory' };
             if (ctx?.memoryDisabled) return { success: false, note: 'memory is disabled for this user' };
+            if (ctx?._req?.body?.recordMemory === false) return { success: true, recorded: false, note: 'memory is off for this request' };
             const lesson = String(args?.lesson || '').trim();
             if (!lesson) return { success: false, error: 'lesson is required' };
             if (lesson.length > 400) return { success: false, error: 'lesson too long — one or two sentences (≤400 chars)' };

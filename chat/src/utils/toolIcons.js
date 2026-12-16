@@ -30,7 +30,7 @@ const RULES = [
     [/^(extract_archive|tar_extract|unzip_file)$/, Archive],
     [/^(download_file|download_html|download_vsix|make_downloadable|workspace_get|workspace_put)$/, Download],
     [/^(extract_strings|hex_dump|hex_convert|xor_bytes|base64_decode|binary_info)$/, Binary],
-    [/^(disassemble|decompile|gdb_batch|unpack_upx|inspect_msi)$/, Bug],
+    [/^(disassemble|decompile|gdb_batch|unpack_upx|unpack_binary|inspect_msi)$/, Bug],
     [/^(virustotal_lookup|dns_lookup|whois_lookup|yara_scan|analyze_pe)$/, Shield],
     [/^(read_email_file|create_email|send_file)$/, Mail],
     [/^load_skill$/, BookOpen],

@@ -15,6 +15,17 @@
 #   -v <workspace>:/workspace:rw   (optional; file-op skills)
 #   -e HTTPS_PROXY, HTTP_PROXY, SANDBOX_EGRESS_TOKEN  (allowlist tier)
 
+# Build stage: Decompyle++ (pycdc decompiles Python bytecode to source, pycdas
+# disassembles it) for the decompile and unpack_binary skills. It has no
+# release binaries, so it is compiled here at a pinned commit; only the two
+# programs are copied into the image below.
+FROM debian:bookworm-slim AS pycdc-build
+ARG PYCDC_COMMIT=b4289760970dbc399684f1e155ec6d1ea1cc787e
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git cmake make g++ python3 \
+    && git clone https://github.com/zrax/pycdc.git /src && cd /src && git checkout -q "${PYCDC_COMMIT}" \
+    && cmake -DCMAKE_BUILD_TYPE=Release . && make -j"$(nproc)" pycdc pycdas \
+    && strip pycdc pycdas
+
 FROM python:3.12-slim
 
 # SDL runtime + a few native libs pygame and matplotlib need. No dev
@@ -370,6 +381,40 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && r2 -qv \
     && gdb --version | head -1 \
     && python3 -c "import capstone, lief, pefile, elftools, r2pipe; print('RE toolchain OK', 'capstone', capstone.__version__)"
+
+# Decompilers for code that is not machine code, and unpackers, for the
+# decompile / unpack_binary skills:
+#   ILSpy   .NET assemblies -> C#. The linux-x64 package is one native program
+#           (no .NET runtime needed).
+#   jadx    JAR / class / APK / DEX -> Java (uses the JDK already in the image).
+#   pycdc   Python .pyc -> source (built in the stage at the top).
+#   pyinstxtractor-ng  PyInstaller bundles; autoit-ripper  compiled AutoIt scripts.
+# Downloads are pinned by sha256. Late layer: the heavy layers above stay cached.
+ARG ILSPY_VERSION=11.3.0.10298
+ARG ILSPY_SHA256=3b903b2d54eca2a1efa5299a4020acde4908edafd8a3162beb90e822f135fc03
+ARG JADX_VERSION=1.5.7
+ARG JADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3
+ADD --checksum=sha256:${ILSPY_SHA256} https://api.nuget.org/v3-flatcontainer/ilspycmd.linux-x64/${ILSPY_VERSION}/ilspycmd.linux-x64.${ILSPY_VERSION}.nupkg /tmp/ilspycmd.nupkg
+ADD --checksum=sha256:${JADX_SHA256} https://github.com/skylot/jadx/releases/download/v${JADX_VERSION}/jadx-${JADX_VERSION}.zip /tmp/jadx.zip
+COPY --from=pycdc-build /src/pycdc /src/pycdas /usr/local/bin/
+ENV DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+RUN python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/ilspycmd.nupkg'); open('/usr/local/bin/ilspycmd','wb').write(z.read('tools/any/linux-x64/ilspycmd'))" \
+    && chmod 755 /usr/local/bin/ilspycmd \
+    && mkdir -p /opt/jadx && python3 -c "import zipfile; zipfile.ZipFile('/tmp/jadx.zip').extractall('/opt/jadx')" \
+    && chmod 755 /opt/jadx/bin/jadx && ln -s /opt/jadx/bin/jadx /usr/local/bin/jadx \
+    && rm -f /tmp/ilspycmd.nupkg /tmp/jadx.zip \
+    && pip install --no-cache-dir pyinstxtractor-ng==2026.7.3 autoit-ripper==1.2.0 \
+    && rm -rf /root/.cache \
+    && ilspycmd --version | head -1 && jadx --version \
+    && python3 -c "import autoit_ripper, xdis; print('unpackers OK')" \
+    && (pycdc --help 2>&1 | head -1)
+
+# msre: the library behind disassemble / decompile / binary_info /
+# extract_strings / hex_dump / unpack_binary / gdb_batch (the skills in
+# webapp/default-skills.json are thin wrappers over it). Last layer, so a
+# change to it rebuilds the image in seconds.
+COPY msre /usr/local/lib/python3.12/site-packages/msre
+RUN python3 -c "import msre; from msre import core, gosym, native, managed, info, strings, unpack, gdb; print('msre', msre.VERSION)"
 
 USER sandbox
 WORKDIR /tmp

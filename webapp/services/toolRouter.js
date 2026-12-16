@@ -160,8 +160,8 @@ const INTENT_RULES = [
     // or shellcode is opaque to read_file/grep_code; these route to the
     // static-analysis toolchain (LIEF/radare2/objdump/capstone/gdb) so the
     // model reaches for the right instrument instead of hand-rolling parsers.
-    [/\b(disassemb\w*|decompil\w*|reverse[- ]?engineer\w*|\brev\b|pseudo[- ]?code|assembly|shellcode|opcodes?|byte ?code|packed|unpack|upx|obfuscat\w*|control[- ]flow|call ?graph|\bELF\b|\bPE\b(?:32|\+)?|mach-?o|\.(?:exe|dll|so|dylib|elf|bin|o|ko|sys|efi)\b|entry ?point|import table|\bIAT\b|\bGOT\b|\bPLT\b|debugger|gdb|breakpoint|\bmalware\b|firmware|\bCTF\b|crackme|binary (?:analysis|triage))\b/i,
-        ['binary_info', 'disassemble', 'decompile', 'gdb_batch', 'unpack_upx', 'extract_strings', 'hex_dump']],
+    [/\b(disassemb\w*|decompil\w*|reverse[- ]?engineer\w*|\brev\b|pseudo[- ]?code|assembly|shellcode|opcodes?|byte ?code|packed|unpack|upx|obfuscat\w*|control[- ]flow|call ?graph|\bELF\b|\bPE\b(?:32|\+)?|mach-?o|\.(?:exe|dll|so|dylib|elf|bin|o|ko|sys|efi)\b|entry ?point|import table|\bIAT\b|\bGOT\b|\bPLT\b|debugger|gdb|breakpoint|\bmalware\b|firmware|\bCTF\b|crackme|binary (?:analysis|triage)|\.(?:apk|jar|dex|class|pyc|pyd|scr|ocx)\b|pyinstaller|nuitka|autoit|\.net (?:assembly|binary|executable|malware)|android (?:app|package|malware)|ransomware|trojan|botnet|backdoor|info ?stealer|dropper|rootkit|keylogger|\bRAT\b|\bC2\b|unpacker|crypter|strings? (?:of|in|from) (?:the|this|that) (?:binary|file|sample|executable))\b/i,
+        ['binary_info', 'decompile', 'unpack_binary', 'extract_strings', 'disassemble', 'hex_dump', 'gdb_batch']],
     // Windows Installer triage: one call reads every table, decodes custom
     // actions and carves their payloads — the alternative was the model
     // guessing pymsi's API across a dozen run_python scripts.

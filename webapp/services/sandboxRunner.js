@@ -898,6 +898,16 @@ const RESOLVABLE_READ_PATH_ARGS = {
     csv_describe: ['path'],
     spreadsheet_query: ['path', 'path2'],
     extract_strings: ['path'],
+    // Binary analysis reads the file and returns what it is: a wrong pick
+    // shows up in the result (name, hash), it cannot overwrite anything.
+    binary_info: ['path'],
+    decompile: ['path'],
+    disassemble: ['path'],
+    hex_dump: ['path'],
+    gdb_batch: ['path'],
+    unpack_binary: ['path'],
+    unpack_upx: ['path'],
+    inspect_msi: ['path'],
     chart_plot: ['path'],
     ocr_image: ['imagePath'],
     transcribe_audio: ['path'],
