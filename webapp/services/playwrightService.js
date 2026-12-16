@@ -1663,6 +1663,8 @@ async function fetchUrlContentAs(url, options = {}) {
         // gets the wait; a plain 403/429 error PAGE (no challenge markers) must NOT be
         // mistaken for a "cleared challenge" just because it has some text.
         const navStatus = response.status();
+        const unreachable = routeConnectFailure(response);
+        if (unreachable) throw new Error(unreachable);
         // cf-mitigated:challenge is Cloudflare's explicit "this is a challenge" flag —
         // it catches a Turnstile challenge whose visible text doesn't match our markers
         // (and is NOT set on a hard block, so it won't false-enter on g2/zillow-style walls).
@@ -4428,6 +4430,22 @@ async function isBlankImage(buffer) {
 // A capture refused while the site went over Tor or the VPN (bot check, blank
 // page, bot status) marks the site in services/webRoute.js and is taken again
 // on the next route (Proton VPN, then this host's own IP).
+/**
+ * The route proxy answers 502 itself when the site could not be connected to
+ * on any route (services/webRoute.js). That is "unreachable", not an HTTP 502
+ * from the site — say so.
+ */
+function routeConnectFailure(response) {
+    try {
+        if (!response || response.status() !== 502) return null;
+        const why = response.headers()['x-web-route-error'];
+        if (!why) return null;
+        let host = '';
+        try { host = new URL(response.url()).hostname; } catch (_) { /* keep it generic */ }
+        return `Could not connect to ${host || 'the site'} — it did not answer (${why}). The server looks offline or is not accepting connections; this is not an HTTP error from the site`;
+    } catch (_) { return null; }
+}
+
 async function capturePage(url, options = {}) {
     const r = await capturePageOnce(url, options);
     if (r && !r.success && !options._rerouted
@@ -4488,6 +4506,8 @@ async function capturePageOnce(url, options = {}) {
         else await applyStealthPatches(page, poolEntry.mode);
         const resp = await page.goto(url, { timeout, waitUntil: 'domcontentloaded' });
         const status = resp ? resp.status() : 0;
+        const unreachable = routeConnectFailure(resp);
+        if (unreachable) return { success: false, error: unreachable, unreachable: true, url };
         if (status >= 400) {
             const pageText = await page.evaluate(() => (document.body ? document.body.innerText || '' : '').trim().slice(0, 400)).catch(() => '');
             return { success: false, error: `HTTP ${status}${status === 403 || status === 406 || status === 429 ? ' (the site refused this automated browser)' : ''}`, httpStatus: status, url, pageText };

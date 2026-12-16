@@ -60,6 +60,7 @@ const DIRECT_HOSTS = [
     ...String(process.env.WEB_ROUTE_DIRECT_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
 ];
 
+const ROUTE_ERROR_HEADER = 'x-web-route-error';
 const ROUTE_LABEL = { tor: 'Tor', proton: 'Proton VPN', direct: "this host's own IP" };
 const isPrivateRoute = r => r === 'tor' || r === 'proton';
 
@@ -662,7 +663,16 @@ async function onProxyRequest(req, res) {
         path: target.pathname + target.search, headers,
         createConnection: (opts, cb) => { connect(target.hostname, Number(target.port) || 80, { via: 'proxy' }).then(({ socket }) => cb(null, socket), cb); },
     }, pres => { res.writeHead(pres.statusCode || 502, pres.headers); pres.pipe(res); });
-    preq.on('error', e => { try { res.writeHead(502); res.end(`route proxy: ${e.message}`); } catch (_) {} });
+    // The site could not be reached on any route. This 502 is ours, not the
+    // site's: the header lets callers say "could not connect" instead of
+    // reporting an HTTP 502 the site never sent.
+    preq.on('error', e => {
+        try {
+            const why = String(e.message || 'connection failed').replace(/[\r\n]+/g, ' ').slice(0, 200);
+            res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', [ROUTE_ERROR_HEADER]: why });
+            res.end(`Could not connect to ${target.hostname}: ${why}`);
+        } catch (_) {}
+    });
     req.pipe(preq);
 }
 
@@ -875,7 +885,7 @@ function clearRefused(site) {
 }
 
 module.exports = {
-    init, setMode, getMode, configure, withRouteContext, settings, status, clearRefused, checkExitIp, isPrivateRoute, ROUTE_LABEL, protonVpn,
+    init, setMode, getMode, configure, withRouteContext, ROUTE_ERROR_HEADER, settings, status, clearRefused, checkExitIp, isPrivateRoute, ROUTE_LABEL, protonVpn,
     routeFor, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
     _internals: { plan, setTorReadyForTest: (v) => { torReady = !!v; }, setSwitchesForTest: (t, p, f) => { torOn = !!t; protonOn = !!p; directFallback = !!f; mode = computeMode(); } },

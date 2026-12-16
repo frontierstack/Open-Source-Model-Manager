@@ -37929,12 +37929,18 @@ app.use((req, res) => {
             const t0 = Date.now();
             const shot = await playwrightService.capturePage(url, { fullPage, selector, device, waitFor });
             if (!shot || !shot.success) {
-                const why = (shot && shot.error) || 'capture failed';
+                let why = (shot && shot.error) || 'capture failed';
+                const navTimeout = /page\.goto: Timeout (\d+)ms/.exec(String(why));
+                if (navTimeout) {
+                    why = `The site did not answer within ${Math.round(Number(navTimeout[1]) / 1000)} s — it looks offline or very slow. Nothing was captured`;
+                    if (shot) shot.unreachable = true;
+                }
                 console.log(`[take_screenshot] ${url} failed after ${Date.now() - t0}ms: ${String(why).slice(0, 160)}`);
                 return {
                     success: false, url, error: why,
                     ...(shot && Array.isArray(shot.headings) && shot.headings.length ? { headings: shot.headings, hint: 'Retry with selector set to one of these headings (exact text), or take the whole page with fullPage:true.' } : {}),
                     ...(shot && shot.aborted === 'challenge' ? { hint: 'The site shows a bot check to automated browsers. Tell the user; do not retry the same URL.' } : {}),
+                    ...(shot && shot.unreachable ? { unreachable: true, hint: 'The server did not answer on any network route (Tor, Proton VPN or this server\'s IP), so there is nothing to screenshot. It is offline or not accepting connections. Tell the user; do not retry this address.' } : {}),
                     ...(shot && shot.httpStatus && [403, 406, 429].includes(shot.httpStatus) ? { hint: 'The site refuses automated screenshot browsers. browser_agent (a full browser) can often open it; otherwise tell the user.' } : {}),
                     ...(shot && shot.blank ? { pageText: shot.pageText || '', hint: 'The page drew nothing in the browser, so no screenshot was saved. Tell the user; read the page with web instead if its content is what matters.' } : {}),
                 };
