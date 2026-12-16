@@ -1,22 +1,27 @@
 'use strict';
-// Web traffic routing: Tor first, your own IP as the fallback.
+// Web traffic routing: Tor first, then Proton VPN, your own IP as the last resort.
 //
 // One place decides how an outbound web connection leaves this server:
 //   'tor'     through the bundled Tor client (SOCKS5, DNS resolved at the exit)
+//   'proton'  through the Proton VPN tunnel (services/protonVpn.js, SOCKS5)
 //   'direct'  straight out of this host (the operator's own IP)
 //
-// Modes (admin setting `webRoute.mode`, env WEB_ROUTE_MODE):
-//   hybrid  Tor first; a site that refuses Tor (bot status, challenge page, Tor
-//           connect failure) is remembered and served directly for a while.
-//   tor     Tor only, no fallback.
-//   direct  Tor off; everything leaves directly (the old behaviour).
+// Three switches (admin, Apps tab): Tor, Proton VPN, and "fall back to this
+// server's own IP". The order is fixed: Tor -> Proton VPN -> own IP, each one
+// only when it is switched on. A site moves to the next route only after the
+// current one failed or was refused (bot status, challenge page, connect
+// failure); that is remembered per site and per route for a while.
+//
+// `mode` is the short form used by callers: 'direct' = no private route is on,
+// 'hybrid' = private routes with the own-IP fallback, 'tor' = private routes
+// only (strict, no fallback to the own IP).
 //
 // Every web layer goes through here: in-process axios (request interceptor +
 // these agents), the sandbox/browser-agent egress proxy (connect()), and the
 // Python engine, Playwright and curl via the local HTTP proxy on
 // 127.0.0.1:WEB_ROUTE_PORT. Internal hosts (containers, RFC1918, localhost) and
 // infrastructure hosts (model downloads, package registries, chat delivery
-// APIs) are never sent through Tor.
+// APIs) are never sent through Tor or the VPN.
 
 const fs = require('fs');
 const path = require('path');
@@ -25,6 +30,17 @@ const tls = require('tls');
 const http = require('http');
 const https = require('https');
 const { spawn } = require('child_process');
+const protonVpn = require('./protonVpn');
+const { AsyncLocalStorage } = require('async_hooks');
+
+// Per-call routing context. `keepOwnIpLast: true` (the page-read cascade sets
+// it for its early layers): a block seen by the plain Node HTTP client on
+// Proton VPN does not move the site on to this host's own IP. Such a block is
+// usually about the client's fingerprint, not the address, and the
+// browser-grade layers still get their turn on the VPN; only their refusal
+// brings the own IP in.
+const routeCtx = new AsyncLocalStorage();
+function withRouteContext(ctx, fn) { return routeCtx.run(ctx || {}, fn); }
 
 const SOCKS_PORT = parseInt(process.env.TOR_SOCKS_PORT || '9150', 10);
 const PROXY_PORT = parseInt(process.env.WEB_ROUTE_PORT || '3190', 10);
@@ -44,7 +60,13 @@ const DIRECT_HOSTS = [
     ...String(process.env.WEB_ROUTE_DIRECT_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
 ];
 
-let mode = normalizeMode(process.env.WEB_ROUTE_MODE || 'hybrid');
+const ROUTE_LABEL = { tor: 'Tor', proton: 'Proton VPN', direct: "this host's own IP" };
+const isPrivateRoute = r => r === 'tor' || r === 'proton';
+
+let torOn = normalizeMode(process.env.WEB_ROUTE_MODE || 'hybrid') !== 'direct';
+let protonOn = false;
+let directFallback = normalizeMode(process.env.WEB_ROUTE_MODE || 'hybrid') !== 'tor';
+let mode = computeMode();
 let dataDir = null;
 let torProc = null;
 let torReady = false;
@@ -57,16 +79,22 @@ let torReadyWaiters = [];
 let exitIp = null;
 let exitCheckedAt = 0;
 
-const torRefused = new Map();     // site -> { until, reason, at, kind:'blocked'|'failed' }
-const failCounts = new Map();     // site -> consecutive Tor connect failures
-const liveTor = new Map();        // site -> Set<socket> (Tor tunnels, closed when the site is marked)
+const torRefused = new Map();     // "route|site" -> { until, reason, at, kind:'blocked'|'failed', route, site }
+const failCounts = new Map();     // "route|site" -> consecutive connect failures on that route
+const liveTor = new Map();        // "route|site" -> Set<socket> (tunnels, closed when the site is marked)
 const recent = [];                // ring of { at, host, route, via, note }
 const RECENT_MAX = 600;
-const stats = { tor: 0, direct: 0, fallback: 0, torFailed: 0, blockedMarked: 0, noFallbackRefused: 0 };
+const stats = { tor: 0, proton: 0, direct: 0, fallback: 0, torFailed: 0, protonFailed: 0, blockedMarked: 0, noFallbackRefused: 0 };
+const rkey = (route, host) => `${route}|${siteOf(host)}`;
 
 function normalizeMode(m) {
     m = String(m || '').toLowerCase();
     return m === 'tor' || m === 'direct' ? m : 'hybrid';
+}
+
+function computeMode() {
+    if (!torOn && !protonOn) return 'direct';
+    return directFallback ? 'hybrid' : 'tor';
 }
 
 function log(msg) { console.log(`[webRoute] ${msg}`); }
@@ -113,18 +141,31 @@ function isDirectHost(host) {
     return DIRECT_HOSTS.some(d => h === d || h.endsWith('.' + d));
 }
 
-function refusedEntry(host) {
-    const s = siteOf(host);
-    const e = torRefused.get(s);
+/** The live "this site refused this route" entry, or null. */
+function refusedEntry(host, route = 'tor') {
+    const k = rkey(route, host);
+    const e = torRefused.get(k);
     if (!e) return null;
-    if (e.until <= Date.now()) { torRefused.delete(s); return null; }
+    if (e.until <= Date.now()) { torRefused.delete(k); return null; }
     return e;
+}
+
+function privateRoutes() {
+    const r = [];
+    if (torOn) r.push('tor');
+    if (protonOn) r.push('proton');
+    return r;
+}
+
+function routeReady(route) {
+    return route === 'tor' ? torReady : route === 'proton' ? protonVpn.isReady() : true;
 }
 
 // ---------------------------------------------------------------------------
 // No-fallback list: sites (domains, IPs, IPv4 CIDRs) that must never be reached
-// from this host's own IP. They go through Tor only; when Tor refuses or fails,
-// or Tor is off, the connection fails instead of falling back.
+// from this host's own IP. They go through Tor (then Proton VPN, when on) only;
+// when those refuse or fail, or are off, the connection fails instead of
+// falling back.
 // ---------------------------------------------------------------------------
 let noFallback = { entries: [], domains: [], ips: new Set(), cidrs: [] };
 
@@ -162,9 +203,9 @@ function setNoFallback(list) {
         else { const [b, m] = e.value.split('/'); const bits = Number(m); const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0; cidrs.push({ base: (ipv4ToInt(b) & mask) >>> 0, mask }); }
     }
     noFallback = { entries, domains, ips, cidrs };
-    // Sites on the list leave the fallback memo: they are Tor-only from now on.
-    for (const site of [...torRefused.keys()]) if (isNoFallbackHost(site)) torRefused.delete(site);
-    if (entries.length) log(`no-fallback list: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} (Tor only, never this host's own IP)`);
+    // Sites on the list start again from the first private route.
+    for (const [k, e] of [...torRefused.entries()]) if (isNoFallbackHost(e.site)) torRefused.delete(k);
+    if (entries.length) log(`no-fallback list: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} (Tor / Proton VPN only, never this host's own IP)`);
     return { entries, invalid };
 }
 
@@ -193,18 +234,31 @@ function noFallbackError(host, why) {
     return e;
 }
 
-/** How a connection to `host` leaves right now: 'tor', 'direct' or 'refused'. */
-function routeFor(host) {
-    if (isNoFallbackHost(host) && isPublicHost(host)) return mode === 'direct' ? 'refused' : 'tor';
-    if (mode === 'direct') return 'direct';
-    if (!isPublicHost(host) || isDirectHost(host)) return 'direct';
-    if (mode === 'tor') return 'tor';
-    if (refusedEntry(host)) return 'direct';
-    if (!torReady) return 'direct';                                      // hybrid: Tor still starting
-    return 'tor';
+/**
+ * The routes to try for `host`, in order. Empty = it may not be contacted at
+ * all (a no-fallback site while every private route is off).
+ */
+function plan(host) {
+    const priv = privateRoutes();
+    const pub = isPublicHost(host);
+    if (pub && isNoFallbackHost(host)) {
+        if (!priv.length) return [];
+        const open = priv.filter(r => !refusedEntry(host, r));
+        return open.length ? open : priv;                                 // never the own IP
+    }
+    if (!priv.length || !pub || isDirectHost(host)) return ['direct'];
+    const open = priv.filter(r => !refusedEntry(host, r));
+    if (!directFallback) return open.length ? open : priv;                // strict: private routes only
+    // With the own-IP fallback a route that is still starting is skipped.
+    return [...open.filter(routeReady), 'direct'];
 }
 
-/** Is this host part of the Tor routing at all (public, not infrastructure)? */
+/** How a connection to `host` leaves right now: 'tor', 'proton', 'direct' or 'refused'. */
+function routeFor(host) {
+    return plan(host)[0] || 'refused';
+}
+
+/** Is this host part of the private routing at all (public, not infrastructure)? */
 function routable(host) {
     return isPublicHost(host) && (!isDirectHost(host) || isNoFallbackHost(host));
 }
@@ -217,32 +271,42 @@ function record(host, route, via, note) {
     const e = { at: Date.now(), host: siteOf(host), route, via: via || '', note: note || '' };
     recent.push(e);
     if (recent.length > RECENT_MAX) recent.splice(0, recent.length - RECENT_MAX);
-    if (route === 'tor') stats.tor++; else if (route === 'direct') stats.direct++;
+    if (route === 'tor') stats.tor++; else if (route === 'proton') stats.proton++; else if (route === 'direct') stats.direct++;
 }
 
 /**
- * A site refused Tor (bot status, challenge page). In hybrid mode it is served
- * from this host's own IP for BLOCK_TTL_MS, and its open Tor tunnels are closed
- * so a browser does not keep reusing them. Returns true when the route changed.
+ * A site refused the route it was reached through (bot status, challenge
+ * page). The site moves to the next route in the order Tor -> Proton VPN -> own
+ * IP for BLOCK_TTL_MS, and its open tunnels on the refused route are closed so
+ * a browser does not keep reusing them. `route` says which route was refused;
+ * without it, the one last used for the site. Returns true when the site now
+ * leaves through a different route (worth one more try).
  */
-function noteBlocked(urlOrHost, reason) {
-    if (mode !== 'hybrid') return false;
+function noteBlocked(urlOrHost, reason, route) {
     const host = /^[a-z]+:\/\//i.test(String(urlOrHost)) ? hostOfUrl(urlOrHost) : String(urlOrHost || '');
     if (!routable(host)) return false;
-    if (isNoFallbackHost(host)) {
-        log(`${siteOf(host)} refused Tor (${String(reason || 'blocked').slice(0, 80)}) — on the no-fallback list, not retrying from this host's own IP`);
+    let r = isPrivateRoute(route) ? route : lastRouteFor(host, Date.now() - 10 * 60000);
+    if (!isPrivateRoute(r)) r = routeFor(host);
+    if (!isPrivateRoute(r) || !privateRoutes().includes(r)) return false;
+    const s = siteOf(host);
+    const k = rkey(r, s);
+    const why = String(reason || 'blocked').slice(0, 120);
+    const had = refusedEntry(s, r);
+    torRefused.set(k, { until: Date.now() + BLOCK_TTL_MS, reason: why, at: Date.now(), kind: 'blocked', route: r, site: s });
+    const next = routeFor(host);
+    if (next === r || next === 'refused' || (isPrivateRoute(next) && refusedEntry(s, next))) {
+        // Nothing else may carry this site (strict mode / no-fallback list).
+        if (had) torRefused.set(k, had); else torRefused.delete(k);
+        log(`${s} refused ${ROUTE_LABEL[r]} (${why.slice(0, 80)}) — ${isNoFallbackHost(host) ? 'on the no-fallback list' : 'no other route is on'}, not retrying from this host's own IP`);
         return false;
     }
-    const s = siteOf(host);
-    const had = refusedEntry(s);
-    torRefused.set(s, { until: Date.now() + BLOCK_TTL_MS, reason: String(reason || 'blocked').slice(0, 120), at: Date.now(), kind: 'blocked' });
-    const live = liveTor.get(s);
-    if (live) { for (const sock of live) { try { sock.destroy(); } catch (_) {} } liveTor.delete(s); }
+    const live = liveTor.get(k);
+    if (live) { for (const sock of live) { try { sock.destroy(); } catch (_) {} } liveTor.delete(k); }
     if (!had) {
         stats.blockedMarked++;
-        log(`${s} refused Tor (${String(reason || 'blocked').slice(0, 80)}) → using this host's own IP for ${Math.round(BLOCK_TTL_MS / 60000)} min`);
+        log(`${s} refused ${ROUTE_LABEL[r]} (${why.slice(0, 80)}) → using ${ROUTE_LABEL[next]} for ${Math.round(BLOCK_TTL_MS / 60000)} min`);
     }
-    return !had;
+    return true;
 }
 
 /**
@@ -263,13 +327,13 @@ function noteBlockedAsync(urlOrHost, reason) {
     });
 }
 
-/** True when the last connection to this host this call went out through Tor. */
+/** The route of the last connection to this host ('tor' | 'proton' | 'direct' | null). */
 function lastRouteFor(host, sinceMs = 0) {
     const s = siteOf(host);
     for (let i = recent.length - 1; i >= 0; i--) {
         const e = recent[i];
         if (e.at < sinceMs) break;
-        if (e.host === s) return e.route;
+        if (e.host === s && e.route !== 'refused') return e.route;
     }
     return null;
 }
@@ -288,7 +352,7 @@ function hostsSince(sinceMs, { via = null, route = null } = {}) {
 }
 
 /**
- * Routes used for `hosts` since `sinceMs` → { route: 'tor'|'direct'|'mixed'|null,
+ * Routes used for `hosts` since `sinceMs` → { route: 'tor'|'proton'|'direct'|'mixed'|null,
  * fellBack, hosts:[{host, routes, fellBack, reason}] }. The web tool puts this on
  * its chip.
  */
@@ -302,10 +366,13 @@ function summarize(hosts, sinceMs) {
         if (p.routes[p.routes.length - 1] !== e.route) p.routes.push(e.route);
     }
     const list = [...per.values()].map(p => {
-        const fellBack = p.routes[0] === 'tor' && p.routes.includes('direct');
-        const ref = refusedEntry(p.host);
-        return { host: p.host, routes: p.routes, fellBack, reason: (fellBack || (ref && p.routes.includes('direct'))) && ref ? ref.reason : undefined,
-                 final: p.routes[p.routes.length - 1] };
+        const routes = p.routes;
+        const final = routes[routes.length - 1];
+        const fellBack = isPrivateRoute(routes[0]) && final !== routes[0] && final !== 'refused';
+        // Why it is not on the first private route: that route's refusal.
+        const first = privateRoutes()[0];
+        const ref = first && final !== first ? refusedEntry(p.host, first) : null;
+        return { host: p.host, routes, fellBack, reason: ref ? ref.reason : undefined, final };
     });
     if (!list.length) return { route: null, mode, hosts: [] };
     const finals = new Set(list.map(h => h.final));
@@ -317,7 +384,8 @@ function summarize(hosts, sinceMs) {
 // Connections
 // ---------------------------------------------------------------------------
 
-function socksConnect(host, port, timeoutMs = TOR_CONNECT_TIMEOUT_MS) {
+function socksConnect(host, port, timeoutMs = TOR_CONNECT_TIMEOUT_MS, route = 'tor') {
+    if (route === 'proton') return protonVpn.socksConnect(host, port, timeoutMs);
     return new Promise((resolve, reject) => {
         const sock = net.connect(SOCKS_PORT, '127.0.0.1');
         let stage = 0;
@@ -393,54 +461,79 @@ async function directConnect(host, port) {
     throw last || new Error(`no address for ${host}`);
 }
 
-function trackTor(host, sock) {
-    const s = siteOf(host);
-    let set = liveTor.get(s);
-    if (!set) { set = new Set(); liveTor.set(s, set); }
+function trackTor(host, sock, route = 'tor') {
+    const k = rkey(route, host);
+    let set = liveTor.get(k);
+    if (!set) { set = new Set(); liveTor.set(k, set); }
     set.add(sock);
-    sock.once('close', () => { set.delete(sock); if (!set.size) liveTor.delete(s); });
+    sock.once('close', () => { set.delete(sock); if (!set.size) liveTor.delete(k); });
+}
+
+function waitForRoute(route, ms) {
+    if (route === 'tor') return waitForTor(ms);
+    if (routeReady(route)) return Promise.resolve(true);
+    return new Promise(resolve => {
+        const until = Date.now() + ms;
+        const t = setInterval(() => {
+            if (routeReady(route)) { clearInterval(t); resolve(true); }
+            else if (Date.now() > until) { clearInterval(t); resolve(false); }
+        }, 400);
+    });
 }
 
 /**
  * Open a TCP connection to host:port the way the routing says. Resolves
- * { socket, route }. In hybrid mode a Tor failure falls back to a direct
- * connection (and two failures in a row send the site direct for a while).
+ * { socket, route }. A route that cannot connect hands over to the next one
+ * (Tor -> Proton VPN -> own IP, as far as they are on and allowed for the
+ * site); two failures in a row park the site on the next route for a while.
  */
 async function connect(host, port, { via = '' } = {}) {
-    let route = routeFor(host);
-    if (route === 'refused') { stats.noFallbackRefused++; record(host, 'refused', via, 'Tor is off'); throw noFallbackError(host, 'Tor is turned off'); }
-    const torOnly = route === 'tor' && isNoFallbackHost(host);
-    if (route === 'tor' && (mode === 'tor' || torOnly) && !torReady) {
-        if (!(await waitForTor(30000)) && torOnly) { stats.noFallbackRefused++; record(host, 'refused', via, 'Tor not ready'); throw noFallbackError(host, 'Tor is not connected'); }
+    const list = plan(host);
+    const noFb = isPublicHost(host) && isNoFallbackHost(host);
+    if (!list.length) {
+        stats.noFallbackRefused++; record(host, 'refused', via, 'private routes are off');
+        throw noFallbackError(host, 'Tor and Proton VPN are turned off');
     }
-    if (route === 'tor') {
-        try {
-            const sock = await socksConnect(host, port);
-            failCounts.delete(siteOf(host));
-            trackTor(host, sock);
-            record(host, 'tor', via);
-            return { socket: sock, route: 'tor' };
-        } catch (e) {
-            stats.torFailed++;
-            if (torOnly) { stats.noFallbackRefused++; record(host, 'refused', via, 'Tor failed'); throw noFallbackError(host, `Tor could not reach it (${e.message.slice(0, 80)})`); }
-            if (mode !== 'hybrid') throw e;
-            const s = siteOf(host);
-            const n = (failCounts.get(s) || 0) + 1;
-            failCounts.set(s, n);
-            if (n >= 2) {
-                torRefused.set(s, { until: Date.now() + FAIL_TTL_MS, reason: e.message.slice(0, 120), at: Date.now(), kind: 'failed' });
-                failCounts.delete(s);
-                log(`${s}: Tor failed twice (${e.message.slice(0, 80)}) → this host's own IP for ${Math.round(FAIL_TTL_MS / 60000)} min`);
-            }
-            stats.fallback++;
+    let lastErr = null, failedRoute = '';
+    for (let i = 0; i < list.length; i++) {
+        const r = list[i];
+        const later = list.slice(i + 1);
+        if (r === 'direct') {
             const sock = await directConnect(host, port);
-            record(host, 'direct', via, 'tor failed');
+            if (routable(host)) record(host, 'direct', via, failedRoute ? `${failedRoute} failed` : '');
             return { socket: sock, route: 'direct' };
         }
+        if (!routeReady(r)) {
+            // Strict lists only (with the own-IP fallback, plan() left it out).
+            if (later.some(routeReady)) continue;
+            if (!(await waitForRoute(r, 30000))) { lastErr = new Error(`${ROUTE_LABEL[r]} is not connected`); failedRoute = r; continue; }
+        }
+        try {
+            const sock = await socksConnect(host, port, TOR_CONNECT_TIMEOUT_MS, r);
+            failCounts.delete(rkey(r, host));
+            trackTor(host, sock, r);
+            record(host, r, via, failedRoute ? `${failedRoute} failed` : '');
+            return { socket: sock, route: r };
+        } catch (e) {
+            stats[`${r}Failed`]++;
+            lastErr = e; failedRoute = r;
+            if (!later.length) break;
+            const k = rkey(r, host);
+            const n = (failCounts.get(k) || 0) + 1;
+            failCounts.set(k, n);
+            if (n >= 2) {
+                torRefused.set(k, { until: Date.now() + FAIL_TTL_MS, reason: e.message.slice(0, 120), at: Date.now(), kind: 'failed', route: r, site: siteOf(host) });
+                failCounts.delete(k);
+                log(`${siteOf(host)}: ${ROUTE_LABEL[r]} failed twice (${e.message.slice(0, 80)}) → ${ROUTE_LABEL[later[0]]} for ${Math.round(FAIL_TTL_MS / 60000)} min`);
+            }
+            stats.fallback++;
+        }
     }
-    const sock = await directConnect(host, port);
-    if (routable(host)) record(host, 'direct', via);
-    return { socket: sock, route: 'direct' };
+    if (noFb) {
+        stats.noFallbackRefused++; record(host, 'refused', via, `${failedRoute || 'private route'} failed`);
+        throw noFallbackError(host, `${ROUTE_LABEL[failedRoute] || 'the private routes'} could not reach it (${String(lastErr && lastErr.message || 'not connected').slice(0, 80)})`);
+    }
+    throw lastErr || new Error(`no route to ${host}`);
 }
 
 // Node agents that open every connection through connect(). keepAlive off so a
@@ -474,7 +567,7 @@ const httpsAgentInsecure = new RouteHttpsAgent({ keepAlive: false, rejectUnautho
 
 // ---------------------------------------------------------------------------
 // axios integration: every request to a routable host goes through the agents;
-// a Tor answer that looks like a block is retried once from this host's IP.
+// an answer that looks like a block is retried on the next route.
 // ---------------------------------------------------------------------------
 
 const CHALLENGE_RE = /Just a moment\.\.\.|cf-chl-|__cf_chl_|Attention Required! \| Cloudflare|cf-browser-verification|captcha-delivery\.com|geo\.captcha-delivery|_Incapsula_Resource|Request unsuccessful\. Incapsula|px-captcha|Access Denied<\/title>|Reference #\d+\.[0-9a-f]+/i;
@@ -488,40 +581,49 @@ function installAxios(axios) {
     if (!axios || axios.__webRouteInstalled) return;
     axios.__webRouteInstalled = true;
     axios.interceptors.request.use(config => {
-        if (config.directRoute || config.socketPath || config._msRetried) return config;
+        if (config.directRoute || config.socketPath) return config;
         let full;
         try { full = new URL(config.url, config.baseURL || undefined); } catch { return config; }
         if (!/^https?:$/.test(full.protocol) || !routable(full.hostname)) return config;
         config._msHost = full.hostname;
         config._msRoute = routeFor(full.hostname);
-        config._msOrigAgents = { httpAgent: config.httpAgent, httpsAgent: config.httpsAgent, proxy: config.proxy };
-        const insecure = config.httpsAgent && config.httpsAgent.options && config.httpsAgent.options.rejectUnauthorized === false;
+        if (!config._msOrigAgents) config._msOrigAgents = { httpAgent: config.httpAgent, httpsAgent: config.httpsAgent, proxy: config.proxy };
+        const orig = config._msOrigAgents.httpsAgent;
+        const insecure = orig && orig.options && orig.options.rejectUnauthorized === false;
         config.httpAgent = httpAgent;
         config.httpsAgent = insecure ? httpsAgentInsecure : httpsAgent;
         config.proxy = false;
         return config;
     });
-    const retryDirect = (config, reason) => {
-        noteBlocked(config._msHost, reason);
-        const c = { ...config, _msRetried: true };
-        const o = config._msOrigAgents || {};
-        c.httpAgent = o.httpAgent; c.httpsAgent = o.httpsAgent; c.proxy = o.proxy;
-        record(config._msHost, 'direct', 'node', 'retry after Tor refusal');
-        return axios.request(c);
+    // The route the request used refused it: mark it and send the request
+    // again, which now takes the next route (Proton VPN, then the own IP).
+    // Null when no other route may carry the site.
+    const reroute = (config, reason) => {
+        const ctx = routeCtx.getStore();
+        if (ctx && ctx.keepOwnIpLast && config._msRoute === 'proton') {
+            const list = plan(config._msHost);
+            if (list[list.indexOf('proton') + 1] === 'direct') return null;
+        }
+        noteBlocked(config._msHost, reason, config._msRoute);
+        const next = routeFor(config._msHost);
+        if (next === config._msRoute || next === 'refused') return null;
+        return axios.request({ ...config, _msRetries: (config._msRetries || 0) + 1 });
     };
+    const canReroute = c => c && isPrivateRoute(c._msRoute) && (c._msRetries || 0) < 2;
     axios.interceptors.response.use(resp => {
         const c = resp && resp.config;
-        if (c && c._msRoute === 'tor' && !c._msRetried && mode === 'hybrid' && !isNoFallbackHost(c._msHost)
-            && (BLOCK_STATUSES.has(resp.status) || looksBlockedBody(resp.data))) {
-            return retryDirect(c, BLOCK_STATUSES.has(resp.status) ? `HTTP ${resp.status}` : 'challenge page');
+        if (canReroute(c) && (BLOCK_STATUSES.has(resp.status) || looksBlockedBody(resp.data))) {
+            const again = reroute(c, BLOCK_STATUSES.has(resp.status) ? `HTTP ${resp.status}` : 'challenge page');
+            if (again) return again;
         }
         return resp;
     }, err => {
         const c = err && err.config;
-        if (c && c._msRoute === 'tor' && !c._msRetried && mode === 'hybrid' && !isNoFallbackHost(c._msHost)) {
+        if (canReroute(c)) {
             const st = err.response && err.response.status;
-            if (st ? BLOCK_STATUSES.has(st) : /Tor |ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|timeout|ECONNABORTED/i.test(`${err.code} ${err.message}`)) {
-                return retryDirect(c, st ? `HTTP ${st}` : (err.code || err.message || 'error'));
+            if (st ? BLOCK_STATUSES.has(st) : /Tor |Proton |ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|timeout|ECONNABORTED/i.test(`${err.code} ${err.message}`)) {
+                const again = reroute(c, st ? `HTTP ${st}` : (err.code || err.message || 'error'));
+                if (again) return again;
             }
         }
         return Promise.reject(err);
@@ -539,7 +641,7 @@ function controlRequest(req, res) {
     const u = new URL(req.url, 'http://x');
     res.setHeader('Content-Type', 'application/json');
     if (u.pathname === '/__route/blocked') {
-        const changed = noteBlocked(u.searchParams.get('url') || u.searchParams.get('host') || '', u.searchParams.get('reason') || 'blocked');
+        const changed = noteBlocked(u.searchParams.get('url') || u.searchParams.get('host') || '', u.searchParams.get('reason') || 'blocked', u.searchParams.get('route') || undefined);
         return res.end(JSON.stringify({ ok: true, changed }));
     }
     if (u.pathname === '/__route/route') {
@@ -667,8 +769,11 @@ function stopTor() {
     torReady = false;
     torProgress = 0;
     if (torProc) { try { torProc.kill('SIGTERM'); } catch (_) {} torProc = null; }
-    for (const set of liveTor.values()) for (const s of set) { try { s.destroy(); } catch (_) {} }
-    liveTor.clear();
+    for (const [k, set] of [...liveTor.entries()]) {
+        if (!k.startsWith('tor|')) continue;
+        for (const s of set) { try { s.destroy(); } catch (_) {} }
+        liveTor.delete(k);
+    }
 }
 
 function waitForTor(ms) {
@@ -703,37 +808,58 @@ async function checkExitIp() {
 // Lifecycle / settings
 // ---------------------------------------------------------------------------
 
-function init({ dataDir: dir, mode: m } = {}) {
+function init({ dataDir: dir, mode: m, tor, proton, directFallback: fb } = {}) {
     dataDir = dir || dataDir;
-    if (m) mode = normalizeMode(m);
+    try { protonVpn.init({ dataDir }); } catch (e) { log(`Proton VPN setup not loaded: ${e.message}`); }
     startProxy();
-    setMode(mode);
+    if (tor === undefined && proton === undefined && fb === undefined) setMode(m || mode);
+    else configure({ tor: tor === undefined ? torOn : tor, proton, directFallback: fb });
 }
 
+/** Set the three switches. Anything left undefined keeps its value. */
+function configure({ tor, proton, directFallback: fb } = {}) {
+    const before = `${torOn}|${protonOn}|${directFallback}`;
+    if (tor !== undefined) torOn = !!tor;
+    if (proton !== undefined) protonOn = !!proton;
+    if (fb !== undefined) directFallback = !!fb;
+    mode = computeMode();
+    if (!torOn) { if (torProc) log('Tor turned off'); stopTor(); }
+    else { torWanted = true; startTor(); }
+    try { protonVpn.setWanted(protonOn); } catch (e) { log(`Proton VPN: ${e.message}`); }
+    if (before !== `${torOn}|${protonOn}|${directFallback}`) {
+        const chain = [...privateRoutes().map(r => ROUTE_LABEL[r]), ...(directFallback || !privateRoutes().length ? [ROUTE_LABEL.direct] : [])];
+        log(`route order → ${chain.join(' → ')}`);
+    }
+    return settings();
+}
+
+/** The older single setting: hybrid = Tor + own-IP fallback, tor = Tor only, direct = Tor off. */
 function setMode(m) {
     const next = normalizeMode(m);
-    const changed = next !== mode;
-    mode = next;
-    if (mode === 'direct') { if (torProc) log('Tor turned off — web traffic leaves from this host directly'); stopTor(); }
-    else { torWanted = true; startTor(); }
-    if (changed) log(`mode → ${mode}`);
+    configure(next === 'direct' ? { tor: false } : { tor: true, directFallback: next === 'hybrid' });
     return mode;
 }
 
 function getMode() { return mode; }
+function settings() { return { tor: torOn, proton: protonOn, directFallback, mode }; }
 
 function status() {
     const now = Date.now();
-    const refused = [...torRefused.entries()].filter(([, e]) => e.until > now)
-        .map(([site, e]) => ({ site, reason: e.reason, kind: e.kind, since: e.at, until: e.until }))
+    const refused = [...torRefused.values()].filter(e => e.until > now)
+        .map(e => ({ site: e.site, route: e.route, reason: e.reason, kind: e.kind, since: e.at, until: e.until }))
         .sort((a, b) => b.since - a.since);
+    const order = [...privateRoutes(), ...(directFallback || !privateRoutes().length ? ['direct'] : [])];
     return {
         mode,
+        order,
+        directFallback,
         tor: {
+            enabled: torOn,
             installed: !!torBinary(), running: !!torProc, ready: torReady, bootstrap: torProgress,
             lastLine: torLastLine, socks: `127.0.0.1:${SOCKS_PORT}`, exitNodes: EXIT_NODES || 'any',
             exitIp: exitIp && exitIp.ip, exitIsTor: exitIp ? exitIp.isTor : null, exitCheckedAt: exitCheckedAt || null,
         },
+        proton: { ...protonVpn.status(), enabled: protonOn },
         proxy: PROXY_URL,
         noFallback: noFallback.entries.slice(),
         stats: { ...stats },
@@ -742,13 +868,15 @@ function status() {
     };
 }
 
-/** Clear the fallback list (sites go back to Tor). */
+/** Clear the fallback list (sites start again from the first route). */
 function clearRefused(site) {
-    if (site) torRefused.delete(siteOf(site)); else torRefused.clear();
+    if (!site) return torRefused.clear();
+    for (const r of ['tor', 'proton']) torRefused.delete(rkey(r, site));
 }
 
 module.exports = {
-    init, setMode, getMode, status, clearRefused, checkExitIp,
+    init, setMode, getMode, configure, withRouteContext, settings, status, clearRefused, checkExitIp, isPrivateRoute, ROUTE_LABEL, protonVpn,
     routeFor, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
+    _internals: { plan, setTorReadyForTest: (v) => { torReady = !!v; }, setSwitchesForTest: (t, p, f) => { torOn = !!t; protonOn = !!p; directFallback = !!f; mode = computeMode(); } },
 };

@@ -97,14 +97,17 @@ HEADER_KEEP = ('server', 'cf-ray', 'cf-mitigated', 'cf-cache-status', 'x-datadom
 
 
 # Web routing (services/webRoute.js): every request leaves through the local
-# route proxy, which sends it over Tor or, for sites that refuse Tor, from this
-# host's own IP. A block seen here is reported so the proxy switches that site.
+# route proxy, which sends it over Tor, then Proton VPN, then from this host's
+# own IP, moving a site along only when the route before refused it. A block
+# seen here is reported so the proxy switches that site to its next route.
+ROUTE_MAX_REROUTES = 2
 ROUTE_PROXY = os.environ.get('WEB_ROUTE_PROXY') or ''
 
 
 def _route_note_blocked(url, reason):
     """Tell the route proxy that `url`'s site refused us. True when that changed
-    its route (it was going over Tor and now goes direct), i.e. worth a retry."""
+    its route (e.g. it was going over Tor and now goes over the VPN or direct),
+    i.e. worth a retry."""
     if not ROUTE_PROXY:
         return False
     try:
@@ -290,13 +293,13 @@ def fetch_impersonate(url, timeout_ms=12000, extract_links=False, profile=None, 
     start = profile or DEFAULT_PROFILE
     order = [start] + [p for p in PROFILE_ROTATION if p != start]
     last = None
-    rerouted = False
+    rerouted = 0
     for i, prof in enumerate(order[:3]):
         try:
             res, refused = _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body)
-            if refused and not rerouted and _route_note_blocked(url, res.get('error') or 'blocked'):
-                # The site refused Tor: same fingerprint again from this host's IP.
-                rerouted = True
+            while refused and rerouted < ROUTE_MAX_REROUTES and _route_note_blocked(url, res.get('error') or 'blocked'):
+                # The site refused this route: same fingerprint again on the next one.
+                rerouted += 1
                 res, refused = _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body)
                 res['rerouted'] = True
             _impersonate_ok = True
@@ -427,9 +430,9 @@ class StealthWorker(threading.Thread):
         res['anchorsHtml'] = _anchors_html(raw)
         res['title'] = _title_of(page)
         blocked = (status in (401, 403, 406, 429, 503)) or bool(BLOCK_RE.search(res['title'] + '\n' + raw[:8000]))
-        if blocked and not job.get('_rerouted') and _route_note_blocked(url, f'HTTP {status}' if status and status >= 400 else 'challenge page'):
-            # The site refused Tor: read it again from this host's own IP.
-            return self._fetch({**job, '_rerouted': True})
+        if blocked and int(job.get('_rerouted') or 0) < ROUTE_MAX_REROUTES and _route_note_blocked(url, f'HTTP {status}' if status and status >= 400 else 'challenge page'):
+            # The site refused this route: read it again on the next one.
+            return self._fetch({**job, '_rerouted': int(job.get('_rerouted') or 0) + 1})
         if status is not None and status >= 400:
             res['error'] = f'HTTP {status}'
             try:
@@ -683,7 +686,9 @@ def _search_one(engine, query, limit, timeout_s, freshness=None):
     last = None
     for i, prof in enumerate(order):
         results, tried = _search_one_profile(engine, query, limit, timeout_s, freshness, prof)
-        if not results and tried.get('blocked') and _route_note_blocked(_ENGINE_HOSTS.get(engine, ''), f'search blocked ({tried.get("status")})'):
+        hops = 0
+        while not results and tried.get('blocked') and hops < ROUTE_MAX_REROUTES and _route_note_blocked(_ENGINE_HOSTS.get(engine, ''), f'search blocked ({tried.get("status")})'):
+            hops += 1
             results, tried = _search_one_profile(engine, query, limit, timeout_s, freshness, prof)
             tried['rerouted'] = True
         tried['profile'] = prof

@@ -175,6 +175,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends tor tor-geoipdb
     && rm -rf /var/lib/apt/lists/* \
     && tor --version | head -1
 
+# wireproxy: a WireGuard tunnel in user space offered as a local SOCKS port.
+# services/protonVpn.js runs it for the Proton VPN route (between Tor and this
+# host's own IP). No TUN device or extra container privileges needed.
+ARG WIREPROXY_VERSION=v1.1.3
+ARG WIREPROXY_SHA256=e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c
+RUN curl -fsSL -o /tmp/wireproxy.tgz "https://github.com/windtf/wireproxy/releases/download/${WIREPROXY_VERSION}/wireproxy_linux_amd64.tar.gz" \
+    && echo "${WIREPROXY_SHA256}  /tmp/wireproxy.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/wireproxy.tgz -C /usr/local/bin wireproxy \
+    && chmod 755 /usr/local/bin/wireproxy && rm -f /tmp/wireproxy.tgz \
+    && wireproxy --version
+
 # Docker CLI + buildx: the console's engine upgrade runs
 # scripts/engine-upgrade.sh in a helper container started from this image
 # (the project directory and the Docker socket are mounted into it).

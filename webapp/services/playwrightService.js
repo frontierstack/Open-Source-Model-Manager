@@ -739,7 +739,8 @@ async function getBrowser(lease = null, mode = 'legacy') {
         const browser = await launchChromium(mode, {
             headless: true,
             // Every page load leaves through the route proxy (Tor first, this
-            // host's own IP for sites that refuse Tor — services/webRoute.js).
+            // Proton VPN, then this host's own IP for sites that refuse the
+            // route before — services/webRoute.js).
             proxy: { server: require('./webRoute').PROXY_URL },
             args: [
                 // WebRTC may only use the proxy (direct STUN/UDP would leak this
@@ -1568,12 +1569,14 @@ function looksBotWalled(r) {
  */
 async function fetchUrlContent(url, options = {}) {
     const r = await fetchUrlContentPersona(url, options);
-    // A bot wall while the site was going over Tor: mark the site (it now goes
-    // out from this host's own IP) and read it once more.
-    if (!options._rerouted && looksBotWalled(r)) {
+    // A bot wall while the site was going over Tor or the VPN: mark the site
+    // (it now takes the next route: Proton VPN, then this host's own IP) and
+    // read it again — up to twice, once per remaining route.
+    const hops = Number(options._rerouted) || 0;
+    if (hops < 2 && looksBotWalled(r)) {
         const why = r && r.success === false ? r.error : ((r && r.title) || 'bot check');
         if (await require('./webRoute').noteBlockedAsync(url, `browser: ${String(why).slice(0, 60)}`)) {
-            const r2 = await fetchUrlContentPersona(url, { ...options, _rerouted: true });
+            const r2 = await fetchUrlContent(url, { ...options, _rerouted: hops + 1 });
             return { ...r2, rerouted: true };
         }
     }
@@ -4422,16 +4425,20 @@ async function isBlankImage(buffer) {
     } catch (_) { return false; }
 }
 
-// A capture refused while the site went over Tor (bot check, blank page, bot
-// status) marks the site in services/webRoute.js and is taken once more from
-// this host's own IP.
+// A capture refused while the site went over Tor or the VPN (bot check, blank
+// page, bot status) marks the site in services/webRoute.js and is taken again
+// on the next route (Proton VPN, then this host's own IP).
 async function capturePage(url, options = {}) {
     const r = await capturePageOnce(url, options);
     if (r && !r.success && !options._rerouted
         && (r.aborted === 'challenge' || r.blank || /bot-check|HTTP (?:401|403|406|429|503)\b/i.test(String(r.error || '')))) {
+        const refusedBy = x => x && !x.success && (x.aborted === 'challenge' || x.blank || /bot-check|HTTP (?:401|403|406|429|503)\b/i.test(String(x.error || '')));
         const why = r.blank ? 'blank page' : r.aborted === 'challenge' ? 'bot check' : String(r.error || '').slice(0, 60);
         if (await require('./webRoute').noteBlockedAsync(url, `screenshot: ${why}`)) {
-            const r2 = await capturePageOnce(url, { ...options, _rerouted: true });
+            let r2 = await capturePageOnce(url, { ...options, _rerouted: true });
+            if (refusedBy(r2) && await require('./webRoute').noteBlockedAsync(url, `screenshot: ${why}`)) {
+                r2 = await capturePageOnce(url, { ...options, _rerouted: true });
+            }
             if (r2 && r2.success) return { ...r2, rerouted: true };
             return captureOtherPersona(url, options, { ...r2, rerouted: true });
         }

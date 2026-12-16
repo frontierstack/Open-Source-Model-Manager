@@ -248,16 +248,16 @@ function helperConfig() {
  * file name (the base64 image is written to disk, not passed on).
  * Resolves { ok, runId, done, steps, error, stderrTail }.
  */
-// A run that ended blocked while a site was going over Tor is run once more:
-// the block marked the site (services/webRoute.js), so the second run reaches
-// it from this host's own IP.
+// A run that ended blocked while a site was going over Tor or the VPN is run
+// again: the block marked the site (services/webRoute.js), so the next run
+// reaches it through the next route (Proton VPN, then this host's own IP).
 async function run(opts) {
-    const r = await runOnce(opts);
-    if (r && r.routeChanged && r.done && r.done.status === 'blocked' && !r.aborted && !(opts.signal && opts.signal.aborted)) {
-        console.log(`[browser_agent] ${r.runId}: blocked over Tor — running again from this host's own IP`);
-        try { opts.onEvent && opts.onEvent({ type: 'note', text: 'The site refused Tor; retrying from this server\'s own IP' }, { runId: r.runId }); } catch (_) {}
-        const r2 = await runOnce(opts);
-        return { ...r2, rerouted: true };
+    let r = await runOnce(opts);
+    for (let hop = 0; hop < 2; hop++) {
+        if (!(r && r.routeChanged && r.done && r.done.status === 'blocked' && !r.aborted && !(opts.signal && opts.signal.aborted))) break;
+        console.log(`[browser_agent] ${r.runId}: blocked on its route — running again on the next one`);
+        try { opts.onEvent && opts.onEvent({ type: 'note', text: 'The site refused this network route; retrying on the next one' }, { runId: r.runId }); } catch (_) {}
+        r = { ...(await runOnce(opts)), rerouted: true };
     }
     return r;
 }
@@ -362,7 +362,7 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
                 steps.push(ev);
                 if (ev.blocked && (ev.blocked.host || ev.url)) {
                     const h = ev.blocked.host || webRoute.hostOfUrl(ev.url);
-                    if (webRoute.lastRouteFor(h) === 'tor' && webRoute.noteBlocked(h, 'browser agent: blocked')) routeChanged = true;
+                    if (webRoute.isPrivateRoute(webRoute.lastRouteFor(h)) && webRoute.noteBlocked(h, 'browser agent: blocked')) routeChanged = true;
                 }
             } else if (ev.type === 'file') {
                 // Chunks of one file arrive in order (seq 0..n, last:true).
@@ -389,7 +389,7 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
                 if (ev.status === 'blocked') {
                     const u = (String(ev.result || '').match(/https?:\/\/\S+/) || [readUrl || ''])[0];
                     const h = webRoute.hostOfUrl(u);
-                    if (h && webRoute.lastRouteFor(h) === 'tor' && webRoute.noteBlocked(h, 'browser agent: blocked')) routeChanged = true;
+                    if (h && webRoute.isPrivateRoute(webRoute.lastRouteFor(h)) && webRoute.noteBlocked(h, 'browser agent: blocked')) routeChanged = true;
                 }
             }
             try { onEvent && onEvent(ev, { runId }); } catch (_) {}

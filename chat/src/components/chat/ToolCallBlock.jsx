@@ -275,29 +275,33 @@ function WebRouteBadge({ route }) {
     const hosts = Array.isArray(route.hosts) ? route.hosts : [];
     const finals = new Set(hosts.map(h => h.final).filter(Boolean));
     if (!finals.size && route.route) finals.add(route.route);
-    const torThenIp = route.fellBack || hosts.some(h => h.fellBack);
+    const short = (r) => (r === 'tor' ? 'Tor' : r === 'proton' ? 'Proton VPN' : r === 'refused' ? 'refused' : 'server IP');
+    const name = (r) => (r === 'refused' ? 'refused (no-fallback list)' : short(r));
     const refused = finals.has('refused');
-    const viaIp = finals.has('direct');
-    const viaTor = finals.has('tor');
-    const label = refused && !viaIp && !viaTor ? 'Tor only · refused'
-        : refused ? 'Tor only · partly refused'
-        : viaTor && !viaIp ? 'Tor'
-        : viaIp && !viaTor ? (torThenIp ? 'Tor → server IP' : 'server IP')
-        : 'Tor + server IP';
+    const live = ['tor', 'proton', 'direct'].filter(r => finals.has(r));
+    // A site that was moved along (Tor refused it, so Proton VPN / the server IP read it).
+    const moved = hosts.find(h => h.fellBack && Array.isArray(h.routes) && h.routes.length > 1);
+    const path = moved ? moved.routes.filter(r => r !== 'refused').map(short).join(' → ') : '';
+    const label = refused && !live.length ? 'Private route only · refused'
+        : refused ? 'Private route only · partly refused'
+        : live.length === 1 ? (path || short(live[0]))
+        : live.map(short).join(' + ');
     const color = refused ? 'var(--danger, #ef4444)'
-        : viaTor && !viaIp ? 'var(--accent-primary, #8b5cf6)'
-        : viaIp && !viaTor && !torThenIp ? 'var(--warning, #f59e0b)'
+        : live.length === 1 && live[0] === 'tor' ? 'var(--accent-primary, #8b5cf6)'
+        : live.length === 1 && live[0] === 'proton' ? 'var(--success, #22c55e)'
+        : live.length === 1 && live[0] === 'direct' && !path ? 'var(--warning, #f59e0b)'
         : 'var(--info, #0ea5e9)';
-    const name = (r) => (r === 'tor' ? 'Tor' : r === 'refused' ? 'refused (no-fallback list)' : 'server IP');
     const lines = hosts.map(h => {
         const how = h.routes && h.routes.length > 1 ? h.routes.map(name).join(' → ') : name(h.final);
         return `${h.host}: ${how}${h.reason ? ` (${h.reason})` : ''}`;
     });
     const title = [
-        refused ? 'A site on the no-fallback list could not be reached through Tor, so it was not contacted from this server\'s own IP'
-            : viaTor && !viaIp ? 'Sent through Tor'
-            : viaIp && !viaTor ? (torThenIp ? 'Tried Tor; the site refused it, so it was read from this server\'s own IP' : 'Sent from this server\'s own IP')
-            : 'Some hosts through Tor, some from this server\'s own IP',
+        refused ? 'A site on the no-fallback list could not be reached through Tor or Proton VPN, so it was not contacted from this server\'s own IP'
+            : live.length === 1 && path ? `The site refused ${path.split(' → ')[0]}, so the next route was used: ${path}`
+            : live.length === 1 && live[0] === 'tor' ? 'Sent through Tor'
+            : live.length === 1 && live[0] === 'proton' ? 'Sent through Proton VPN'
+            : live.length === 1 ? 'Sent from this server\'s own IP'
+            : `Different sites used different routes: ${live.map(short).join(', ')}`,
         ...lines,
         route.mode ? `Routing mode: ${route.mode}` : '',
     ].filter(Boolean).join('\n');

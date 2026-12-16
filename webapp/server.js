@@ -2983,9 +2983,16 @@ async function loadSystemSettings() {
     allowInternalNetworkFlag = settings.allowInternalNetwork === true;
     try { require('./services/egressProxy').setAllowInternal(allowInternalNetworkFlag); } catch (_) {}
     webRouteModeSetting = ['hybrid', 'tor', 'direct'].includes(settings.webRouteMode) ? settings.webRouteMode : (process.env.WEB_ROUTE_MODE || 'hybrid');
+    // The three switches. Installs from before Proton VPN have only webRouteMode.
+    webRouteTorSetting = typeof settings.webRouteTor === 'boolean' ? settings.webRouteTor : webRouteModeSetting !== 'direct';
+    webRouteProtonSetting = settings.webRouteProton === true;
+    webRouteDirectFallbackSetting = typeof settings.webRouteDirectFallback === 'boolean' ? settings.webRouteDirectFallback : webRouteModeSetting !== 'tor';
     webRouteNoFallbackSetting = Array.isArray(settings.webRouteNoFallback) ? settings.webRouteNoFallback.map(String) : [];
     try { webRouteNoFallbackSetting = webRoute.setNoFallback(webRouteNoFallbackSetting).entries; } catch (e) { console.warn('[webRoute] no-fallback list:', e.message); }
-    try { webRoute.init({ dataDir: DATA_DIR, mode: webRouteModeSetting }); } catch (e) { console.warn('[webRoute] init failed:', e.message); }
+    try {
+        webRoute.init({ dataDir: DATA_DIR, tor: webRouteTorSetting, proton: webRouteProtonSetting, directFallback: webRouteDirectFallbackSetting });
+        webRouteModeSetting = webRoute.getMode();
+    } catch (e) { console.warn('[webRoute] init failed:', e.message); }
     systemModelRoles = modelRolesSvc.sanitizeSystemRoles(settings.modelRoles);
     const savedUploadMax = clampUploadMaxMb(settings.uploadMaxMb);
     if (savedUploadMax !== null && savedUploadMax !== uploadMaxMbSetting) {
@@ -2995,7 +3002,14 @@ async function loadSystemSettings() {
     return { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting };
 }
 let webRouteModeSetting = process.env.WEB_ROUTE_MODE || 'hybrid';
-let webRouteNoFallbackSetting = [];   // sites that go through Tor only, never this host's IP
+let webRouteNoFallbackSetting = [];   // sites that go through Tor / Proton VPN only, never this host's IP
+let webRouteTorSetting = webRouteModeSetting !== 'direct';
+let webRouteProtonSetting = false;
+let webRouteDirectFallbackSetting = webRouteModeSetting !== 'tor';
+const webRouteSettingsJson = () => ({
+    webRouteMode: webRouteModeSetting, webRouteTor: webRouteTorSetting, webRouteProton: webRouteProtonSetting,
+    webRouteDirectFallback: webRouteDirectFallbackSetting, webRouteNoFallback: webRouteNoFallbackSetting,
+});
 
 // Server-wide model roles (set on the Models page): the PRIMARY does the work,
 // the CHECKER reviews/edits it and answers the primary's consult_expert calls.
@@ -3040,7 +3054,7 @@ async function pruneMissingRoleModels(reason) {
 }
 
 async function saveSystemSettings() {
-    const settings = { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting, webRouteNoFallback: webRouteNoFallbackSetting };
+    const settings = { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, ...webRouteSettingsJson() };
     await fs.writeFile(SYSTEM_SETTINGS_FILE, JSON.stringify(settings, null, 2));
     return settings;
 }
@@ -13400,7 +13414,7 @@ async function fetchHtmlForParse(url) {
     return { error: `Could not fetch ${url} (${tried.join(' → ')})` };
 }
 
-// Every skill run: one retry from this host's own IP when a site refused Tor.
+// Every skill run: a retry on the next route when a site refused Tor / the VPN.
 // Sandboxed skills reach the internet through the egress proxy, which goes
 // out via Tor first (services/webRoute.js); a TLS tunnel cannot see a 403, so
 // the refusal shows up only in the skill's result — read it here, mark the
@@ -13438,17 +13452,20 @@ async function executePythonSkill(skill, params, ctx = null) {
     try {
         if (webRoute.getMode() === 'direct') return result;
         const paramHosts = urlHostsInParams(params);
-        const torHosts = webRoute.hostsSince(startedAt, { route: 'tor' });
-        const reason = skillResultRefusal(result);
-        if (reason && torHosts.length) {
-            // The sites this run named that went over Tor; failing that, every
-            // site the run reached over Tor (a script that built its own URL).
-            const named = torHosts.filter(h => paramHosts.includes(h));
-            const marked = (named.length ? named : torHosts).slice(0, 4).filter(h => webRoute.noteBlocked(h, `${skill.name}: ${reason}`));
-            if (marked.length) {
-                console.log(`[webRoute] ${skill.name}: ${marked.join(', ')} refused Tor (${reason}) — running it again from this host's own IP`);
-                result = await executePythonSkillOnce(skill, params, ctx);
-            }
+        // Up to two more runs: Tor refused -> Proton VPN, VPN refused -> own IP.
+        for (let hop = 0, since = startedAt; hop < 2; hop++) {
+            const reason = skillResultRefusal(result);
+            if (!reason) break;
+            const privHosts = [...new Set([...webRoute.hostsSince(since, { route: 'tor' }), ...webRoute.hostsSince(since, { route: 'proton' })])];
+            if (!privHosts.length) break;
+            // The sites this run named that went over a private route; failing
+            // that, every such site it reached (a script that built its own URL).
+            const named = privHosts.filter(h => paramHosts.includes(h));
+            const marked = (named.length ? named : privHosts).slice(0, 4).filter(h => webRoute.noteBlocked(h, `${skill.name}: ${reason}`));
+            if (!marked.length) break;
+            console.log(`[webRoute] ${skill.name}: ${marked.join(', ')} refused its route (${reason}) — running it again on the next one`);
+            since = Date.now();
+            result = await executePythonSkillOnce(skill, params, ctx);
         }
         const hosts = [...new Set([...paramHosts, ...webRoute.hostsSince(startedAt)])];
         if (result && typeof result === 'object' && !Array.isArray(result) && hosts.length && !result.network) {
@@ -16187,7 +16204,8 @@ function noteBackendOk(name) { searchBackendMemo.delete(name); }
 // return a DIRECTIVE error (the raw axios code, e.g. ERR_BAD_REQUEST, told the
 // model nothing and it kept retrying).
 async function axiosLastResort(url, timeout) {
-    const result = await fetchUrlContentAxios(url, timeout, 12000, { includeRawHtml: true, includeHeaders: true });
+    // The end of the cascade: here the plain client may use every route, this host's own IP included.
+    const result = await webRoute.withRouteContext({ keepOwnIpLast: false }, () => fetchUrlContentAxios(url, timeout, 12000, { includeRawHtml: true, includeHeaders: true }));
     const statusMatch = String(result?.error || '').match(/HTTP (\d{3})/);
     const status = result.status || (statusMatch ? parseInt(statusMatch[1], 10) : 0);
     const waf = challengeFromHeaders(status, result.respHeaders);
@@ -16214,7 +16232,13 @@ async function axiosLastResort(url, timeout) {
     };
 }
 
+// The cascade's early plain-HTTP reads may move a site from Tor to Proton VPN
+// but not on to this host's own IP: that step is left to the browser-grade
+// layers below (and to axiosLastResort), so the own IP really is the last resort.
 async function fetchUrlContent(url, options = {}) {
+    return webRoute.withRouteContext({ keepOwnIpLast: true }, () => fetchUrlContentCascade(url, options));
+}
+async function fetchUrlContentCascade(url, options = {}) {
     const timeout = options.timeout || 12000;
     const maxLength = options.maxLength || 12000;
 
@@ -32948,7 +32972,7 @@ function getHostIp() {
 // security posture); the /public variant below exposes only the harmless
 // values every authenticated client needs (upload pre-checks in the UIs).
 app.get('/api/system-settings', requireAdmin, async (req, res) => {
-    res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting, webRouteNoFallback: webRouteNoFallbackSetting });
+    res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, ...webRouteSettingsJson() });
 });
 
 // Web traffic routing status (Tor state, exit IP, sites served from this host's
@@ -32961,6 +32985,43 @@ app.post('/api/system/web-route/clear', requireAdmin, async (req, res) => {
     webRoute.clearRefused(req.body && req.body.site);
     res.json(webRoute.status());
 });
+
+// Proton VPN setup (services/protonVpn.js): the route between Tor and this
+// host's own IP. Sign-in takes the account's email + password (+ two-factor
+// code); the password is used for that one call and never stored or logged.
+// The other way in is a WireGuard configuration from the Proton account page.
+const protonVpnReply = (res, fn) => Promise.resolve().then(fn).then(
+    (out) => res.json({ ...out, route: webRoute.settings() }),
+    (e) => {
+        const human = e && e.code === 9001;
+        res.status(human ? 409 : (e && e.name === 'ProtonError' ? 400 : 500)).json({
+            error: (e && e.message) || 'Proton VPN request failed',
+            ...(human ? { humanVerification: true } : {}),
+        });
+    });
+app.get('/api/system/proton-vpn', requireAdmin, (req, res) => res.json(webRoute.protonVpn.status()));
+app.post('/api/system/proton-vpn/login', requireAdmin, (req, res) => protonVpnReply(res, () => {
+    const b = req.body || {};
+    if (b.twoFactorCode && !b.password) return webRoute.protonVpn.twoFactor(b.twoFactorCode);
+    return webRoute.protonVpn.login({ username: b.username, password: b.password, twoFactorCode: b.twoFactorCode });
+}));
+app.post('/api/system/proton-vpn/config', requireAdmin, (req, res) => protonVpnReply(res, () => webRoute.protonVpn.setConfig(String((req.body && req.body.config) || '').slice(0, 20000))));
+app.post('/api/system/proton-vpn/country', requireAdmin, (req, res) => protonVpnReply(res, () => webRoute.protonVpn.setCountry(req.body && req.body.country)));
+app.post('/api/system/proton-vpn/reconnect', requireAdmin, (req, res) => protonVpnReply(res, () => webRoute.protonVpn.reconnect()));
+app.post('/api/system/proton-vpn/check', requireAdmin, (req, res) => protonVpnReply(res, async () => {
+    try { await webRoute.protonVpn.checkExitIp(); } catch (_) { /* status shows the state */ }
+    return webRoute.protonVpn.status();
+}));
+app.delete('/api/system/proton-vpn', requireAdmin, (req, res) => protonVpnReply(res, async () => {
+    const out = await webRoute.protonVpn.signOut();
+    if (webRouteProtonSetting) {
+        webRouteProtonSetting = false;
+        webRoute.configure({ proton: false });
+        webRouteModeSetting = webRoute.getMode();
+        await saveSystemSettings();
+    }
+    return out;
+}));
 
 // Model roles: readable by any signed-in user (the chat shows the server
 // default), writable by admins from the Models page.
@@ -33077,10 +33138,24 @@ app.put('/api/system-settings', requireAdmin, async (req, res) => {
             if (!['hybrid', 'tor', 'direct'].includes(req.body.webRouteMode)) {
                 return res.status(400).json({ error: 'webRouteMode must be hybrid, tor or direct' });
             }
-            webRouteModeSetting = req.body.webRouteMode;
-            webRoute.setMode(webRouteModeSetting);
+            webRoute.setMode(req.body.webRouteMode);
+            const now = webRoute.settings();
+            webRouteTorSetting = now.tor; webRouteDirectFallbackSetting = now.directFallback; webRouteModeSetting = now.mode;
             await saveSystemSettings();
-            console.log(`[system-settings] webRouteMode set to ${webRouteModeSetting} by ${req.user?.username || req.userId || 'admin'}`);
+            console.log(`[system-settings] webRouteMode set to ${req.body.webRouteMode} by ${req.user?.username || req.userId || 'admin'}`);
+        }
+        // The three route switches: Tor, Proton VPN, and the fallback to this
+        // server's own IP (order Tor -> Proton VPN -> own IP).
+        const routeFlags = ['webRouteTor', 'webRouteProton', 'webRouteDirectFallback'].filter(k => req.body?.[k] !== undefined);
+        if (routeFlags.length) {
+            for (const k of routeFlags) if (typeof req.body[k] !== 'boolean') return res.status(400).json({ error: `${k} must be true or false` });
+            if (req.body.webRouteProton === true && !webRoute.protonVpn.isConfigured()) {
+                return res.status(400).json({ error: 'Connect a Proton account or WireGuard configuration before turning Proton VPN on' });
+            }
+            const now = webRoute.configure({ tor: req.body.webRouteTor, proton: req.body.webRouteProton, directFallback: req.body.webRouteDirectFallback });
+            webRouteTorSetting = now.tor; webRouteProtonSetting = now.proton; webRouteDirectFallbackSetting = now.directFallback; webRouteModeSetting = now.mode;
+            await saveSystemSettings();
+            console.log(`[system-settings] web route: Tor ${now.tor ? 'on' : 'off'}, Proton VPN ${now.proton ? 'on' : 'off'}, own-IP fallback ${now.directFallback ? 'on' : 'off'} by ${req.user?.username || req.userId || 'admin'}`);
         }
         let noFallbackInvalid;
         if (req.body?.webRouteNoFallback !== undefined) {
@@ -33093,7 +33168,7 @@ app.put('/api/system-settings', requireAdmin, async (req, res) => {
             await saveSystemSettings();
             console.log(`[system-settings] web no-fallback list: ${r.entries.length} entries${r.invalid.length ? `, ${r.invalid.length} invalid ignored` : ''} by ${req.user?.username || req.userId || 'admin'}`);
         }
-        res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, webRouteMode: webRouteModeSetting, webRouteNoFallback: webRouteNoFallbackSetting, ...(noFallbackInvalid ? { webRouteNoFallbackInvalid: noFallbackInvalid } : {}) });
+        res.json({ allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, ...webRouteSettingsJson(), ...(noFallbackInvalid ? { webRouteNoFallbackInvalid: noFallbackInvalid } : {}) });
     } catch (err) {
         console.error('[system-settings] update failed:', err);
         res.status(500).json({ error: 'Failed to update system settings' });
@@ -37050,9 +37125,17 @@ app.use((req, res) => {
                     const head = Buffer.isBuffer(stdout) ? stdout.slice(0, 4000).toString('latin1') : String(stdout || '').slice(0, 4000);
                     const refused = err || /^(401|403|406|429|503)\b/.test(head.trim())
                         || (head.length < 4000 && /Just a moment|captcha|Access Denied|Attention Required/i.test(head));
-                    if (refused && webRoute.lastRouteFor(host, Date.now() - 60000) === 'tor'
-                        && webRoute.noteBlocked(url, err ? `curl: ${String(err.code || err.message).slice(0, 40)}` : `curl: ${head.trim().slice(0, 3)}`)) {
-                        return run(cb);
+                    const isRefused = (e, out) => {
+                        const h2 = Buffer.isBuffer(out) ? out.slice(0, 4000).toString('latin1') : String(out || '').slice(0, 4000);
+                        return e || /^(401|403|406|429|503)\b/.test(h2.trim()) || (h2.length < 4000 && /Just a moment|captcha|Access Denied|Attention Required/i.test(h2));
+                    };
+                    const why = err ? `curl: ${String(err.code || err.message).slice(0, 40)}` : `curl: ${head.trim().slice(0, 3)}`;
+                    if (refused && webRoute.isPrivateRoute(webRoute.lastRouteFor(host, Date.now() - 60000)) && webRoute.noteBlocked(url, why)) {
+                        // Next route (Proton VPN or this host's IP); once more after that if it is refused too.
+                        return run((e2, o2, s2) => {
+                            if (isRefused(e2, o2) && webRoute.isPrivateRoute(webRoute.lastRouteFor(host, Date.now() - 60000)) && webRoute.noteBlocked(url, why)) return run(cb);
+                            cb(e2, o2, s2);
+                        });
                     }
                     cb(err, stdout, stderr);
                 });
