@@ -674,7 +674,10 @@ function create(deps) {
     }
     function adoptConfig(backend, containerName, env) {
         const get = (k) => { const hit = env.find(e => e.startsWith(`${k}=`)); return hit ? hit.slice(k.length + 1) : null; };
-        const devices = (get('MODELSERVER_GPU_DEVICES') || '').split(',').map(Number).filter(n => Number.isInteger(n));
+        // No marker = every card. (Number('') is 0: splitting an empty marker
+        // used to read as "pinned to GPU 0", and the instance card then showed
+        // only that one card after every webapp restart.)
+        const devices = (get('MODELSERVER_GPU_DEVICES') || '').split(',').map(x => x.trim()).filter(x => /^\d+$/.test(x)).map(Number);
         const gpuDevices = devices.length ? devices : null;
         if (backend === 'strata') {
             const port = parseInt(get('STRATA_PORT') || get('PORT') || '8080', 10);
