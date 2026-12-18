@@ -322,7 +322,11 @@ function socksConnect(host, port, timeoutMs = 15000) {
                 return;
             }
             if (buf.length < 5) return;
-            if (buf[1] !== 0) return fail(new Error(`Proton VPN could not reach ${host}:${port} (SOCKS code ${buf[1]})`));
+            if (buf[1] !== 0) {
+                const err = new Error(`Proton VPN could not reach ${host}:${port} (SOCKS code ${buf[1]})`);
+                err.socksCode = buf[1];
+                return fail(err);
+            }
             const need = buf[3] === 1 ? 10 : buf[3] === 4 ? 22 : 7 + buf[4];
             if (buf.length < need) return;
             const rest = buf.slice(need);

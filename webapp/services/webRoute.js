@@ -20,8 +20,11 @@
 // these agents), the sandbox/browser-agent egress proxy (connect()), and the
 // Python engine, Playwright and curl via the local HTTP proxy on
 // 127.0.0.1:WEB_ROUTE_PORT. Internal hosts (containers, RFC1918, localhost) and
-// infrastructure hosts (model downloads, package registries, chat delivery
-// APIs) are never sent through Tor or the VPN.
+// infrastructure hosts (model downloads, package registries) are never sent
+// through Tor or the VPN. What is not HTTP follows the same order elsewhere:
+// DNS lookups (services/routedDns.js), port checks (services/netTools.js), and
+// tool containers, which have no way out except the proxy while a private
+// route is on (services/sandboxNet.js).
 
 const fs = require('fs');
 const path = require('path');
@@ -51,13 +54,23 @@ const TOR_CONNECT_TIMEOUT_MS = parseInt(process.env.TOR_CONNECT_TIMEOUT_MS || '2
 const EXIT_NODES = process.env.TOR_EXIT_NODES === undefined ? '{us}' : process.env.TOR_EXIT_NODES;
 const BLOCK_STATUSES = new Set([401, 403, 406, 429, 503]);
 
-// Never through Tor: model/package downloads and chat-delivery APIs. They are
-// not web reads, they are rate-limited per IP, and Tor would only slow them.
+// Never through Tor: model and package downloads. They are not web reads, they
+// are rate-limited per IP, and Tor would only slow them.
 const DIRECT_HOSTS = [
-    'huggingface.co', 'hf.co', 'api.telegram.org', 'slack.com', 'docker.io', 'docker.com', 'ghcr.io',
+    'huggingface.co', 'hf.co', 'docker.io', 'docker.com', 'ghcr.io',
     'pkg-containers.githubusercontent.com', 'pypi.org', 'pythonhosted.org', 'registry.npmjs.org',
     'npmjs.org', 'debian.org', 'ubuntu.com', 'nvidia.com', 'nvidia.github.io',
     ...String(process.env.WEB_ROUTE_DIRECT_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
+];
+
+// Message-delivery APIs (automation Telegram / Slack steps and triggers) are
+// routed like everything else. Their 401 / 403 / 429 answers are about the
+// request — a wrong token, a bot removed from a chat, flood control — never
+// about the address it came from, so such an answer does not move them on to
+// the next route. A route that cannot connect to them still hands over.
+const API_HOSTS = [
+    'api.telegram.org', 'slack.com',
+    ...String(process.env.WEB_ROUTE_API_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
 ];
 
 const ROUTE_ERROR_HEADER = 'x-web-route-error';
@@ -140,6 +153,11 @@ function isPublicHost(host) {
 function isDirectHost(host) {
     const h = siteOf(host);
     return DIRECT_HOSTS.some(d => h === d || h.endsWith('.' + d));
+}
+
+function isApiHost(host) {
+    const h = siteOf(host);
+    return API_HOSTS.some(d => h === d || h.endsWith('.' + d));
 }
 
 /** The live "this site refused this route" entry, or null. */
@@ -285,7 +303,7 @@ function record(host, route, via, note) {
  */
 function noteBlocked(urlOrHost, reason, route) {
     const host = /^[a-z]+:\/\//i.test(String(urlOrHost)) ? hostOfUrl(urlOrHost) : String(urlOrHost || '');
-    if (!routable(host)) return false;
+    if (!routable(host) || isApiHost(host)) return false;
     let r = isPrivateRoute(route) ? route : lastRouteFor(host, Date.now() - 10 * 60000);
     if (!isPrivateRoute(r)) r = routeFor(host);
     if (!isPrivateRoute(r) || !privateRoutes().includes(r)) return false;
@@ -417,7 +435,9 @@ function socksConnect(host, port, timeoutMs = TOR_CONNECT_TIMEOUT_MS, route = 't
                 if (buf.length < 5) return;
                 if (buf[1] !== 0) {
                     const why = ['', 'general failure', 'not allowed', 'network unreachable', 'host unreachable', 'connection refused', 'TTL expired', 'command not supported', 'address type not supported'][buf[1]] || `code ${buf[1]}`;
-                    return fail(new Error(`Tor could not reach ${host}:${port} (${why})`));
+                    const err = new Error(`Tor could not reach ${host}:${port} (${why})`);
+                    err.socksCode = buf[1];
+                    return fail(err);
                 }
                 const atyp = buf[3];
                 const need = atyp === 1 ? 10 : atyp === 4 ? 22 : 7 + buf[4];
@@ -446,7 +466,7 @@ function connectOne(address, port, timeoutMs) {
         sock.once('error', onErr);
     });
 }
-async function directConnect(host, port) {
+async function directConnect(host, port, { addressGuard = null, timeoutMs = 0 } = {}) {
     let addrs;
     if (net.isIP(host)) addrs = [{ address: host, family: net.isIP(host) }];
     else addrs = await dns.promises.lookup(host, { all: true });
@@ -454,9 +474,21 @@ async function directConnect(host, port) {
     // A name that resolves to a listed IP is that site: never reach it directly.
     const listed = addrs.find(a => ipOnNoFallback(a.address));
     if (listed) throw noFallbackError(host, `it resolves to ${listed.address}`);
+    // The caller's rule for the addresses this host may connect to from here
+    // (the sandbox proxy: no private or metadata address). Checked on the
+    // addresses actually used, so the answer cannot change between a check
+    // and the connection.
+    if (addressGuard) {
+        const bad = addrs.find(a => !addressGuard(a.address));
+        if (bad) {
+            const e = new Error(`${siteOf(host)} resolves to ${bad.address}, which may not be reached from here`);
+            e.code = 'EADDRBLOCKED';
+            throw e;
+        }
+    }
     let last;
     for (const a of addrs.slice(0, 6)) {
-        try { return await connectOne(a.address, port, a.family === 4 ? 6000 : 3000); }
+        try { return await connectOne(a.address, port, timeoutMs || (a.family === 4 ? 6000 : 3000)); }
         catch (e) { last = e; }
     }
     throw last || new Error(`no address for ${host}`);
@@ -488,7 +520,7 @@ function waitForRoute(route, ms) {
  * (Tor -> Proton VPN -> own IP, as far as they are on and allowed for the
  * site); two failures in a row park the site on the next route for a while.
  */
-async function connect(host, port, { via = '' } = {}) {
+async function connect(host, port, { via = '', addressGuard = null } = {}) {
     const list = plan(host);
     const noFb = isPublicHost(host) && isNoFallbackHost(host);
     if (!list.length) {
@@ -500,7 +532,7 @@ async function connect(host, port, { via = '' } = {}) {
         const r = list[i];
         const later = list.slice(i + 1);
         if (r === 'direct') {
-            const sock = await directConnect(host, port);
+            const sock = await directConnect(host, port, { addressGuard });
             if (routable(host)) record(host, 'direct', via, failedRoute ? `${failedRoute} failed` : '');
             return { socket: sock, route: 'direct' };
         }
@@ -535,6 +567,18 @@ async function connect(host, port, { via = '' } = {}) {
         throw noFallbackError(host, `${ROUTE_LABEL[failedRoute] || 'the private routes'} could not reach it (${String(lastErr && lastErr.message || 'not connected').slice(0, 80)})`);
     }
     throw lastErr || new Error(`no route to ${host}`);
+}
+
+/**
+ * Open a TCP connection through ONE named route, with no fallback and nothing
+ * remembered about the site. For callers that walk the routes themselves
+ * (DNS lookups, port checks): they decide what a failure on a route means.
+ */
+function connectVia(route, host, port, { timeoutMs = 0, addressGuard = null } = {}) {
+    if (route === 'direct') return directConnect(host, port, { addressGuard, timeoutMs });
+    if (!isPrivateRoute(route)) return Promise.reject(new Error(`unknown route "${route}"`));
+    if (!routeReady(route)) return Promise.reject(new Error(`${ROUTE_LABEL[route]} is not connected`));
+    return socksConnect(host, port, timeoutMs || TOR_CONNECT_TIMEOUT_MS, route);
 }
 
 // Node agents that open every connection through connect(). keepAlive off so a
@@ -756,7 +800,8 @@ function startTor() {
                 checkExitIp().catch(() => {});
             }
         }
-        if (/\[(warn|err)\]/.test(line) && !/running Tor as root/.test(line)) log(`tor: ${torLastLine}`);
+        // Port checks and reads of IP-address URLs hand Tor a bare address on purpose.
+        if (/\[(warn|err)\]/.test(line) && !/running Tor as root|giving Tor only an IP address/.test(line)) log(`tor: ${torLastLine}`);
     };
     let pending = '';
     const feed = d => { pending += d.toString(); const parts = pending.split('\n'); pending = parts.pop(); parts.forEach(onLine); };
@@ -886,7 +931,8 @@ function clearRefused(site) {
 
 module.exports = {
     init, setMode, getMode, configure, withRouteContext, ROUTE_ERROR_HEADER, settings, status, clearRefused, checkExitIp, isPrivateRoute, ROUTE_LABEL, protonVpn,
-    routeFor, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
+    routeFor, routesFor: plan, connectVia, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
+    get directFallback() { return directFallback; },
     _internals: { plan, setTorReadyForTest: (v) => { torReady = !!v; }, setSwitchesForTest: (t, p, f) => { torOn = !!t; protonOn = !!p; directFallback = !!f; mode = computeMode(); } },
 };

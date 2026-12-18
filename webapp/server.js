@@ -13,6 +13,12 @@ const axios = require('axios');
 // request to a public host goes through it. See services/webRoute.js.
 const webRoute = require('./services/webRoute');
 webRoute.installAxios(axios);
+// Lookups and raw connections follow the same routing (dns_lookup, check_port,
+// ping_host run in the server for that reason); tool containers get a network
+// with no direct way out while a private route is on.
+const routedDns = require('./services/routedDns');
+const netTools = require('./services/netTools');
+const sandboxNet = require('./services/sandboxNet');
 const Docker = require('dockerode');
 const crypto = require('crypto');
 const { StringDecoder } = require('string_decoder');
@@ -2997,6 +3003,7 @@ async function loadSystemSettings() {
         webRoute.init({ dataDir: DATA_DIR, tor: webRouteTorSetting, proton: webRouteProtonSetting, directFallback: webRouteDirectFallbackSetting });
         webRouteModeSetting = webRoute.getMode();
     } catch (e) { console.warn('[webRoute] init failed:', e.message); }
+    try { sandboxNet.init({ allowInternal: allowInternalNetwork }); } catch (e) { console.warn('[sandbox-net] init failed:', e.message); }
     systemModelRoles = modelRolesSvc.sanitizeSystemRoles(settings.modelRoles);
     const savedUploadMax = clampUploadMaxMb(settings.uploadMaxMb);
     if (savedUploadMax !== null && savedUploadMax !== uploadMaxMbSetting) {
@@ -13516,6 +13523,8 @@ async function executePythonSkill(skill, params, ctx = null) {
     let result = await executePythonSkillOnce(skill, params, ctx);
     try {
         if (webRoute.getMode() === 'direct') return result;
+        // The server-run network tools walk the routes themselves and report it.
+        if (skill && !skill.userId && netTools.handlerFor(skill.name)) return result;
         const paramHosts = urlHostsInParams(params);
         // Up to two more runs: Tor refused -> Proton VPN, VPN refused -> own IP.
         for (let hop = 0, since = startedAt; hop < 2; hop++) {
@@ -13541,7 +13550,28 @@ async function executePythonSkill(skill, params, ctx = null) {
     return result;
 }
 
+// Sandbox scripts that open their own sockets while the sandbox network has no
+// route out: say what happened and what works instead (the bare "Network is
+// unreachable" reads like a broken sandbox).
+const SANDBOX_NO_ROUTE_RE = /Network is unreachable|ENETUNREACH|EHOSTUNREACH|\[Errno 101\]|No route to host/i;
+function addSandboxNetworkHint(result) {
+    if (!result || typeof result !== 'object' || result.networkHint) return;
+    const text = [result.error, result.stderr, result.stdout].filter(v => typeof v === 'string').map(v => v.slice(-3000)).join('\n');
+    if (!SANDBOX_NO_ROUTE_RE.test(text)) return;
+    result.networkHint = 'The sandbox has no direct internet connection: every request leaves through the server\'s private route (Tor / VPN). HTTP and HTTPS clients work as they are (requests, urllib, curl, fetch, git, pip, npm use the proxy by themselves) and names resolve normally. A raw socket to a remote host does not connect — use the dns_lookup tool for DNS records, check_port for a TCP port test, and the web / http_request tools for requests.';
+}
+
 async function executePythonSkillOnce(skill, params, ctx = null) {
+    // Built-in network tools that are not HTTP run in the server, through the
+    // web routing (services/netTools.js): a subprocess or a sandbox container
+    // would do the lookup or the connection from this host's own address.
+    if (skill && !skill.userId) {
+        const netHandler = netTools.handlerFor(skill.name);
+        if (netHandler) {
+            try { return await netHandler(params && typeof params === 'object' ? params : {}); }
+            catch (e) { return { success: false, error: String(e && e.message || e).slice(0, 400) }; }
+        }
+    }
     if (skill && skill.name === 'parse_html' && params && typeof params === 'object') {
         const hasHtml = ['html', 'htmlString', 'content'].some(k => typeof params[k] === 'string' && params[k].trim());
         const url = typeof params.url === 'string' ? params.url.trim() : '';
@@ -13670,6 +13700,7 @@ async function executePythonSkillOnce(skill, params, ctx = null) {
                 sandbox.cleanupRun(run.runId).catch(() => {});
             }
             if (run.result && typeof run.result === 'object') {
+                if (run.isolatedNet) addSandboxNetworkHint(run.result);
                 if (run.artifacts.length) {
                     // Stamp the conversation onto the URL so the download
                     // route can re-resolve the file from the conversation's
@@ -14027,43 +14058,21 @@ async function executeLegacySkill(skillName, params) {
                 }
                 break;
 
+            // Lookups and port checks leave through the web routing (Tor, then
+            // Proton VPN, this host's address last) — services/netTools.js.
             case 'dns_lookup':
-                if (!params.domain) {
-                    throw new Error('domain required' );
-                }
-                const dns = require('dns').promises;
-                try {
-                    const addresses = await dns.resolve4(params.domain);
-                    result = { success: true, addresses };
-                } catch (e) {
-                    throw new Error('DNS lookup failed: ' + e.message );
-                }
+                result = await netTools.dnsLookup(params || {});
+                if (!result.success) throw new Error(result.error || 'DNS lookup failed');
                 break;
 
             case 'check_port':
-                if (!params.host || !params.port) {
-                    throw new Error('host and port required' );
-                }
-                const net = require('net');
-                result = await new Promise((resolve) => {
-                    const socket = new net.Socket();
-                    const timeout = setTimeout(() => {
-                        socket.destroy();
-                        resolve({ success: true, open: false, message: 'Connection timeout' });
-                    }, 3000);
+                result = await netTools.checkPort(params || {});
+                if (!result.success) throw new Error(result.error || 'port check failed');
+                break;
 
-                    socket.connect(params.port, params.host, () => {
-                        clearTimeout(timeout);
-                        socket.destroy();
-                        resolve({ success: true, open: true, message: 'Port is open' });
-                    });
-
-                    socket.on('error', () => {
-                        clearTimeout(timeout);
-                        socket.destroy();
-                        resolve({ success: true, open: false, message: 'Port is closed' });
-                    });
-                });
+            case 'ping_host':
+                result = await netTools.pingHost(params || {});
+                if (!result.success) throw new Error(result.error || 'ping failed');
                 break;
 
             // System Commands
@@ -33215,7 +33224,7 @@ app.get('/api/system-settings', requireAdmin, async (req, res) => {
 // own IP because they refuse Tor, recent connections).
 app.get('/api/system/web-route', requireAdmin, async (req, res) => {
     if (req.query.checkExit === '1') { try { await webRoute.checkExitIp(); } catch (_) {} }
-    res.json(webRoute.status());
+    res.json({ ...webRoute.status(), dns: routedDns.status(), sandboxNetwork: sandboxNet.status() });
 });
 app.post('/api/system/web-route/clear', requireAdmin, async (req, res) => {
     webRoute.clearRefused(req.body && req.body.site);
@@ -33835,7 +33844,6 @@ const NETWORK_SANDBOX_DEFAULTS = {
     // for Inter (or any remote stylesheet or image) came out in the fallback
     // font with its pictures missing — the PDF stopped looking like the HTML.
     html_to_pdf:     { allowlist: ['*'], note: 'web fonts, remote stylesheets and images referenced by the HTML being rendered' },
-    dns_lookup:      { allowlist: [] }, // doesn't use HTTP proxy; noop
     // Code-execution skills — the model needs general public internet so it
     // can pip install, fetch arbitrary APIs, run yt-dlp, etc. Private/internal
     // network access still blocked by the egress proxy's resolvesPublicly check.
@@ -33865,6 +33873,16 @@ async function migrateDefaultSkillsToSandbox() {
             // default is already sandbox=true per executePythonSkill's policy.
             if (s.userId) continue;
             let changed = false;
+
+            // dns_lookup / check_port / ping_host run in the server, through
+            // the web routing (services/netTools.js): no sandbox policy applies.
+            if (netTools.handlerFor(s.name)) {
+                if (s.sandbox !== false || s.network || s.allowlist) {
+                    s.sandbox = false; delete s.network; delete s.allowlist;
+                    dirty++;
+                }
+                continue;
+            }
 
             if (NETWORK_SANDBOX_DEFAULTS[s.name]) {
                 // Network-requiring defaults take precedence over the

@@ -360,6 +360,7 @@ except Exception as _e:
     const env = [];
     let networkMode = 'none';
     let egressToken = null;
+    let isolatedNet = null;
 
     if (network === 'none') {
         networkMode = 'none';
@@ -368,7 +369,15 @@ except Exception as _e:
             await cleanupRun(runId).catch(() => {});
             throw new Error('sandboxRunner: network=allowlist requires non-empty allowlist');
         }
-        networkMode = DEFAULT_NETWORK_NAME;
+        // While Tor or Proton VPN is on, the container joins the sandbox
+        // network, which has no route to the internet: only the egress proxy
+        // and the DNS forwarder of this server are reachable from it, so a raw
+        // socket or a lookup cannot leave from this server's own address
+        // (services/sandboxNet.js). Otherwise the project network, as before.
+        isolatedNet = await require('./sandboxNet').current().catch(() => null);
+        networkMode = isolatedNet ? isolatedNet.name : DEFAULT_NETWORK_NAME;
+        // Its lookups go through a tunnel; have one open by the time it asks.
+        if (isolatedNet) { try { require('./routedDns').warm(); } catch (_) {} }
         egressToken = egressProxy.issueGrant({
             allowlist, toolName, userId,
             ttlMs: timeoutMs + 5_000,
@@ -380,11 +389,14 @@ except Exception as _e:
         // resolving at grant time we give the sandbox a literal IP that
         // works whether it's using runc or runsc.
         let proxyHost = host;
-        try {
-            const { resolve4 } = require('dns').promises;
-            const addrs = await resolve4(host);
-            if (addrs && addrs.length) proxyHost = addrs[0];
-        } catch { /* fall back to the hostname — may still work under runc */ }
+        if (isolatedNet) proxyHost = isolatedNet.selfIp;
+        else {
+            try {
+                const { resolve4 } = require('dns').promises;
+                const addrs = await resolve4(host);
+                if (addrs && addrs.length) proxyHost = addrs[0];
+            } catch { /* fall back to the hostname — may still work under runc */ }
+        }
         // Embed the token as Basic-auth credentials in the proxy URL so any
         // HTTP client that reads HTTPS_PROXY picks it up automatically
         // (git, curl, wget). Skills that use Python `requests` still see
@@ -404,6 +416,7 @@ except Exception as _e:
             `SANDBOX_EGRESS_HOST=${proxyHost}`,
             `SANDBOX_EGRESS_PORT=${port}`,
         );
+        if (isolatedNet) env.push('SANDBOX_NET_ISOLATED=1');
     } else if (network === 'open') {
         networkMode = 'bridge';
     } else {
@@ -448,7 +461,14 @@ except Exception as _e:
     // clients still honor HTTP(S)_PROXY, so the allowlist/private-IP checks at
     // the egress proxy continue to apply to proxied traffic on the allowlist tier.
     const dnsBinds = [];
-    if (useRunsc && networkMode !== 'none') {
+    if (isolatedNet) {
+        // On the sandbox network the only resolver is this server's DNS
+        // forwarder, which answers through the web routing (Tor / Proton VPN).
+        try {
+            await fs.writeFile(path.join(scratchIn, 'resolv.conf'), `nameserver ${isolatedNet.selfIp}\noptions timeout:5 attempts:2\n`);
+            dnsBinds.push(`${path.posix.join(scratchHost, 'resolv.conf')}:/etc/resolv.conf:ro`);
+        } catch (_) { /* without it names do not resolve in the container; proxied HTTP still works */ }
+    } else if (useRunsc && networkMode !== 'none') {
         const hostResolvers = await getHostResolvers();
         // Network DNS first, public fallbacks after; dedupe. glibc reads at most
         // MAXNS (3) nameservers, so cap the list.
@@ -566,7 +586,7 @@ except Exception as _e:
                 try {
                     const info = await container.inspect();
                     const nets = info && info.NetworkSettings && info.NetworkSettings.Networks;
-                    const netInfo = nets && nets[DEFAULT_NETWORK_NAME];
+                    const netInfo = nets && (nets[networkMode] || nets[DEFAULT_NETWORK_NAME]);
                     const ip = netInfo && netInfo.IPAddress;
                     if (ip) {
                         egressProxy.bindGrantToIp(egressToken, ip);
@@ -780,6 +800,7 @@ except Exception as _e:
         parseError,
         artifacts,
         network,
+        isolatedNet: !!isolatedNet,
         sandboxed: useRunsc,
         pathResolutions,
     };

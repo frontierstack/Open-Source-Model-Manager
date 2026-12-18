@@ -276,7 +276,14 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
     let routeChanged = false;
     const webRoute = require('./webRoute');
     try {
-        const self = await getSelf();
+        const base = await getSelf();
+        // While Tor or Proton VPN is on, the agent's container joins the
+        // sandbox network (no route to the internet): its browser and its
+        // Python cells can reach only this server's proxy and model relay, so
+        // nothing in it can leave from this server's own address.
+        const isolated = await require('./sandboxNet').current().catch(() => null);
+        const self = isolated ? { image: base.image, ip: isolated.selfIp } : base;
+        const agentNetwork = isolated ? isolated.name : NETWORK;
         const r = ensureRelay();
         if (!r.port) await new Promise(res => r.server.once('listening', res));
         relayTokens.set(token, { base: `http://${target.host}:${target.port}`, model: target.model, expiresAt: Date.now() + ttlMs,
@@ -332,7 +339,7 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
             AttachStderr: true,
             HostConfig: {
                 AutoRemove: false,
-                NetworkMode: NETWORK,
+                NetworkMode: agentNetwork,
                 ReadonlyRootfs: true,
                 Tmpfs: { '/tmp': 'rw,size=1536m,mode=1777', '/dev/shm': 'rw,size=512m' },
                 Memory: MEMORY_BYTES,
@@ -410,7 +417,8 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
         // send proxy credentials from a URL).
         for (let t = Date.now(); Date.now() - t < 3000;) {
             const info = await container.inspect().catch(() => null);
-            const ip = info && info.NetworkSettings && info.NetworkSettings.Networks && info.NetworkSettings.Networks[NETWORK] && info.NetworkSettings.Networks[NETWORK].IPAddress;
+            const nets = info && info.NetworkSettings && info.NetworkSettings.Networks;
+            const ip = nets && nets[agentNetwork] && nets[agentNetwork].IPAddress;
             if (ip) { egressProxy.bindGrantToIp(grant, ip); break; }
             if (info && info.State && info.State.Running === false) break;
             await new Promise(res => setTimeout(res, 50));

@@ -122,6 +122,12 @@ async function resolvesPublicly(host) {
     // Single-label / reserved-TLD hosts are internal-only; permit when the
     // admin opted in, otherwise deny.
     if (!allowInternal && isInternalLookingHost(host)) return false;
+    // A host that leaves through Tor or Proton VPN is resolved at the far end
+    // of that tunnel, where this network's private addresses do not exist —
+    // looking it up here first would only tell the local resolver which site
+    // is about to be visited. Should the connection fall back to this host's
+    // own address, addressAllowed() is applied to the addresses it then uses.
+    if (leavesPrivately(host)) return true;
     try {
         const addrs = await dnsPromises.lookup(host, { all: true, verbatim: true });
         if (!addrs || addrs.length === 0) return false;
@@ -133,6 +139,20 @@ async function resolvesPublicly(host) {
     } catch {
         return false;
     }
+}
+
+/** Does the web routing send this host out through Tor or Proton VPN first? */
+function leavesPrivately(host) {
+    try {
+        const webRoute = require('./webRoute');
+        return webRoute.isPrivateRoute(webRoute.routeFor(host));
+    } catch (_) { return false; }
+}
+
+/** The rule for an address a sandbox connection may use from this host. */
+function addressAllowed(ip) {
+    if (isMetadataIp(ip)) return false;
+    return allowInternal || !isPrivateOrLocalIp(ip);
 }
 
 /** True when `host` is a private/internal (non-metadata) destination.
@@ -153,6 +173,19 @@ async function isInternalDestination(host) {
         return isPrivateOrLocalIp(host);
     }
     if (isInternalLookingHost(host)) return true;
+    // A name that exists on the public internet is not an intranet host. Ask
+    // through the routed lookup (Tor / Proton VPN) first, so a public site an
+    // off-allowlist tool asked for is not shown to the local resolver; only a
+    // name the public internet does not know is then asked locally.
+    if (leavesPrivately(host)) {
+        try {
+            const pub = await require('./routedDns').lookup(host);
+            if (pub.addresses.some(a => !isPrivateOrLocalIp(a.address))) return false;
+        } catch (e) {
+            if (e && e.code === 'ENOROUTE') return false;       // never looked up from here
+        }
+        try { if (require('./webRoute').isNoFallbackHost(host)) return false; } catch (_) {}
+    }
     try {
         const addrs = await dnsPromises.lookup(host, { all: true, verbatim: true });
         if (!addrs || addrs.length === 0) return false;
@@ -383,7 +416,7 @@ async function onHttpRequest(req, res) {
         headers,
         // Tor first / this host's IP as fallback (services/webRoute.js).
         createConnection: (opts, cb) => {
-            require('./webRoute').connect(hostname, Number(target.port) || 80, { via: 'egress' })
+            require('./webRoute').connect(hostname, Number(target.port) || 80, { via: 'egress', addressGuard: addressAllowed })
                 .then(({ socket }) => cb(null, socket), cb);
         },
     };
@@ -449,7 +482,7 @@ async function onConnect(req, clientSocket, head) {
     // Tor first / this host's IP as fallback (services/webRoute.js).
     let upstream;
     try {
-        ({ socket: upstream } = await require('./webRoute').connect(hostname, port, { via: 'egress' }));
+        ({ socket: upstream } = await require('./webRoute').connect(hostname, port, { via: 'egress', addressGuard: addressAllowed }));
     } catch (err) {
         try { clientSocket.write(`HTTP/1.1 502 Bad Gateway\r\n\r\n${err.message}`); } catch (_) {}
         clientSocket.destroy();
@@ -516,5 +549,6 @@ module.exports = {
     isInternalLookingHost,  // exported for tests
     isInternalDestination,  // exported for tests
     resolvesPublicly,       // exported for tests
+    addressAllowed,
     PROXY_PORT,
 };

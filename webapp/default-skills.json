@@ -234,38 +234,40 @@
   },
   {
     "name": "dns_lookup",
-    "description": "Resolve a domain name to its IP addresses via DNS.",
+    "description": "Look up DNS records of a domain (A, AAAA, MX, TXT, NS, CNAME, SOA, CAA, SRV) or the host name behind an IP address (reverse lookup). The lookup goes out through the server's private route (Tor / VPN) when one is on.",
     "type": "tool",
     "parameters": {
-      "domain": "string"
+      "domain": "string",
+      "type": "string?"
     },
-    "systemPrompt": "Use this skill to resolve domain names to IP addresses. Useful for network diagnostics, verifying DNS configuration, or checking if a domain resolves correctly.",
-    "code": "def execute(params):\n    \"\"\"Perform DNS lookup for a domain.\"\"\"\n    import socket\n\n    domain = params.get('domain')\n    if not domain:\n        return {'success': False, 'error': 'domain parameter is required'}\n\n    try:\n        ipv4 = socket.gethostbyname(domain)\n        return {\n            'success': True,\n            'domain': domain,\n            'ipv4': ipv4\n        }\n    except socket.gaierror as e:\n        return {'success': False, 'error': f'DNS lookup failed: {str(e)}'}",
+    "systemPrompt": "dns_lookup returns DNS records. `domain` is a domain name, or an IP address for a reverse (PTR) lookup. `type` is optional: one record type or several separated by commas (A, AAAA, CNAME, MX, NS, TXT, SOA, CAA, SRV, PTR), or ANY for the common ones together; without it you get the A and AAAA addresses. The answer lists `records` per type; `exists: false` means the domain is not in DNS at all (NXDOMAIN) — that is the answer, not an error to retry, and `noRecords` names the types the domain simply does not have. The lookup is sent through the server's private route (Tor or the VPN) when one is switched on, so it does not come from the server's own address; `via` says which route answered. Use this tool for DNS instead of a script or a web lookup site.",
+    "code": "def execute(params):\n    \"\"\"Runs inside the model server (services/netTools.js), so it leaves\n    through the web routing: Tor first, then the VPN, the server's own address\n    last. This body is only reached on a server that predates that; it does no\n    network access of its own.\"\"\"\n    return {'success': False, 'error': 'dns_lookup is carried out by the model server itself; update the server to use it.'}\n",
     "enabled": true
   },
   {
     "name": "check_port",
-    "description": "Check whether a TCP port is open on a host (connectivity/firewall test).",
+    "description": "Check whether a TCP port is open on a host (connectivity/firewall test). A public host is checked through the server's private route (Tor / VPN) when one is on.",
     "type": "tool",
     "parameters": {
       "host": "string",
       "port": "number",
       "timeout": "number?"
     },
-    "systemPrompt": "Use this skill to test network connectivity to specific ports. Useful for verifying services are running, checking firewall rules, or diagnosing connection issues. Keep timeout short (2-5 seconds) for responsiveness.",
-    "code": "def execute(params):\n    \"\"\"Check if a port is open on a host.\"\"\"\n    import socket\n\n    host = params.get('host')\n    port = params.get('port')\n\n    if not host or not port:\n        return {'success': False, 'error': 'host and port parameters are required'}\n\n    timeout = params.get('timeout', 5)\n\n    try:\n        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)\n        sock.settimeout(timeout)\n        result = sock.connect_ex((host, int(port)))\n        sock.close()\n\n        return {\n            'success': True,\n            'host': host,\n            'port': port,\n            'open': result == 0\n        }\n    except Exception as e:\n        return {'success': False, 'error': str(e)}",
+    "systemPrompt": "Use this skill to test whether a TCP port accepts connections: verifying a service is running, checking firewall rules, diagnosing connection issues. `open: true` = something accepted the connection; `open: false` with \"connection refused\" = the host answered and the port is closed. A public host is checked through the server's private route (Tor or the VPN) when one is switched on (`via` names the route); `inconclusive: true` means no route could reach the port — Tor exits and VPNs do not carry every port (mail ports in particular), so that is not the same as closed. Hosts on the local network are checked directly.",
+    "code": "def execute(params):\n    \"\"\"Runs inside the model server (services/netTools.js), so it leaves\n    through the web routing: Tor first, then the VPN, the server's own address\n    last. This body is only reached on a server that predates that; it does no\n    network access of its own.\"\"\"\n    return {'success': False, 'error': 'check_port is carried out by the model server itself; update the server to use it.'}\n",
     "enabled": true
   },
   {
     "name": "ping_host",
-    "description": "Ping a host to check basic network reachability.",
+    "description": "Check whether a host is reachable and how quickly it answers (a TCP handshake to port 443/80, or the port you give; not an ICMP ping). A public host is checked through the server's private route (Tor / VPN) when one is on.",
     "type": "tool",
     "parameters": {
       "host": "string",
-      "count": "number?"
+      "count": "number?",
+      "port": "number?"
     },
-    "systemPrompt": "Use this skill to test basic network connectivity to a host. Useful for diagnosing network issues or verifying a server is reachable. Default count is 4 pings; use fewer for quick checks.",
-    "code": "def execute(params):\n    \"\"\"Ping a host to check connectivity.\"\"\"\n    import subprocess\n    import platform\n\n    host = params.get('host')\n    if not host:\n        return {'success': False, 'error': 'host parameter is required'}\n\n    count = params.get('count', 4)\n    system = platform.system().lower()\n\n    try:\n        if system == 'windows':\n            cmd = ['ping', '-n', str(count), host]\n        else:\n            cmd = ['ping', '-c', str(count), host]\n\n        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)\n\n        return {\n            'success': True,\n            'host': host,\n            'count': count,\n            'output': result.stdout,\n            'reachable': result.returncode == 0\n        }\n    except Exception as e:\n        return {'success': False, 'error': str(e)}",
+    "systemPrompt": "Use this skill to test whether a host is up and how fast it answers. It measures TCP handshakes (ports 443 and 80, or the `port` you give), not ICMP: `reachable: true` means the host answered, with min/avg/max times in ms. A public host is measured through the server's private route (Tor or the VPN) when one is switched on, so the times include that tunnel. `count` is the number of handshakes (default 3, at most 5). `reachable: false` means none of the tried ports answered — the host may still answer pings; give a port it is known to serve.",
+    "code": "def execute(params):\n    \"\"\"Runs inside the model server (services/netTools.js), so it leaves\n    through the web routing: Tor first, then the VPN, the server's own address\n    last. This body is only reached on a server that predates that; it does no\n    network access of its own.\"\"\"\n    return {'success': False, 'error': 'ping_host is carried out by the model server itself; update the server to use it.'}\n",
     "enabled": true
   },
   {
