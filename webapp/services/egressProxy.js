@@ -246,9 +246,68 @@ function issueGrant({ allowlist, toolName, userId, ttlMs = DEFAULT_TTL_MS }) {
         expiresAt: Date.now() + ttlMs,
         toolName: toolName || 'unknown',
         userId: userId || null,
+        // Traffic of this run: the sandbox reads it to tell a run that is
+        // still receiving data from one that is stuck.
+        bytesIn: 0, bytesOut: 0, lastDataAt: 0, streams: 0, slowHandover: null,
     });
     stats.granted++;
     return token;
+}
+
+/** What has moved through the proxy for this grant: { bytesIn, bytesOut, lastDataAt, streams } or null. */
+function grantActivity(token) {
+    const g = grants.get(token);
+    if (!g) return null;
+    return { bytesIn: g.bytesIn, bytesOut: g.bytesOut, lastDataAt: g.lastDataAt, streams: g.streams, slowHandover: g.slowHandover };
+}
+
+/** Keep a grant valid for at least `ms` more (a run that was given more time). */
+function extendGrant(token, ms) {
+    const g = grants.get(token);
+    if (g) g.expiresAt = Math.max(g.expiresAt, Date.now() + ms);
+}
+
+// A bulk transfer that crawls on one private route while another one is
+// connected is moved over: the tunnel is closed, the site is remembered as
+// slow on that route, and the tool's request is made again (server.js re-runs
+// a skill whose connection was dropped this way). Only ever from one private
+// route to the next, never to this host's own address, and not for the
+// browser agent (a page in mid-load cannot simply be started again).
+const SLOW_AFTER_MS = parseInt(process.env.EGRESS_SLOW_AFTER_MS || '15000', 10);
+const SLOW_MIN_BYTES = parseInt(process.env.EGRESS_SLOW_MIN_BYTES || String(256 * 1024), 10);
+const SLOW_RATE_BPS = parseInt(process.env.EGRESS_SLOW_RATE_BPS || String(150 * 1024), 10);
+// A transfer of known size that would finish within this time anyway is left alone.
+const SLOW_REMAINING_MS = parseInt(process.env.EGRESS_SLOW_REMAINING_MS || '45000', 10);
+
+/**
+ * Per-connection traffic meter. `onData(n, inbound)` is called for every chunk;
+ * it returns true once when the transfer should be dropped for a faster route.
+ */
+function meter(grant, { host, route, contentLength = 0 }) {
+    const st = { firstAt: 0, bytes: 0, done: false };
+    grant.streams++;
+    return {
+        onData(n, inbound) {
+            const now = Date.now();
+            grant.lastDataAt = now;
+            if (inbound) grant.bytesIn += n; else { grant.bytesOut += n; return false; }
+            if (!st.firstAt) st.firstAt = now;
+            st.bytes += n;
+            if (st.done || SLOW_RATE_BPS <= 0 || route === 'direct' || grant.toolName === 'browser_agent') return false;
+            const ms = now - st.firstAt;
+            if (ms < SLOW_AFTER_MS || st.bytes < SLOW_MIN_BYTES) return false;
+            const rate = st.bytes / (ms / 1000);
+            if (rate >= SLOW_RATE_BPS) return false;
+            // A known size that is nearly complete is left to finish.
+            if (contentLength > 0 && ((contentLength - st.bytes) / rate) * 1000 < SLOW_REMAINING_MS) return false;
+            st.done = true;                                           // one decision per connection
+            let moved = false;
+            try { moved = require('./webRoute').noteSlow(host, route, `${Math.round(rate / 1024)} KB/s`); } catch (_) {}
+            if (moved) grant.slowHandover = { host, route, rate: Math.round(rate), at: now };
+            return moved;
+        },
+        close() { grant.streams = Math.max(0, grant.streams - 1); },
+    };
 }
 
 function revokeGrant(token) {
@@ -417,18 +476,26 @@ async function onHttpRequest(req, res) {
         // Tor first / this host's IP as fallback (services/webRoute.js).
         createConnection: (opts, cb) => {
             require('./webRoute').connect(hostname, Number(target.port) || 80, { via: 'egress', addressGuard: addressAllowed })
-                .then(({ socket }) => cb(null, socket), cb);
+                .then(({ socket, route }) => { usedRoute = route; cb(null, socket); }, cb);
         },
     };
 
     stats.allowed++;
+    let usedRoute = 'direct';
+    let m = null;
     const proxyReq = http.request(options, proxyRes => {
+        m = meter(check.grant, { host: hostname, route: usedRoute, contentLength: parseInt(proxyRes.headers['content-length'], 10) || 0 });
         res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+        proxyRes.on('data', (c) => {
+            if (m.onData(c.length, true)) { proxyReq.destroy(); res.destroy(); }
+        });
+        proxyRes.once('close', () => m.close());
         proxyRes.pipe(res);
     });
     proxyReq.on('error', err => {
         deny(res, 502, 'upstream_error', err.message);
     });
+    req.on('data', (c) => { check.grant.bytesOut += c.length; check.grant.lastDataAt = Date.now(); });
     req.pipe(proxyReq);
 }
 
@@ -480,9 +547,9 @@ async function onConnect(req, clientSocket, head) {
     }
     stats.allowed++;
     // Tor first / this host's IP as fallback (services/webRoute.js).
-    let upstream;
+    let upstream, usedRoute = 'direct';
     try {
-        ({ socket: upstream } = await require('./webRoute').connect(hostname, port, { via: 'egress', addressGuard: addressAllowed }));
+        ({ socket: upstream, route: usedRoute } = await require('./webRoute').connect(hostname, port, { via: 'egress', addressGuard: addressAllowed }));
     } catch (err) {
         try { clientSocket.write(`HTTP/1.1 502 Bad Gateway\r\n\r\n${err.message}`); } catch (_) {}
         clientSocket.destroy();
@@ -490,10 +557,15 @@ async function onConnect(req, clientSocket, head) {
     }
     clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head && head.length) upstream.write(head);
+    const m = meter(check.grant, { host: hostname, route: usedRoute });
+    upstream.on('data', (c) => {
+        if (m.onData(c.length, true)) { upstream.destroy(); clientSocket.destroy(); }
+    });
+    clientSocket.on('data', (c) => { m.onData(c.length, false); });
     upstream.pipe(clientSocket);
     clientSocket.pipe(upstream);
     upstream.on('error', () => clientSocket.destroy());
-    upstream.on('close', () => clientSocket.destroy());
+    upstream.on('close', () => { m.close(); clientSocket.destroy(); });
     clientSocket.on('error', () => upstream.destroy());
 }
 
@@ -550,5 +622,7 @@ module.exports = {
     isInternalDestination,  // exported for tests
     resolvesPublicly,       // exported for tests
     addressAllowed,
+    grantActivity,
+    extendGrant,
     PROXY_PORT,
 };

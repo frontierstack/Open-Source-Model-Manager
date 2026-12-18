@@ -13495,6 +13495,8 @@ async function fetchHtmlForParse(url) {
 const SKILL_TOR_REFUSAL_RE = /\b(?:HTTP(?: Error)?[ :]*(?:401|403|406|429|503)|(?:status(?: code)?|returned|response)\D{0,6}(?:401|403|406|429|503)\b)|\b(?:403 Forbidden|429 Too Many Requests|Access Denied|Request blocked|Attention Required|captcha|cf-chl|Just a moment|blocked by|are you a robot|unusual traffic|Connection reset by peer|ECONNRESET|SSL: (?:WRONG|UNEXPECTED)|TLSV1_ALERT|tunnel connection failed|Remote end closed connection|RemoteDisconnected)/i;
 function skillResultRefusal(result) {
     if (!result || typeof result !== 'object') return null;
+    // A transfer that had been flowing and then went silent on a private route.
+    if (result.timedOut && result.stalled) return 'transfer stalled';
     const failed = result.success === false || (typeof result.returncode === 'number' && result.returncode !== 0)
         || (typeof result.status === 'number' && webRoute.BLOCK_STATUSES && webRoute.BLOCK_STATUSES.has && webRoute.BLOCK_STATUSES.has(result.status));
     const text = [result.error, result.message, typeof result.stderr === 'string' ? result.stderr.slice(-2000) : '',
@@ -13528,6 +13530,13 @@ async function executePythonSkill(skill, params, ctx = null) {
         const paramHosts = urlHostsInParams(params);
         // Up to two more runs: Tor refused -> Proton VPN, VPN refused -> own IP.
         for (let hop = 0, since = startedAt; hop < 2; hop++) {
+            if (result && result._routeMoved) {
+                const mv = result._routeMoved;
+                console.log(`[webRoute] ${skill.name}: ${mv.host} was crawling through ${webRoute.ROUTE_LABEL[mv.route] || mv.route} (${Math.round(mv.rate / 1024)} KB/s) — running it again on the faster route`);
+                since = Date.now();
+                result = await executePythonSkillOnce(skill, params, ctx);
+                continue;
+            }
             const reason = skillResultRefusal(result);
             if (!reason) break;
             const privHosts = [...new Set([...webRoute.hostsSince(since, { route: 'tor' }), ...webRoute.hostsSince(since, { route: 'proton' })])];
@@ -13665,6 +13674,9 @@ async function executePythonSkillOnce(skill, params, ctx = null) {
                 // filesystem path to be rerouted under /workspace.
                 pathNormalize: skill.pathNormalize !== false,
                 timeoutMs: timeLimit.timeoutMs,
+                // A run still receiving data at its limit goes on until the data
+                // stops, at most this long (services/sandboxRunner.js).
+                maxTimeoutMs: timeLimit.maxMs,
                 // Stop ends the run: a raised limit can otherwise outlive the turn by many minutes.
                 signal: (ctx && ctx.abortSignal) || null,
                 memory: skill.memory || '512m',
@@ -13689,7 +13701,7 @@ async function executePythonSkillOnce(skill, params, ctx = null) {
                 // Runs with no artifacts are cleaned up immediately; nothing
                 // downstream will need them.
                 sandbox.cleanupRun(run.runId).catch(() => {});
-                return skillTimeout.timedOutResult(timeLimit);
+                return skillTimeout.timedOutResult(timeLimit, run);
             }
             // Runs that produced artifacts are kept on disk so the
             // `/api/tool-artifacts/:runId/:filename` endpoint can stream
@@ -13701,6 +13713,9 @@ async function executePythonSkillOnce(skill, params, ctx = null) {
             }
             if (run.result && typeof run.result === 'object') {
                 if (run.isolatedNet) addSandboxNetworkHint(run.result);
+                // The proxy dropped a crawling transfer for a faster route: the
+                // caller runs the skill once more (executePythonSkill).
+                if (run.slowHandover && run.result.success === false) Object.defineProperty(run.result, '_routeMoved', { value: run.slowHandover, enumerable: false });
                 if (run.artifacts.length) {
                     // Stamp the conversation onto the URL so the download
                     // route can re-resolve the file from the conversation's

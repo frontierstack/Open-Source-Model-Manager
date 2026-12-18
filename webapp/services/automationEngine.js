@@ -787,6 +787,19 @@ async function runNode(node, runScope, deps, ctx, rawInputs = []) {
             // page in .content and http_request in .data, so unwrap those so a
             // bare "<fetch> → Track Changes" wiring just works.
             let content = (data.content === undefined || data.content === '') ? scope.last : data.content;
+            // A FILE as the source: the step before saved one (an HTTP Request
+            // whose answer was a database or another binary, a download). The
+            // skill then compares the file itself — a SQLite database row by
+            // row — instead of the step's result object, whose only moving
+            // parts are a size and a hash.
+            const workspaceFileOf = (o) => {
+                if (!o || typeof o !== 'object' || Array.isArray(o)) return '';
+                if (typeof o.content === 'string' || o.data !== undefined) return '';
+                return [o.savedTo, o.savePath, o.workspacePath, o.file].find(v => typeof v === 'string' && /^\/workspace\/\S/.test(v)) || '';
+            };
+            let trackFile = typeof data.file === 'string' && data.file.trim() ? data.file.trim() : workspaceFileOf(content);
+            if (!trackFile && typeof content === 'string' && /^\/workspace\/\S+$/.test(content.trim())) trackFile = content.trim();
+            if (trackFile) content = '';
             if (content && typeof content === 'object' && !Array.isArray(content)) {
                 if (typeof content.content === 'string') content = content.content;      // fetch_url
                 else if (typeof content.data === 'string') content = content.data;       // http_request
@@ -818,11 +831,14 @@ async function runNode(node, runScope, deps, ctx, rawInputs = []) {
                 key: (data.key && String(data.key).trim()) || `node:${node.id}`,
                 content: content == null ? '' : String(content),
             };
+            if (trackFile) args.file = trackFile;
             if (data.ignoreWhitespace === true || data.ignoreWhitespace === 'true') args.ignoreWhitespace = true;
             // Volatile masking is ON by default in the skill (session tokens /
             // uuids / "N hours ago" churn otherwise makes every run "changed");
             // only an explicit opt-out is forwarded.
             if (data.ignoreVolatile === false || data.ignoreVolatile === 'false') args.ignoreVolatile = false;
+            // A file is compared exactly unless told otherwise.
+            else if (trackFile && (data.ignoreVolatile === true || data.ignoreVolatile === 'true')) args.ignoreVolatile = true;
             // Likewise the content-quality gate: on by default, opt out only.
             if (data.requireContent === false || data.requireContent === 'false') args.requireContent = false;
             if (data.minSignalRatio != null && data.minSignalRatio !== '') args.minSignalRatio = Number(data.minSignalRatio);
@@ -1925,7 +1941,7 @@ function buildBuilderSystemPrompt() {
         '- A map (Loop) node\'s "action" is "tool" or "model" — NOT a tool name. For a tool action set "action":"tool" AND "tool":"<valid tool name e.g. fetch_url|crawl_pages>" AND put per-item args in "args" using {{item}} for the current list item. Never put the tool name in "action".',
         '- STRUCTURED DATA FROM A SITE (a JSON API / feed): if the source exposes a JSON endpoint (e.g. .../api/recent, .../api.json, an RSS/Atom feed), ALWAYS use http_request to that endpoint then parse_json — NEVER scrape the HTML page with run_python. parse_json\'s "source" must be the http_request output\'s data, i.e. "{{nodes.<httpId>.data}}"; leave "path" empty to keep the whole parsed array/object, or set it to the field you want (e.g. "results.*.link"). Then db_store the parsed array for dedupe.',
         '- run_python DOES NOT have access to workflow data as variables. There is NO `nodes`, `last`, `input` or any node id available as a Python/JS name — referencing them throws "NameError: name \'nodes\' is not defined". To use an upstream value inside the code you MUST interpolate it as a literal via templating, e.g. code: "import json\\ndata = json.loads(r\'\'\'{{nodes.n2.content}}\'\'\')\\n…". But prefer NOT using run_python for fetching/parsing at all — use http_request + parse_json (JSON) or fetch_url + a model node (HTML). Reserve run_python for pure local transforms on already-interpolated data.',
-        '- NODE OUTPUT SHAPES — reading a field a node does not produce silently yields an EMPTY value (no error), so use exactly these: fetch_url → { url, title, content, success } (page text is in .content, NOT .data) · http_request → { success, status, data } (.data is the response body, ALREADY PARSED into an object/array for JSON APIs — use parse_json only to EXTRACT a list from it with "path") · web_search → { results:[{title,url,snippet}] } · parse_rss → { feedTitle, count, items:[{title,link,summary,published,id}] } · db_store → { new, stored, total } · db_query → the rows array · map → { results:[…], count } · merge → { items:[…], count } · fetch_timeseries → { symbol, count, data:[{date,close,open,high,low,volume}] } · chart_plot → { file } · model → a plain STRING (no fields — {{nodes.<id>}} is the whole answer; there is no .text/.output/.content on it).',
+        '- NODE OUTPUT SHAPES — reading a field a node does not produce silently yields an EMPTY value (no error), so use exactly these: fetch_url → { url, title, content, success } (page text is in .content, NOT .data) · http_request → { success, status, data } (.data is the response body, ALREADY PARSED into an object/array for JSON APIs — use parse_json only to EXTRACT a list from it with "path"); when the answer is a FILE (a database, an archive, any binary) it is saved in the workspace and comes back as { file, bytes, sha256 } with NO .data — to watch such a file for changes wire it straight into track_changes and leave "content" blank (a SQLite database is compared row by row, so .added holds the new or changed records) · web_search → { results:[{title,url,snippet}] } · parse_rss → { feedTitle, count, items:[{title,link,summary,published,id}] } · db_store → { new, stored, total } · db_query → the rows array · map → { results:[…], count } · merge → { items:[…], count } · fetch_timeseries → { symbol, count, data:[{date,close,open,high,low,volume}] } · chart_plot → { file } · model → a plain STRING (no fields — {{nodes.<id>}} is the whole answer; there is no .text/.output/.content on it).',
         '- track_changes outputs { changed, firstSeen, revision } on EVERY run, but diff / added / removed / addedCount / removedCount EXIST ONLY when changed is true. Read them exclusively on the gate\'s "true" branch — anywhere else they interpolate to nothing.',
         '- A REPORT WITH GRAPHS/CHARTS IN A PDF: get the numbers (fetch_timeseries for stock/market data — args.symbol/period/interval, rows come back in .data; or http_request+parse_json for a JSON API), then chart_plot { "args": { "type":"line", "x":"{{nodes.<dataId>.data.*.date}}", "y":"{{nodes.<dataId>.data.*.close}}", "title":"..." } } to render a PNG into the workspace, then create_pdf whose markdown "content" embeds it as ![Chart]({{nodes.<chartId>.file}}) alongside the written analysis. ALWAYS reference the chart with {{nodes.<chartId>.file}} — the PNG filename is generated at run time, so a hand-written path like "artifacts/chart.png" is a guess and the PDF silently renders "[missing image]". Do NOT use render_chart for a PDF (it only makes an on-screen spec, not a file). The ANALYSIS model node must read the DATA node explicitly (prompt: "…{{nodes.<dataId>.data}}") — never let it auto-attach chart_plot\'s output, which contains the raw base64 PNG bytes and will flood its context. Wire: fetch_timeseries → chart_plot → create_pdf, and fetch_timeseries → model → create_pdf.',
         '- SCHEDULES: a TIME-OF-DAY schedule is ALWAYS a cron — "every morning at 8" → { "crons": ["0 8 * * *"] }. intervalMs is ONLY for "every N minutes/hours" with no wall-clock anchor (it is epoch-aligned, so it fires at an arbitrary time of day and can never mean "every morning"). For several (days, time) groups use a "crons" ARRAY, one 5-field line per group — e.g. "Mon and Wed at 9am AND Fri at 4:30pm" → { "crons": ["0 9 * * 1,3", "30 16 * * 5"] }. NEVER set "cron" (singular) to an array — use "crons". For one-off future dates use { "runAt": ["2026-12-25T09:00:00Z", …] } (ISO UTC). Pick exactly ONE form and OMIT the others. A trigger.schedule with NO cron/runAt/intervalMs silently defaults to every 5 minutes — always set one explicitly.',

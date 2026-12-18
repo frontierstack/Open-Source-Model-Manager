@@ -48,6 +48,11 @@ const SANDBOX_IMAGE = process.env.SANDBOX_IMAGE || 'modelserver-sandbox-python:l
 const SANDBOX_DNS = (process.env.SANDBOX_DNS || '8.8.8.8,1.1.1.1')
     .split(',').map(s => s.trim()).filter(Boolean);
 const DEFAULT_TIMEOUT_MS = 30_000;
+// A run past its time limit keeps going while data arrives; it is stopped when
+// nothing has for this long.
+const STALL_MS = (parseInt(process.env.SKILL_STALL_SECONDS, 10) || 25) * 1000;
+const STALL_CHECK_MS = 5_000;
+const STALL_MIN_BYTES = 4096;
 const DEFAULT_MEMORY = '512m';
 const DEFAULT_CPUS = '1.0';
 const DEFAULT_NETWORK_NAME = process.env.COMPOSE_PROJECT_NAME
@@ -180,6 +185,9 @@ async function runPythonSkill(opts) {
         allowlist = [],
         workspace = false,
         timeoutMs = DEFAULT_TIMEOUT_MS,
+        // The longest the run may last when it is still receiving data at
+        // timeoutMs (see the kill timer). Unset = timeoutMs is final.
+        maxTimeoutMs = 0,
         signal = null,
         memory = DEFAULT_MEMORY,
         cpus = DEFAULT_CPUS,
@@ -380,7 +388,7 @@ except Exception as _e:
         if (isolatedNet) { try { require('./routedDns').warm(); } catch (_) {} }
         egressToken = egressProxy.issueGrant({
             allowlist, toolName, userId,
-            ttlMs: timeoutMs + 5_000,
+            ttlMs: timeoutMs + 5_000,          // extended while the run is kept going for arriving data
         });
         const host = process.env.EGRESS_HOST || 'webapp';
         const port = egressProxy.PROXY_PORT || 3180;
@@ -511,6 +519,7 @@ except Exception as _e:
     // 3. Create + start + wait with timeout
     const start = Date.now();
     let container, stdout = '', stderr = '', exitCode = -1, timedOut = false;
+    let timeoutReason = '', extendedByData = false, netBytes = 0, slowHandover = null;
     try {
         container = await docker.createContainer({
             Image: SANDBOX_IMAGE,
@@ -623,11 +632,34 @@ except Exception as _e:
                     else signal.addEventListener('abort', onAbort, { once: true });
                 }),
                 new Promise(resolve => {
-                    killTimer = setTimeout(async () => {
+                    const runStartedAt = Date.now();
+                    // The time limit. A run that is still RECEIVING DATA when
+                    // it is reached (a download, a large API answer, a slow
+                    // route) is not stopped: it goes on for as long as bytes
+                    // keep arriving through the egress proxy, and ends when
+                    // none have for STALL_MS, or at the ceiling maxTimeoutMs.
+                    const ceilingMs = Math.max(timeoutMs, Number(maxTimeoutMs) || 0);
+                    const stop = async (reason) => {
                         timedOut = true;
+                        timeoutReason = reason;
                         try { await container.kill({ signal: 'SIGKILL' }); } catch (_) {}
                         resolve({ StatusCode: 137 });
-                    }, timeoutMs);
+                    };
+                    const check = () => {
+                        const ran = Date.now() - runStartedAt;
+                        if (ran >= ceilingMs) return stop(extendedByData ? 'ceiling' : 'limit');
+                        const act = egressToken ? egressProxy.grantActivity(egressToken) : null;
+                        const flowing = !!(act && act.lastDataAt && Date.now() - act.lastDataAt < STALL_MS && act.bytesIn + act.bytesOut >= STALL_MIN_BYTES);
+                        if (!flowing) return stop(extendedByData ? 'stalled' : 'limit');
+                        if (!extendedByData) {
+                            extendedByData = true;
+                            console.log(`[sandboxRunner] ${toolName || 'skill'}: time limit of ${Math.round(timeoutMs / 1000)} s reached while data is still arriving (${Math.round(act.bytesIn / 1024)} KB so far) — letting it run`);
+                        }
+                        netBytes = act.bytesIn;
+                        egressProxy.extendGrant(egressToken, STALL_MS + 30_000);
+                        killTimer = setTimeout(check, Math.min(STALL_CHECK_MS, ceilingMs - ran));
+                    };
+                    killTimer = setTimeout(check, timeoutMs);
                 }),
             ]);
             exitCode = waitResult.StatusCode;
@@ -661,7 +693,11 @@ except Exception as _e:
             // them later cannot race this. Errors were already swallowed.
             container.remove({ force: true }).catch(() => {});
         }
-        if (egressToken) egressProxy.revokeGrant(egressToken);
+        if (egressToken) {
+            const act = egressProxy.grantActivity(egressToken);
+            if (act) { netBytes = Math.max(netBytes, act.bytesIn); slowHandover = act.slowHandover || null; }
+            egressProxy.revokeGrant(egressToken);
+        }
     }
 
     const durationMs = Date.now() - start;
@@ -800,6 +836,14 @@ except Exception as _e:
         parseError,
         artifacts,
         network,
+        // How a time-limited run ended: 'limit' (its time was up), 'stalled'
+        // (it had been given more time for arriving data, which then stopped),
+        // 'ceiling' (still receiving at the longest a run may last).
+        timeoutReason: timedOut ? timeoutReason : '',
+        extendedByData,
+        netBytes,
+        // Set when the proxy closed a crawling transfer so it is made again on a faster route.
+        slowHandover,
         isolatedNet: !!isolatedNet,
         sandboxed: useRunsc,
         pathResolutions,

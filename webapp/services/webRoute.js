@@ -50,6 +50,7 @@ const PROXY_PORT = parseInt(process.env.WEB_ROUTE_PORT || '3190', 10);
 const PROXY_URL = `http://127.0.0.1:${PROXY_PORT}`;
 const BLOCK_TTL_MS = parseInt(process.env.WEB_ROUTE_BLOCK_TTL_MS || String(6 * 3600 * 1000), 10);
 const FAIL_TTL_MS = parseInt(process.env.WEB_ROUTE_FAIL_TTL_MS || String(30 * 60 * 1000), 10);
+const SLOW_TTL_MS = parseInt(process.env.WEB_ROUTE_SLOW_TTL_MS || String(2 * 3600 * 1000), 10);
 const TOR_CONNECT_TIMEOUT_MS = parseInt(process.env.TOR_CONNECT_TIMEOUT_MS || '20000', 10);
 const EXIT_NODES = process.env.TOR_EXIT_NODES === undefined ? '{us}' : process.env.TOR_EXIT_NODES;
 const BLOCK_STATUSES = new Set([401, 403, 406, 429, 503]);
@@ -325,6 +326,28 @@ function noteBlocked(urlOrHost, reason, route) {
         stats.blockedMarked++;
         log(`${s} refused ${ROUTE_LABEL[r]} (${why.slice(0, 80)}) → using ${ROUTE_LABEL[next]} for ${Math.round(BLOCK_TTL_MS / 60000)} min`);
     }
+    return true;
+}
+
+/**
+ * A bulk transfer crawls on `route` while another PRIVATE route is connected:
+ * the site uses that one for SLOW_TTL_MS, and its open tunnels on the slow
+ * route are closed so the transfer is made again there. Never hands a site to
+ * this host's own address — slowness is no reason to leave the private routes.
+ * Returns true when the site was moved.
+ */
+function noteSlow(host, route, why) {
+    if (!routable(host) || !isPrivateRoute(route) || !privateRoutes().includes(route)) return false;
+    const s = siteOf(host);
+    const others = privateRoutes().filter(r => r !== route && routeReady(r) && !refusedEntry(s, r));
+    if (!others.length) return false;
+    const k = rkey(route, s);
+    if (refusedEntry(s, route)) return false;
+    torRefused.set(k, { until: Date.now() + SLOW_TTL_MS, reason: `slow transfer (${String(why || '').slice(0, 40)})`, at: Date.now(), kind: 'slow', route, site: s });
+    stats.slowMoved = (stats.slowMoved || 0) + 1;
+    log(`${s}: transfer through ${ROUTE_LABEL[route]} is slow (${why}) → using ${ROUTE_LABEL[others[0]]} for ${Math.round(SLOW_TTL_MS / 60000)} min`);
+    const live = liveTor.get(k);
+    if (live) { for (const sock of live) { try { sock.destroy(); } catch (_) {} } liveTor.delete(k); }
     return true;
 }
 
@@ -931,7 +954,7 @@ function clearRefused(site) {
 
 module.exports = {
     init, setMode, getMode, configure, withRouteContext, ROUTE_ERROR_HEADER, settings, status, clearRefused, checkExitIp, isPrivateRoute, ROUTE_LABEL, protonVpn,
-    routeFor, routesFor: plan, connectVia, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
+    routeFor, routesFor: plan, connectVia, noteSlow, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
     get directFallback() { return directFallback; },
     _internals: { plan, setTorReadyForTest: (v) => { torReady = !!v; }, setSwitchesForTest: (t, p, f) => { torOn = !!t; protonOn = !!p; directFallback = !!f; mode = computeMode(); } },

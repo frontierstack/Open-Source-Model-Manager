@@ -35,8 +35,27 @@ function resolve(skill, params, { delegated = false } = {}) {
     return { params: out, timeoutMs, baseMs, maxMs, requested };
 }
 
-/** The result of a run the limit killed; tells the model how to give it more time. */
-function timedOutResult(limit) {
+/**
+ * The result of a run the limit killed; tells the model how to give it more
+ * time. `run` (optional) says how it ended when it had been kept going for
+ * arriving data: { timeoutReason: 'stalled'|'ceiling', durationMs, netBytes }.
+ */
+function timedOutResult(limit, run = null) {
+    if (run && (run.timeoutReason === 'stalled' || run.timeoutReason === 'ceiling')) {
+        const ran = Math.round((run.durationMs || limit.timeoutMs) / 1000);
+        const mb = run.netBytes ? `${(run.netBytes / 1048576).toFixed(run.netBytes < 10485760 ? 1 : 0)} MB` : 'some data';
+        const stalled = run.timeoutReason === 'stalled';
+        return {
+            success: false, timedOut: true, timeoutSeconds: ran, maxTimeoutSeconds: Math.round(limit.maxMs / 1000),
+            stalled, receivedBytes: run.netBytes || 0,
+            error: stalled
+                ? `The transfer stopped: no data arrived for a while after ${mb} in ${ran} s, so it was ended.`
+                : `Still receiving after ${ran} s (${mb} so far), which is the longest one run may last; it was ended.`,
+            hint: stalled
+                ? 'The far end stopped sending. Try again; if it stops at the same point the source is cutting the transfer.'
+                : 'The source is too slow or too large for one run. Fetch a smaller part, or use a faster route.',
+        };
+    }
     const used = Math.round(limit.timeoutMs / 1000), max = Math.round(limit.maxMs / 1000);
     const atMax = limit.timeoutMs >= limit.maxMs;
     return {

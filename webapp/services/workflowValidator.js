@@ -63,7 +63,7 @@ const OUTPUT_FIELDS = {
 // Tool-backed nodes (type 'tool') keyed by data.tool.
 const TOOL_OUTPUT_FIELDS = {
     parse_rss: ['success', 'feedTitle', 'count', 'items', 'error'],
-    http_request: ['success', 'status', 'data', 'headers', 'contentType', 'bytes', 'binary', 'note', 'error'],
+    http_request: ['success', 'status', 'data', 'headers', 'contentType', 'bytes', 'binary', 'note', 'error', 'file', 'savedTo', 'sha256', 'kind', 'preview', 'body'],
     fetch_timeseries: ['symbol', 'count', 'data', 'error'],
     chart_plot: ['success', 'file', 'workspacePath', 'data_url', 'png_base64', 'type', 'bytes', 'error'],
     create_pdf: null,          // reportlab skill: many keys (path/filename/size/pageSize/_artifacts/_pdfData…)
