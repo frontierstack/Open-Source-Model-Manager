@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { MessageSquare, Eye, EyeOff, Loader2 } from 'lucide-react';
 import ChatContainer from './components/chat/ChatContainer';
 import AutomationView from './components/automation/AutomationView';
-import { useChatStore } from './stores/useChatStore';
+import { useChatStore, promptsFromApi } from './stores/useChatStore';
 import { ToastProvider, useShowSnackbar } from './components/Toast';
 import { ConfirmProvider } from './components/ConfirmDialog';
 import { loadGoogleFont } from './fontLoader';
@@ -508,19 +508,9 @@ function AppContent() {
 
     const loadSystemPrompts = async () => {
         try {
-            const response = await fetch('/api/system-prompts', { credentials: 'include' });
+            const response = await fetch('/api/system-prompts?full=1', { credentials: 'include' });
             if (response.ok) {
-                const data = await response.json();
-                let promptsArray = [];
-                if (data && typeof data === 'object' && !Array.isArray(data)) {
-                    promptsArray = Object.entries(data).map(([name, content]) => ({
-                        id: name,
-                        name: name,
-                        content: content || '',
-                    }));
-                } else if (Array.isArray(data)) {
-                    promptsArray = data;
-                }
+                const promptsArray = promptsFromApi(await response.json());
                 setSystemPrompts(promptsArray);
                 // Also set in zustand store
                 setStoreSystemPrompts(promptsArray);

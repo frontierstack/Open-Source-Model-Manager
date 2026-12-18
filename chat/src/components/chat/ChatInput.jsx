@@ -933,7 +933,12 @@ export default function ChatInput({
                                                         onMouseEnter={(e) => { if (selectedSystemPromptId !== prompt.id) e.currentTarget.style.background = 'var(--bg-2)'; }}
                                                         onMouseLeave={(e) => { if (selectedSystemPromptId !== prompt.id) e.currentTarget.style.background = 'transparent'; }}
                                                     >
-                                                        <div style={{ fontSize: 12.5, fontWeight: 500 }}>{prompt.name}</div>
+                                                        <div style={{ fontSize: 12.5, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
+                                                            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{prompt.name}</span>
+                                                            {prompt.template && prompt.template.code && (
+                                                                <span className="composer-persona-tpl" title={prompt.template.summary || 'A template is attached to this persona'}>template</span>
+                                                            )}
+                                                        </div>
                                                         {prompt.content && (
                                                             <div style={{ fontSize: 11, color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                                                 {prompt.content.slice(0, 60)}{prompt.content.length > 60 ? '…' : ''}

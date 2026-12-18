@@ -8,8 +8,6 @@ import {
     Palette,
     Save,
     Plus,
-    Trash2,
-    Edit3,
     Check,
     Monitor,
     Target,
@@ -24,6 +22,7 @@ import {
 import { useConfirm } from '../ConfirmDialog';
 import { loadGoogleFonts } from '../../fontLoader';
 import { useChatStore } from '../../stores/useChatStore';
+import PromptsTab from './PromptsTab';
 
 /**
  * ChatSettings - Modern tabbed settings modal with chat, prompts, and appearance (Tailwind)
@@ -44,10 +43,6 @@ export default function ChatSettings({
     activeConversationTitle = '',
 }) {
     const [activeTab, setActiveTab] = useState('chat');
-    const [editingPrompt, setEditingPrompt] = useState(null);
-    const [newPromptName, setNewPromptName] = useState('');
-    const [newPromptContent, setNewPromptContent] = useState('');
-    const [isCreatingPrompt, setIsCreatingPrompt] = useState(false);
     const [fontDropdownOpen, setFontDropdownOpen] = useState(false);
     const [fontSearch, setFontSearch] = useState('');
     const fontDropdownRef = useRef(null);
@@ -285,10 +280,6 @@ export default function ChatSettings({
     // Reset state when modal closes
     useEffect(() => {
         if (!open) {
-            setEditingPrompt(null);
-            setIsCreatingPrompt(false);
-            setNewPromptName('');
-            setNewPromptContent('');
             setFontDropdownOpen(false);
             setFontSearch('');
         }
@@ -347,28 +338,6 @@ export default function ChatSettings({
         { id: 'prompts', label: 'System Prompts', short: 'Prompts', icon: MessageSquare },
         { id: 'appearance', label: 'Appearance', short: 'Look', icon: Palette },
     ];
-
-    const handleStartEdit = (prompt) => {
-        setEditingPrompt(prompt);
-        setNewPromptName(prompt.name || '');
-        setNewPromptContent(prompt.content || '');
-    };
-
-    const handleSavePrompt = async () => {
-        if (!newPromptName.trim()) return;
-
-        const promptData = {
-            id: editingPrompt?.id || `prompt_${Date.now()}`,
-            name: newPromptName.trim(),
-            content: newPromptContent.trim(),
-        };
-
-        await onSaveSystemPrompt?.(promptData);
-        setEditingPrompt(null);
-        setIsCreatingPrompt(false);
-        setNewPromptName('');
-        setNewPromptContent('');
-    };
 
     const handleDeletePrompt = async (promptId) => {
         const confirmed = await confirm({
@@ -694,127 +663,13 @@ export default function ChatSettings({
 
                     {/* System Prompts Tab */}
                     {activeTab === 'prompts' && (
-                        <>
-                            {/* Create New Prompt */}
-                            {!isCreatingPrompt && !editingPrompt && (
-                                <button
-                                    onClick={() => setIsCreatingPrompt(true)}
-                                    className="ui-btn ui-btn-soft w-full"
-                                    style={{ justifyContent: 'center' }}
-                                >
-                                    <Plus />
-                                    <span>Create New Prompt</span>
-                                </button>
-                            )}
-
-                            {/* Prompt Editor */}
-                            {(isCreatingPrompt || editingPrompt) && (
-                                <div className="set-editor">
-                                    <div>
-                                        <label className="set-label" style={{ marginBottom: 6 }}>
-                                            Prompt Name
-                                        </label>
-                                        <input
-                                            type="text"
-                                            value={newPromptName}
-                                            onChange={(e) => setNewPromptName(e.target.value)}
-                                            placeholder="e.g., Code Assistant, Creative Writer..."
-                                            className="set-input w-full"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="set-label" style={{ marginBottom: 6 }}>
-                                            Prompt Content
-                                        </label>
-                                        <textarea
-                                            value={newPromptContent}
-                                            onChange={(e) => setNewPromptContent(e.target.value)}
-                                            placeholder="Enter the system prompt content..."
-                                            rows={10}
-                                            className="set-input w-full min-h-[120px] max-h-[400px]"
-                                        />
-                                    </div>
-                                    <div className="flex gap-2">
-                                        <button
-                                            onClick={handleSavePrompt}
-                                            disabled={!newPromptName.trim()}
-                                            className="ui-btn ui-btn-primary"
-                                        >
-                                            <Save />
-                                            Save
-                                        </button>
-                                        <button
-                                            onClick={() => {
-                                                setIsCreatingPrompt(false);
-                                                setEditingPrompt(null);
-                                                setNewPromptName('');
-                                                setNewPromptContent('');
-                                            }}
-                                            className="ui-btn ui-btn-secondary"
-                                        >
-                                            Cancel
-                                        </button>
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Prompts List */}
-                            {!isCreatingPrompt && !editingPrompt && (
-                                <div className="space-y-1.5">
-                                    {promptsList.length === 0 ? (
-                                        <div className="set-empty">
-                                            <div className="set-empty-icon">
-                                                <MessageSquare />
-                                            </div>
-                                            <p>No system prompts yet</p>
-                                            <p>Create one to customize AI behavior</p>
-                                        </div>
-                                    ) : (
-                                        promptsList.map((prompt) => (
-                                            <div
-                                                key={prompt.id}
-                                                className={`group set-prompt-row ${selectedSystemPromptId === prompt.id ? 'is-active' : ''}`}
-                                            >
-                                                <div
-                                                    className="flex-1 min-w-0 cursor-pointer"
-                                                    onClick={() => onUpdateSettings({ selectedSystemPromptId: prompt.id })}
-                                                >
-                                                    <div className="flex items-center gap-1.5">
-                                                        <span className="set-prompt-name">
-                                                            {prompt.name || prompt.id}
-                                                        </span>
-                                                        {selectedSystemPromptId === prompt.id && (
-                                                            <span className="set-pill">Active</span>
-                                                        )}
-                                                    </div>
-                                                    {prompt.content && (
-                                                        <p className="set-prompt-preview">
-                                                            {prompt.content.substring(0, 80)}...
-                                                        </p>
-                                                    )}
-                                                </div>
-                                                <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ml-2" style={{ marginTop: -2 }}>
-                                                    <button
-                                                        onClick={() => handleStartEdit(prompt)}
-                                                        className="ui-icon-btn"
-                                                        title="Edit"
-                                                    >
-                                                        <Edit3 />
-                                                    </button>
-                                                    <button
-                                                        onClick={() => handleDeletePrompt(prompt.id)}
-                                                        className="ui-icon-btn is-danger"
-                                                        title="Delete"
-                                                    >
-                                                        <Trash2 />
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        ))
-                                    )}
-                                </div>
-                            )}
-                        </>
+                        <PromptsTab
+                            prompts={promptsList}
+                            selectedId={selectedSystemPromptId}
+                            onSelect={(id) => onUpdateSettings({ selectedSystemPromptId: id })}
+                            onSave={(data) => onSaveSystemPrompt?.(data)}
+                            onDelete={handleDeletePrompt}
+                        />
                     )}
 
                     {/* Appearance Tab */}

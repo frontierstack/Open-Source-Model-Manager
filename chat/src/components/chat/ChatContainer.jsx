@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { useChatStore } from '../../stores/useChatStore';
+import { useChatStore, promptsFromApi } from '../../stores/useChatStore';
 import ChatHeader from './ChatHeader';
 import ChatSidebar from './ChatSidebar';
 import ChatMessages from './ChatMessages';
@@ -1298,19 +1298,9 @@ export default function ChatContainer({
     // Load system prompts from API and update store
     const refreshSystemPrompts = async () => {
         try {
-            const response = await fetch('/api/system-prompts', { credentials: 'include' });
+            const response = await fetch('/api/system-prompts?full=1', { credentials: 'include' });
             if (response.ok) {
-                const data = await response.json();
-                let promptsArray = [];
-                if (data && typeof data === 'object' && !Array.isArray(data)) {
-                    promptsArray = Object.entries(data).map(([name, content]) => ({
-                        id: name,
-                        name: name,
-                        content: content || '',
-                    }));
-                } else if (Array.isArray(data)) {
-                    promptsArray = data;
-                }
+                const promptsArray = promptsFromApi(await response.json());
                 setSystemPrompts(promptsArray);
             }
         } catch (error) {
@@ -1318,26 +1308,33 @@ export default function ChatContainer({
         }
     };
 
-    // Save system prompt via API
+    // Save system prompt via API: its instructions and the template attached
+    // to it (null removes the template). A changed name moves the prompt.
     const handleSaveSystemPrompt = async (promptData) => {
         try {
             const response = await fetch(`/api/system-prompts/${encodeURIComponent(promptData.name)}`, {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 credentials: 'include',
-                body: JSON.stringify({ systemPrompt: promptData.content }),
+                body: JSON.stringify({ systemPrompt: promptData.content, template: promptData.template || null }),
             });
 
             if (response.ok) {
+                const old = promptData.previousName;
+                if (old && old !== promptData.name) {
+                    await fetch(`/api/system-prompts/${encodeURIComponent(old)}`, { method: 'DELETE', credentials: 'include' }).catch(() => {});
+                    if (useChatStore.getState().settings?.selectedSystemPromptId === old) updateSettings({ selectedSystemPromptId: promptData.name });
+                }
                 await refreshSystemPrompts();
                 showSnackbar('System prompt saved', 'success');
-            } else {
-                const error = await response.json().catch(() => ({}));
-                throw new Error(error.error || 'Failed to save system prompt');
+                return true;
             }
+            const error = await response.json().catch(() => ({}));
+            throw new Error(error.error || 'Failed to save system prompt');
         } catch (error) {
             console.error('Failed to save system prompt:', error);
             showSnackbar(error.message || 'Failed to save system prompt', 'error');
+            return false;
         }
     };
 
@@ -1892,10 +1889,10 @@ export default function ChatContainer({
         const livePrompts = Array.isArray(liveState.systemPrompts) && liveState.systemPrompts.length ? liveState.systemPrompts : systemPrompts;
         const liveSelectedId = liveState.settings ? liveState.settings.selectedSystemPromptId : settings.selectedSystemPromptId;
         const selectedSystemPrompt = livePrompts.find(p => p.id === liveSelectedId);
-        if (selectedSystemPrompt) {
+        if (selectedSystemPrompt && (selectedSystemPrompt.content || selectedSystemPrompt.template)) {
             apiMessages.unshift({
                 role: 'system',
-                content: selectedSystemPrompt.content,
+                content: selectedSystemPrompt.content || '',
             });
         }
 
@@ -1918,6 +1915,9 @@ export default function ChatContainer({
                 // Two-model pairing (primary answers / secondary takes over) — sent
                 // every turn so the server never depends on the prefs sync.
                 modelRoles: modelRolesFromSettings(settings),
+                // The persona by name: the server applies the template attached
+                // to it (the template's code is never sent from here).
+                persona: selectedSystemPrompt ? selectedSystemPrompt.name : undefined,
                 max_tokens: settings.maxTokens || undefined,  // Only send if explicitly set; backend uses smart defaults
                 stream: true,
                 conversationId: conversationId, // Include for background streaming support
@@ -3152,10 +3152,12 @@ export default function ChatContainer({
 
         // The selected persona applies to a continuation too (it used to be
         // sent with no system prompt at all).
+        let continuationPersona;
         {
             const st = useChatStore.getState();
             const sel = (st.systemPrompts || []).find(p => p.id === (st.settings && st.settings.selectedSystemPromptId));
             if (sel && sel.content) apiMessages.unshift({ role: 'system', content: sel.content });
+            if (sel) continuationPersona = sel.name;
         }
 
         // Find the original message and remember its position
@@ -3193,6 +3195,7 @@ export default function ChatContainer({
                 // Two-model pairing (primary answers / secondary takes over) — sent
                 // every turn so the server never depends on the prefs sync.
                 modelRoles: modelRolesFromSettings(settings),
+                persona: continuationPersona,
                 max_tokens: settings.maxTokens || undefined,  // Only send if explicitly set; backend uses smart defaults
                 stream: true,
             };

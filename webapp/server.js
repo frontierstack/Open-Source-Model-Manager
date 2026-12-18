@@ -349,6 +349,10 @@ const skillTimeout = require('./services/skillTimeout');
 const assistantQueue = require('./services/assistantQueue');
 const swarmBoard = require('./services/swarmBoard');
 const reportBuilder = require('./services/reportBuilder');
+// Templates attached to a system prompt, and the engine that keeps an HTML
+// one exactly as its author made it.
+const promptTemplateSvc = require('./services/promptTemplate');
+const templateExact = require('./services/templateExact');
 // create_report / update_report; built where the native tools register.
 let reportToolsSvc = null;
 // Every live team board (one per turn that runs agents), for /api/router and
@@ -3116,11 +3120,26 @@ async function ensureDataDir() {
 // way by PUT /api/system-prompts/:modelName), with a legacy flat { <modelName>:
 // "<prompt>" } shape for pre-multiuser installs. Resolve through the user
 // namespace first, then fall back to flat.
+//
+// A stored prompt is its text, or — when a template is attached to it —
+// { content, template: { name, code, strict } }. promptEntry() reads either.
+function promptEntry(v) {
+    if (typeof v === 'string') return { content: v, template: null };
+    if (v && typeof v === 'object' && !Array.isArray(v) && (typeof v.content === 'string' || v.template)) {
+        const t = v.template && typeof v.template === 'object' && typeof v.template.code === 'string' && v.template.code.trim()
+            ? { name: String(v.template.name || '').slice(0, 120), code: v.template.code, strict: v.template.strict !== false }
+            : null;
+        return { content: typeof v.content === 'string' ? v.content : '', template: t };
+    }
+    return null;
+}
 function resolveSystemPromptFor(prompts, userId, modelName) {
     if (!prompts || !modelName) return '';
     const byUser = (userId && prompts[userId] && typeof prompts[userId] === 'object') ? prompts[userId] : null;
-    if (byUser && typeof byUser[modelName] === 'string') return byUser[modelName];
-    return (typeof prompts[modelName] === 'string') ? prompts[modelName] : '';
+    const own = byUser ? promptEntry(byUser[modelName]) : null;
+    if (own) return own.content;
+    const flat = promptEntry(prompts[modelName]);
+    return flat ? flat.content : '';
 }
 
 async function loadSystemPrompts() {
@@ -3136,7 +3155,11 @@ async function loadSystemPrompts() {
 
 async function saveSystemPrompts(prompts) {
     await ensureDataDir();
-    await fs.writeFile(SYSTEM_PROMPTS_FILE, JSON.stringify(prompts, null, 2));
+    // Temp + rename: a prompt can carry a large template, and a write cut
+    // short must not leave half a file behind.
+    const tmp = `${SYSTEM_PROMPTS_FILE}.${process.pid}.${Date.now()}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(prompts, null, 2));
+    await fs.rename(tmp, SYSTEM_PROMPTS_FILE);
 }
 
 async function loadModelConfigs() {
@@ -7793,7 +7816,23 @@ app.get('/api/system-prompts', requireAuth, async (req, res) => {
         const prompts = await loadSystemPrompts();
         // Return user's prompts only, or all if no userId (backward compat)
         const userPrompts = req.userId ? (prompts[req.userId] || {}) : prompts;
-        res.json(userPrompts);
+        // name → text, as it always was; ?full=1 adds the attached template
+        // (the chat's Settings and composer read that form).
+        const full = req.query.full === '1' || req.query.full === 'true';
+        const out = {};
+        for (const [name, v] of Object.entries(userPrompts)) {
+            const e = promptEntry(v);
+            if (!e) { if (!req.userId && v && typeof v === 'object') out[name] = v; continue; }
+            if (!full) { out[name] = e.content; continue; }
+            let template = null;
+            if (e.template) {
+                let info = null;
+                try { info = promptTemplateSvc.analyze(e.template.code, e.template); } catch (_) { info = null; }
+                template = { ...e.template, ...(info ? { kind: info.kind, mode: info.mode, summary: info.summary, warnings: info.warnings } : {}) };
+            }
+            out[name] = { content: e.content, template };
+        }
+        res.json(out);
     } catch (error) {
         console.error('Error getting system prompts:', error);
         res.status(500).json({ error: 'Failed to load system prompts' });
@@ -7810,14 +7849,43 @@ app.get('/api/system-prompts/:modelName', requireAuth, async (req, res) => {
     try {
         const prompts = await loadSystemPrompts();
         const userPrompts = req.userId ? (prompts[req.userId] || {}) : prompts;
+        const entry = promptEntry(userPrompts[modelName]);
         res.json({
             modelName,
-            systemPrompt: userPrompts[modelName] || '',
-            exists: !!userPrompts[modelName]
+            systemPrompt: entry ? entry.content : '',
+            template: entry ? entry.template : null,
+            exists: !!entry
         });
     } catch (error) {
         console.error('Error getting system prompt:', error);
         res.status(500).json({ error: 'Failed to load system prompt' });
+    }
+});
+
+// What a template is and how it will be enforced — the Settings editor shows
+// this before the prompt is saved. { code, name, strict } describes a template;
+// { text } looks for one sitting inside the instructions (the old way) so it
+// can be moved out.
+app.post('/api/prompt-templates/inspect', requireAuth, async (req, res) => {
+    if (!checkPermission(req.apiKeyData, 'models')) return res.status(403).json({ error: 'Models permission required' });
+    try {
+        const { code, name, strict, text } = req.body || {};
+        const out = {};
+        if (typeof text === 'string') {
+            const e = text.length <= 4 * 1024 * 1024 ? promptTemplateSvc.findEmbedded(text) : null;
+            out.embedded = e ? { start: e.start, end: e.end, chars: e.chars, kind: e.kind } : null;
+        }
+        if (typeof code === 'string') {
+            if (code.length > promptTemplateSvc.MAX_TEMPLATE_CHARS) return res.status(400).json({ error: 'The template is larger than 2 MB' });
+            const a = promptTemplateSvc.analyze(code, { name: String(name || ''), strict: strict !== false });
+            out.template = { kind: a.kind, mode: a.mode, chars: a.chars, summary: a.summary, title: a.title || '', parts: a.parts || null, sections: a.sections || null, fields: a.fields || null, warnings: a.warnings || [] };
+            // "Fix it": the template with its runaway comment closed.
+            if (req.body.fix && a.kind === 'html') { const c = templateExact.closeRunawayComments(code); if (c.fixed) out.template.fixedCode = c.html; }
+        }
+        res.json(out);
+    } catch (error) {
+        console.error('Error inspecting template:', error);
+        res.status(500).json({ error: 'Could not read the template' });
     }
 });
 
@@ -7833,28 +7901,25 @@ app.put('/api/system-prompts/:modelName', requireAuth, async (req, res) => {
     if (typeof systemPrompt !== 'string') {
         return res.status(400).json({ error: 'systemPrompt must be a string' });
     }
+    // `template` absent → an attached template stays as it is (older clients
+    // send only the text); null → it is removed; an object replaces it.
+    const hasTemplate = Object.prototype.hasOwnProperty.call(req.body, 'template');
+    let template = null;
+    if (hasTemplate && req.body.template) {
+        const t = req.body.template;
+        if (typeof t !== 'object' || typeof t.code !== 'string') return res.status(400).json({ error: 'template must be { name, code, strict }' });
+        if (t.code.length > promptTemplateSvc.MAX_TEMPLATE_CHARS) return res.status(400).json({ error: 'The template is larger than 2 MB' });
+        if (t.code.trim()) template = { name: String(t.name || '').slice(0, 120), code: t.code, strict: t.strict !== false };
+    }
 
     try {
         const prompts = await loadSystemPrompts();
-
-        if (req.userId) {
-            // User-scoped: store in user's namespace
-            if (!prompts[req.userId]) {
-                prompts[req.userId] = {};
-            }
-            if (systemPrompt.trim() === '') {
-                delete prompts[req.userId][modelName];
-            } else {
-                prompts[req.userId][modelName] = systemPrompt;
-            }
-        } else {
-            // No userId: backward compatibility (old flat structure)
-            if (systemPrompt.trim() === '') {
-                delete prompts[modelName];
-            } else {
-                prompts[modelName] = systemPrompt;
-            }
-        }
+        if (req.userId && !prompts[req.userId]) prompts[req.userId] = {};
+        const bucket = req.userId ? prompts[req.userId] : prompts;
+        const before = promptEntry(bucket[modelName]);
+        const keep = hasTemplate ? template : (before ? before.template : null);
+        if (systemPrompt.trim() === '' && !keep) delete bucket[modelName];
+        else bucket[modelName] = keep ? { content: systemPrompt, template: keep } : systemPrompt;
 
         await saveSystemPrompts(prompts);
         broadcast({ type: 'log', message: `System prompt saved for ${modelName}` }, req.userId);
@@ -21975,24 +22040,71 @@ const chatStreamHandlerInner = async (req, res) => {
         // The user's own instructions (their persona / system prompt), kept
         // verbatim so they can be restated next to the latest message below.
         let userInstructionText = '';
-        // An HTML report template inside the user's instructions (10-20k chars
-        // of markup) went through the model on every round and was typed out
-        // again, whole, for every report. It is kept aside for create_report;
-        // the model sees only what it has to fill in.
+        // A TEMPLATE the output has to follow. It comes attached to the persona
+        // (Settings → System Prompts; the client names the persona, an API
+        // caller may send `promptTemplate` itself) or, the old way, sits
+        // inside the instructions as an HTML page. Its code never goes through
+        // the model whole: 10-60k characters of markup were re-read every
+        // round and typed out again for every report, and what came back was
+        // never the same report twice.
+        //   reportTemplate  — filled by create_report (a page drawn from a data
+        //                     object; or, when "follow exactly" is off, the
+        //                     design kept and the sections written freely)
+        //   promptTpl       — followed exactly: an HTML page through
+        //                     fill_template (mode "parts"), a markdown / text /
+        //                     JSON layout by comparing the reply ("text"/"json")
         let reportTemplate = null;
+        let promptTpl = null;
+        // What a text template adds after the instructions.
+        let templateAppend = '';
         if (!req.delegate && !req.sidecar && process.env.REPORT_TEMPLATES !== '0') {
             try {
-                const sysMsg = chatMessages.find(m => m.role === 'system' && typeof m.content === 'string');
-                const found = sysMsg && reportBuilder.extractTemplate(sysMsg.content);
-                const info = found && reportBuilder.analyzeTemplate(found.html);
-                if (info && info.kind !== 'plain') {
-                    const tplPath = '/workspace/reports/template.html';
-                    reportTemplate = { html: found.html, info, path: tplPath };
-                    const tidy = (t) => t.replace(/^\s*`{3}\w*\s*(?:\[cite:[^\]]*\])?\s*$/gm, '');
-                    sysMsg.content = `${tidy(found.before).trimEnd()}\n\n${reportBuilder.templateOutline(info, tplPath, found.html)}\n${tidy(found.after).trim()}`.trim();
-                    console.log(`[Chat Stream] Report template in the instructions: ${found.html.length} chars (${info.kind}${info.data ? ` ${info.data.name}` : `, ${info.headings.length} sections`}) kept for create_report; instructions now ${sysMsg.content.length} chars`);
+                let given = null;
+                const inline = req.body && req.body.promptTemplate;
+                if (inline && typeof inline === 'object' && typeof inline.code === 'string' && inline.code.trim()) {
+                    given = { name: String(inline.name || '').slice(0, 120), code: inline.code, strict: inline.strict !== false, from: 'the request' };
+                } else if (req.body && typeof req.body.persona === 'string' && req.body.persona) {
+                    const entry = promptEntry(((await loadSystemPrompts())[req.userId] || {})[req.body.persona]);
+                    if (entry && entry.template) given = { ...entry.template, from: `persona "${req.body.persona}"` };
                 }
-            } catch (e) { console.warn('[Chat Stream] report template:', e.message); reportTemplate = null; }
+                let sysMsg = chatMessages.find(m => m.role === 'system' && typeof m.content === 'string');
+                const tidy = (t) => t.replace(/^\s*`{3}\w*\s*(?:\[cite:[^\]]*\])?\s*$/gm, '');
+                // Inside the instructions: cut it out, leave a marker where it stood.
+                let embeddedAt = null;
+                if (!given && sysMsg) {
+                    const found = reportBuilder.extractTemplate(sysMsg.content);
+                    if (found) { given = { name: '', code: found.html, strict: process.env.REPORT_TEMPLATE_EXACT !== '0', from: 'the instructions' }; embeddedAt = found; }
+                }
+                if (given && given.code.length <= promptTemplateSvc.MAX_TEMPLATE_CHARS) {
+                    const an = promptTemplateSvc.analyze(given.code, given);
+                    const tplPath = '/workspace/reports/template.html';
+                    let outlineText = '';
+                    if (an.mode === 'data' || an.mode === 'sections') {
+                        const info = reportBuilder.analyzeTemplate(an.html);
+                        if (info && info.kind !== 'plain') {
+                            reportTemplate = { html: an.html, info, path: tplPath };
+                            outlineText = reportBuilder.templateOutline(info, tplPath, an.html);
+                        }
+                    } else if (an.mode === 'parts') {
+                        const split = templateExact.splitTemplate(an.html);
+                        promptTpl = { mode: 'parts', name: given.name, html: split.html, split, strict: true, path: tplPath };
+                        outlineText = templateExact.outline(split, { name: given.name, path: tplPath });
+                    } else if (an.mode === 'text' || an.mode === 'json') {
+                        promptTpl = { mode: an.mode, name: given.name, code: given.code, strict: given.strict !== false };
+                        templateAppend = promptTemplateSvc.textBlock(promptTpl);
+                    }
+                    if (outlineText) {
+                        if (embeddedAt) sysMsg.content = `${tidy(embeddedAt.before).trimEnd()}\n\n${outlineText}\n${tidy(embeddedAt.after).trim()}`.trim();
+                        else templateAppend = outlineText;
+                    }
+                    // A persona that is only a template still needs instructions to hang it on.
+                    if (templateAppend && sysMsg && !sysMsg.content.trim()) sysMsg.content = 'Follow the attached template.';
+                    if (templateAppend && !sysMsg) { sysMsg = { role: 'system', content: 'Follow the attached template.' }; chatMessages.unshift(sysMsg); }
+                    if (reportTemplate || promptTpl) {
+                        console.log(`[Chat Stream] Template from ${given.from}: ${given.code.length} chars, ${an.kind} → ${promptTpl ? (promptTpl.mode === 'parts' ? `followed exactly with fill_template (${promptTpl.split.parts.length} parts${promptTpl.split.commentsClosed ? ', an unclosed comment was closed' : ''})` : `the reply is compared with it (${promptTpl.mode}${promptTpl.strict ? '' : ', not enforced'})`) : `filled by create_report (${reportTemplate.info.kind}${reportTemplate.info.data ? ` ${reportTemplate.info.data.name}` : `, ${reportTemplate.info.headings.length} sections`})`}; instructions now ${sysMsg ? sysMsg.content.length : 0} chars`);
+                    }
+                }
+            } catch (e) { console.warn('[Chat Stream] template:', e.message); reportTemplate = null; promptTpl = null; templateAppend = ''; }
         }
         {
             const sysIdx = chatMessages.findIndex(m => m.role === 'system');
@@ -22001,7 +22113,10 @@ const chatStreamHandlerInner = async (req, res) => {
                 && chatMessages[sysIdx].content.trim()
                 && !chatMessages[sysIdx].content.startsWith('USER INSTRUCTIONS — they override') && !chatMessages[sysIdx].content.startsWith('SYSTEM INSTRUCTIONS — MANDATORY')) {
                 userInstructionText = chatMessages[sysIdx].content.trim();
-                chatMessages[sysIdx].content = STRICT_ADHERENCE_HEADER + '\n\n--- BEGIN USER INSTRUCTIONS ---\n' + chatMessages[sysIdx].content + '\n--- END USER INSTRUCTIONS ---';
+                chatMessages[sysIdx].content = STRICT_ADHERENCE_HEADER + '\n\n--- BEGIN USER INSTRUCTIONS ---\n' + chatMessages[sysIdx].content + '\n--- END USER INSTRUCTIONS ---'
+                    // The attached template belongs to the instructions but is
+                    // not restated with them every turn: it follows them here.
+                    + (templateAppend ? `\n\n${templateAppend}` : '');
             }
         }
 
@@ -23733,6 +23848,14 @@ const chatStreamHandlerInner = async (req, res) => {
             // On disk too, where the instructions say it is.
             if (reportToolsSvc) reportToolsSvc.saveTemplate(toolCtx).catch(() => {});
         }
+        if (promptTpl) {
+            Object.defineProperty(toolCtx, '_promptTemplate', { value: promptTpl, enumerable: false });
+            if (promptTpl.mode === 'parts') {
+                if (/\bpdf\b/i.test(userInstructionText)) toolCtx._templateFormats = ['pdf'];
+                // Where the instructions say it is, for anyone who looks.
+                if (reportToolsSvc) reportToolsSvc.saveTemplate({ userId: toolCtx.userId, conversationId: toolCtx.conversationId, workspaceBucket: toolCtx.workspaceBucket, _reportTemplate: { path: promptTpl.path, html: promptTpl.html } }).catch(() => {});
+            }
+        }
         // Team board: a job posts to its turn's board (req.delegate.board);
         // the lead owns the board of its job Map, created on first use so its
         // own reads before any job starts are on it too.
@@ -24388,17 +24511,28 @@ const chatStreamHandlerInner = async (req, res) => {
                 const wants = reportBuilder.wantsDocument(docAsk);
                 const formats = reportBuilder.wantedFormats(docAsk);
                 toolCtx._docAsked = wants;
-                if (wants || reportTemplate || made.length) {
-                    preflightForcedTools.add('create_report');
+                // The user's own template, followed exactly: fill_template.
+                const exactTpl = !!(promptTpl && promptTpl.mode === 'parts' && names.has('fill_template'));
+                const filled = (exactTpl && conversationId && reportToolsSvc) ? await reportToolsSvc.describeFills({ userId: req.userId ?? null, conversationId, workspaceBucket: null, _promptTemplate: promptTpl }) : [];
+                if (wants || reportTemplate || made.length || exactTpl) {
+                    preflightForcedTools.add(exactTpl ? 'fill_template' : 'create_report');
                     if (made.length) preflightForcedTools.add('update_report');
                     const L = [];
+                    if (exactTpl) {
+                        const done = filled.filter(f => f.delivered), open = filled.filter(f => !f.delivered);
+                        if (done.length) L.push(`REPORT ALREADY BUILT from the template in this conversation: ${done.slice(0, 3).map(f => `"${f.title || f.base}" (${f.base})`).join('; ')}. To correct or extend it, send only the part that changes with fill_template (parts), or a small correction (edits: [{find, replace}]); it is rebuilt and delivered again. Start another report from the template only if the user asks for a new one (new: true).`);
+                        if (open.length) L.push(`A report from the template is HALF BUILT ("${open[0].base}": ${open[0].done} of ${open[0].total} parts in). Continue it: call fill_template with no arguments to get the parts still missing.`);
+                        L.push(`THE REPORT: it has to come out exactly as the user's own HTML template${promptTpl.name ? ` "${promptTpl.name}"` : ''} — same layout, same styling, same components, every time. Build it with fill_template: call it with no arguments to receive the first parts of the template as HTML, send them back filled in (parts: {id: html}), and go on with the parts each result hands you until it says the report is delivered. Fill in what you found; change nothing else — elements, classes, ids, headings and table columns stay as they are, and each part is checked against the template. You never type the page's CSS, scripts or <head>: the server copies them in unchanged. Finish the investigation first, then build the report in one go. Never write this report as markdown, as a hand-made HTML file or with a script.${/\bpdf\b/i.test(userInstructionText) ? ' The instructions ask for a PDF too: pass format "html,pdf".' : ''}`);
+                    }
                     if (made.length) L.push(`REPORTS ALREADY MADE in this conversation: ${made.map(m => `"${m.title}" (${m.base}; ${m.formats.join(', ')}${m.sections.length ? `; sections: ${m.sections.join(' | ')}` : ''})`).join('; ')}. To continue, correct or extend one, call update_report with only the section or data that changes; never write it again from the start.`);
-                    if (reportTemplate) {
+                    if (exactTpl) {
+                        /* said above */
+                    } else if (reportTemplate) {
                         L.push(`THE REPORT: deliver it with ONE create_report call — the user's own HTML template is already loaded and create_report fills it${reportTemplate.info.kind === 'data' ? ` from \`data\` (the ${reportTemplate.info.data.name} object in the instructions)` : ' from `markdown` (one ## section per template section) and `fields`'}. The design stays exactly as the user made it. Never type the template, any HTML or CSS, or a script that writes the file.${/\bpdf\b/i.test(userInstructionText) ? ' The instructions ask for a PDF too: format "html,pdf".' : ''}`);
                     } else if (wants) {
                         L.push(`DELIVER THE DOCUMENT WITH create_report — ONE call with title, subtitle, \`markdown\` (the whole body) and format "${formats.length ? formats.join(',') : 'html'}". The server applies a professional design, draws the charts and hands over the file${formats.length > 1 ? 's' : ''}; you write only the content. Never write HTML, CSS or a Python script for a document, and do not preview or publish it afterwards.`);
                     }
-                    if (wants || reportTemplate) L.push('In the markdown: start with two or three sentences that give the conclusion, then one ## section per topic; tables for comparisons; `> [!WARNING] text` (or NOTE, TIP, DANGER) for a callout; and these fenced blocks: ```kpis with lines `Label | Value | short note | good` (or bad, warn); ```chart with JSON like {"type":"bar","title":"…","data":[{"name":"A","value":3}]}; ```stages with lines `Step | what happened | critical`. Use a chart or key figures only where real numbers support them.');
+                    if ((wants || reportTemplate) && !exactTpl) L.push('In the markdown: start with two or three sentences that give the conclusion, then one ## section per topic; tables for comparisons; `> [!WARNING] text` (or NOTE, TIP, DANGER) for a callout; and these fenced blocks: ```kpis with lines `Label | Value | short note | good` (or bad, warn); ```chart with JSON like {"type":"bar","title":"…","data":[{"name":"A","value":3}]}; ```stages with lines `Step | what happened | critical`. Use a chart or key figures only where real numbers support them.');
                     const note = `[SYSTEM: ${L.join('\n')}]\n\n`;
                     const um = chatMessages[latestUserMsgIdx];
                     if (typeof um.content === 'string') um.content = note + um.content;
@@ -24407,7 +24541,7 @@ const chatStreamHandlerInner = async (req, res) => {
                         if (tIdx >= 0) um.content[tIdx].text = note + um.content[tIdx].text;
                         else um.content.unshift({ type: 'text', text: note });
                     }
-                    console.log(`[Chat Stream] Report pre-flight: create_report offered (${wants ? `document asked, ${formats.join('+') || 'html'}` : 'not asked this turn'}${reportTemplate ? ', user template' : ''}${made.length ? `, ${made.length} earlier report(s)` : ''})`);
+                    console.log(`[Chat Stream] Report pre-flight: ${exactTpl ? 'fill_template' : 'create_report'} offered (${exactTpl ? `the user's template is followed exactly, ${promptTpl.split.parts.length} parts; ` : ''}${wants ? `document asked, ${formats.join('+') || 'html'}` : 'not asked this turn'}${reportTemplate ? ', user template' : ''}${made.length ? `, ${made.length} earlier report(s)` : ''})`);
                 }
             }
         } catch (e) { console.warn('[Chat Stream] report pre-flight failed:', e.message); }
@@ -24670,7 +24804,12 @@ const chatStreamHandlerInner = async (req, res) => {
                     while (personaByConversation.size > 2000) personaByConversation.delete(personaByConversation.keys().next().value);
                 }
             } catch (_) { /* notice only */ }
-            const instrNote = `\n\n[SYSTEM: THE USER'S STANDING INSTRUCTIONS for this chat — follow every one of them exactly on this turn. Where a runtime note above conflicts with them, these win.${switched}\n${body}]`;
+            // The attached template is not repeated here (it follows the
+            // instructions in the system prompt); one line says it binds.
+            const tplLine = (promptTpl && promptTpl.strict && promptTpl.mode !== 'parts')
+                ? `\nA TEMPLATE is attached to these instructions${promptTpl.name ? ` ("${promptTpl.name}")` : ''} — the TEMPLATE block after them. When you produce that output it must match the template exactly: ${promptTpl.mode === 'json' ? 'the same keys and nesting' : 'the same headings, labels and table columns, worded and ordered as in the template'}.`
+                : '';
+            const instrNote = `\n\n[SYSTEM: THE USER'S STANDING INSTRUCTIONS for this chat — follow every one of them exactly on this turn. Where a runtime note above conflicts with them, these win.${switched}\n${body}${tplLine}]`;
             const um = chatMessages[latestUserMsgIdx];
             if (typeof um.content === 'string') um.content = um.content + instrNote;
             else if (Array.isArray(um.content)) {
@@ -25197,7 +25336,7 @@ const chatStreamHandlerInner = async (req, res) => {
         // Several agents on one request: the planner may chain jobs, and on a
         // report turn it hands out the report's sections.
         const teamPlan = handoff.engaged && handoff.placement === 'pool' && effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }) >= 2;
-        const docPlan = teamPlan && !!toolCtx._docAsked && !(reportTemplate && reportTemplate.info.kind === 'data');
+        const docPlan = teamPlan && !!toolCtx._docAsked && !(reportTemplate && reportTemplate.info.kind === 'data') && !(promptTpl && promptTpl.mode === 'parts');
         const firstPassSkip = swarmSplit ? null : handoff.engaged
             ? (handoff.toolsForbidden ? 'the user ruled out tools or searching'
                 : (webSearchBanned(handoff.userInstructions) && !handoff.artifact) ? 'the user\'s instructions rule out web search'
@@ -26962,6 +27101,10 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // for X" without emitting the next tool_call).
             let abandonedResearchRetried = false;
             let unbackedClaimRetries = 0;
+            // A reply that drifts from the template attached to the instructions
+            // is asked for again, with what differs (services/promptTemplate.js).
+            let templateRetries = 0;
+            let handMadeReportRefusals = 0;
             let unbackedClaimNoted = false;
             // One-shot retry latch for the announced-action detector (model
             // narrates a tool-shaped action it is about to take — "let me write
@@ -28200,6 +28343,28 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             } catch (_) { /* malformed args — let the normal guards handle it */ }
                         }
 
+                        // ---- The user's template, written by hand ---------------
+                        // With a template to follow exactly, a report typed out
+                        // as a file (create_file, html_to_pdf, create_pdf) is the
+                        // drift the template is there to stop: it is the page
+                        // from memory, CSS retyped or "improved". Recognised by
+                        // content — a whole page that carries the template's own
+                        // section headings — and refused twice, never more.
+                        let handMadeReport = null;
+                        if (promptTpl && promptTpl.mode === 'parts' && handMadeReportRefusals < 2 && fullByName.has('fill_template') && !blockedToolNames.has('fill_template')
+                            && /^(?:create_file|append_to_file|html_to_pdf|create_pdf)$/.test(call.function.name)) {
+                            try {
+                                const a = JSON.parse(call.function.arguments || '{}');
+                                const body = String(a.content || a.html || a.htmlContent || a.newContent || '');
+                                if (body.length > 1500 && /<!DOCTYPE html|<html[\s>]|<style[\s>]|<section[\s>]/i.test(body)) {
+                                    const low = body.toLowerCase();
+                                    const labels = promptTpl.split.parts.filter(x => x.section && x.label).map(x => x.label.toLowerCase());
+                                    const hits = labels.filter(l => low.includes(l) || low.includes(l.replace(/&/g, '&amp;'))).length;
+                                    if (labels.length ? hits >= Math.min(3, labels.length) : true) handMadeReport = { target: String(a.filePath || a.path || a.outputName || a.filename || 'the file'), hits };
+                                }
+                            } catch (_) { /* malformed args — the normal guards handle it */ }
+                        }
+
                         // --- Interpreter guards (run_python / run_node) ---------
                         // (a) a DEGENERATE script (keyword-enumeration loop / one
                         //     line repeated / absurd size) is refused instead of
@@ -28343,6 +28508,15 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 actually_resolved_to: resolveMismatch,
                             };
                             console.warn(`[Chat Stream] Path mismatch for ${call.function.name}: requested "${readRepeatPath}" previously resolved to "${resolveMismatch}"; short-circuited with a corrective nudge`);
+                        } else if (handMadeReport) {
+                            handMadeReportRefusals += 1;
+                            nudge = {
+                                error: 'use_fill_template',
+                                message: `"${handMadeReport.target}" is the report written by hand, and this report has to be the user's own template, exactly. A page typed out again never matches it. Build it with fill_template instead: call it with no arguments to receive the template's first parts as HTML, fill them in and send them back (parts: {id: html}); the server keeps the template's CSS and scripts unchanged, checks every part and delivers the file. Nothing you prepared is lost — put the same findings into the template's parts.`,
+                                use_tool: 'fill_template',
+                            };
+                            try { toolCtx._forcedToolNames?.add('fill_template'); } catch (_) { /* best effort */ }
+                            console.warn(`[Chat Stream] Hand-made report refused: ${call.function.name} → ${handMadeReport.target} (a template is attached and must be followed exactly); steering to fill_template`);
                         } else if (runnerWrapperScript) {
                             // A model that cannot see an interpreter in its
                             // catalog tries to BOOTSTRAP one: it writes a script
@@ -28893,7 +29067,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                     || (typeof parsedRes.returncode === 'number' && parsedRes.returncode !== 0)
                                     || (typeof parsedRes.exitCode === 'number' && parsedRes.exitCode !== 0)));
                                 // "Change the route" is the wrong advice for a time limit: the hint says to give it longer.
-                                if (recFailed && !parsedRes.timedOut) roundFailedCalls.push(recName);
+                                // fill_template says itself what to put right in a
+                                // part it returned: that is the route, not a dead end.
+                                if (recFailed && !parsedRes.timedOut && recName !== 'fill_template') roundFailedCalls.push(recName);
                                 if (recFailed) {
                                     escalationFails++; escalationStreak++;
                                     escalationLastErrors.push(`${recName}: ${String(parsedRes.error || parsedRes.stderr || parsedRes.message || '').split('\n')[0].slice(0, 100)}`);
@@ -29829,6 +30005,34 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         currentMessages = [...rev.base, { role: 'system', content: FULL_REVISION_PROMPT }];
                         continue;
                     }
+                }
+
+                // The reply against the template attached to the instructions
+                // (a markdown / text layout, or a JSON shape). Only a reply that
+                // is an attempt at the template is judged: "which hash was
+                // that?" is not. What differs goes back to the model; after
+                // the retries the reply stands as written.
+                if (promptTpl && promptTpl.strict && (promptTpl.mode === 'text' || promptTpl.mode === 'json')
+                    && !req.delegate && !assistantRevising && !holdClientContent && templateRetries < PROMPT_TEMPLATE_RETRIES) {
+                    try {
+                        const reply = fullResponse.slice(roundStart);
+                        const chk = promptTemplateSvc.check(promptTpl, reply);
+                        if (chk.applies && chk.attempted && !chk.ok) {
+                            templateRetries += 1;
+                            const dropped = fullResponse.length - roundStart;
+                            fullResponse = fullResponse.slice(0, roundStart);
+                            if (streamingConversationId) { const job = activeStreamingJobs.get(streamingConversationId); if (job) job.content = fullResponse; }
+                            console.warn(`[Chat Stream] Reply does not follow the attached template${promptTpl.name ? ` "${promptTpl.name}"` : ''} (${chk.issues.length} difference(s): ${chk.issues[0]}) — removed ${dropped} chars and asked again (try ${templateRetries}/${PROMPT_TEMPLATE_RETRIES})`);
+                            logChatActivity(`The reply did not match the template attached to the instructions (${chk.issues.length} difference${chk.issues.length === 1 ? '' : 's'}) — asked the model to write it again from the template`, 'warn');
+                            if (clientConnected && dropped > 0) {
+                                try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, dropped, reason: 'template_mismatch' })}\n\n`); } catch (_) { clientConnected = false; }
+                            }
+                            currentMessages = [...currentMessages, { role: 'assistant', content: reply.trim() }, { role: 'system', content: promptTemplateSvc.nudge(promptTpl, chk, { attempt: templateRetries }) }];
+                            continuationCount = 0;
+                            continue;
+                        }
+                        if (chk.applies && chk.attempted && chk.ok && templateRetries) console.log(`[Chat Stream] Reply now follows the attached template (after ${templateRetries} correction${templateRetries === 1 ? '' : 's'})`);
+                    } catch (e) { console.warn('[Chat Stream] template check skipped:', e.message); }
                 }
 
                 // Claimed work that never happened (services/workClaims.js):
@@ -31396,6 +31600,8 @@ const SWARM_SPLIT_MIN_LINES = Math.max(60, parseInt(process.env.SWARM_SPLIT_MIN_
 const SWARM_SPLIT_MAX_BYTES = Math.max(100000, parseInt(process.env.SWARM_SPLIT_MAX_BYTES || String(8 * 1024 * 1024), 10) || 8 * 1024 * 1024);
 const COLLAB_AUTO_JOBS = Math.max(1, parseInt(process.env.COLLAB_AUTO_JOBS || '6', 10) || 6);
 const COLLAB_FOLLOWUP_MAX = Math.max(0, parseInt(process.env.COLLAB_FOLLOWUP_MAX || '2', 10) || 2);
+// How often a reply that drifts from the attached template is asked for again.
+const PROMPT_TEMPLATE_RETRIES = Math.max(0, Math.min(3, parseInt(process.env.PROMPT_TEMPLATE_RETRIES || '2', 10)));
 const PERSONA_RESTATE_MAX_CHARS = Math.max(200, parseInt(process.env.PERSONA_RESTATE_MAX_CHARS || '4500', 10) || 4500);
 // conversation id -> { hash, at, sticky } of the persona its last turn ran with.
 const personaByConversation = new Map();
@@ -38155,6 +38361,7 @@ app.use((req, res) => {
     });
     tools.registerTool(reportToolsSvc.create);
     tools.registerTool(reportToolsSvc.update);
+    tools.registerTool(reportToolsSvc.fill);
 
     // Hidden alias: models asked for a screenshot sometimes invent a
     // `screenshot` tool call (observed live) — route it to take_screenshot.

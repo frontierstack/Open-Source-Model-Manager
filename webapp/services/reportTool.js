@@ -219,6 +219,14 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
         },
         async execute(args = {}, ctx) {
             const root = await workspaceOf(ctx);
+            // The user's own template, to be followed exactly, is built with
+            // fill_template: markdown through create_report would restyle it.
+            const PT = ctx && ctx._promptTemplate;
+            if (PT && PT.mode === 'parts' && !/^(none|no|default|built-?in|false)$/i.test(String(args.template || '').trim())
+                && RB.parseFormats(args.format || args.formats, ['html']).some(f => f === 'html' || f === 'pdf')) {
+                if (ctx._forcedToolNames instanceof Set) ctx._forcedToolNames.add('fill_template');
+                return { success: false, error: `These instructions carry the user's own HTML template${PT.name ? ` ("${PT.name}")` : ''}, and the report has to follow it exactly. Build it with fill_template: call it with no arguments to receive the first parts of the template, then send each part back filled in. (create_report would give the report a different design.)` };
+            }
             let markdown = unescapeBody(args.markdown || args.content || args.body || '');
             const file = args.markdownFile || args.contentFile;
             if (!markdown.trim() && file) { const hit = await inWorkspace(root, file); if (!hit) return { success: false, error: `file not found: ${file}` }; markdown = await fs.readFile(hit.full, 'utf8'); }
@@ -242,6 +250,15 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
                 if (info && info.kind === 'data' && !data && markdown.trim()) return { success: false, error: `The user's template has no place for markdown: it draws everything from its ${info.data.name} object. Call create_report with \`data\` = that object filled in, or template:"none" for the built-in design.`, dataObject: info.data.text.slice(0, 6000) };
             }
             if (!markdown.trim() && !data) return { success: false, error: 'nothing to write: give the body as `markdown` (## per section)' + (info && info.kind === 'data' ? ' or the template\'s `data` object' : '') };
+            // A markdown or text template attached to the instructions: the
+            // document follows it (two tries, then it is built as written).
+            if (PT && PT.mode === 'text' && PT.strict !== false && markdown.trim()) {
+                const chk = require('./promptTemplate').check(PT, markdown);
+                if (chk.applies && !chk.ok && (chk.attempted || ctx._docAsked) && (ctx._tplDocRejects || 0) < 2) {
+                    ctx._tplDocRejects = (ctx._tplDocRejects || 0) + 1;
+                    return { success: false, error: `The document does not follow the template${PT.name ? ` "${PT.name}"` : ''} attached to the instructions, and it has to match it exactly.`, differences: chk.issues.slice(0, 10), note: 'Send create_report again with the markdown rewritten from the template: the same headings, labels and table columns, worded and ordered as in the template. Keep your content.' };
+                }
+            }
             if (/^\s*<!DOCTYPE|^\s*<html/i.test(markdown)) return { success: false, error: 'markdown holds a whole HTML page. Send only the content as markdown — create_report makes the HTML. (For a hand-made page use create_file.)' };
             const exp = await bringInSections(markdown, ctx);
             markdown = exp.markdown;
@@ -337,6 +354,270 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
         },
     };
 
+    // ── fill_template: the user's own HTML template, followed exactly ─────────
+    // templateExact.js cuts the template into parts and judges a filled part;
+    // this is the conversation with the model around it: hand out the parts'
+    // markup, take them back, say precisely what deviates, and when the last
+    // one is in, put the page together from the template's own bytes.
+    const TX = require('./templateExact');
+    const FILL_REJECTS = Math.max(0, parseInt(process.env.TEMPLATE_FILL_REJECTS || '2', 10));
+    const FILL_NEXT_CHARS = Math.max(2000, parseInt(process.env.TEMPLATE_FILL_NEXT_CHARS || '9000', 10) || 9000);
+    const splitOf = (T) => (T.split || (T.split = TX.splitTemplate(T.html)));
+    const hashOf = (T) => (T.hash || (T.hash = crypto.createHash('sha1').update(T.html).digest('hex').slice(0, 12)));
+    const fillFile = (root, base) => path.join(root, REPORT_DIR, `${base}.fill.json`);
+    async function listFills(root, hash) {
+        const dir = path.join(root, REPORT_DIR);
+        const out = [];
+        for (const n of (await fs.readdir(dir).catch(() => [])).filter(x => x.endsWith('.fill.json'))) {
+            try { const st = JSON.parse(await fs.readFile(path.join(dir, n), 'utf8')); if (!hash || st.hash === hash) out.push(st); } catch (_) { /* unreadable */ }
+        }
+        return out.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    }
+    // What the model sent, as [{ id, html }] — it varies the shape.
+    function sentParts(args) {
+        const out = [];
+        const push = (id, html) => { if (typeof html === 'string' && html.trim()) out.push({ id: String(id || '').trim(), html }); };
+        let parts = args.parts ?? args.sections ?? args.filled;
+        if (typeof parts === 'string') { const o = asObject(parts); if (o) parts = o; else { push(args.part || args.id || '', parts); parts = null; } }
+        if (Array.isArray(parts)) for (const x of parts) { if (isObj(x)) push(x.id || x.part || x.name || x.section, x.html ?? x.content ?? x.code ?? x.body); else if (typeof x === 'string') push('', x); }
+        else if (isObj(parts)) for (const [k, v] of Object.entries(parts)) push(k, isObj(v) ? (v.html ?? v.content ?? v.code) : v);
+        if (!out.length && (args.html || args.content)) push(args.part || args.id || args.section || '', args.html || args.content);
+        return out;
+    }
+    function resolvePart(split, id, html) {
+        const parts = split.parts;
+        const k = String(id || '').toLowerCase().replace(/^#/, '').trim();
+        let hit = parts.find(p => p.id.toLowerCase() === k) || parts.find(p => p.label.toLowerCase() === k) || (k && parts.find(p => RB.headScore(p.label, k) >= 0.8));
+        if (hit) return hit;
+        // By the root element the markup itself starts with.
+        const m = String(html || '').match(/<([a-z][\w-]*)\b[^>]*?\bid\s*=\s*["']([^"']+)["']/i);
+        if (m) hit = parts.find(p => p.id === m[2]) || parts.find(p => new RegExp(`^\\s*<${m[1]}\\b[^>]*\\bid\\s*=\\s*["']${m[2].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`, 'i').test(p.html));
+        if (hit) return hit;
+        const tag = (String(html || '').match(/^\s*(?:<!--[\s\S]*?-->\s*)*<([a-z][\w-]*)/i) || [])[1];
+        const same = tag ? parts.filter(p => new RegExp(`^\\s*<${tag}\\b`, 'i').test(p.html)) : [];
+        return same.length === 1 ? same[0] : null;
+    }
+    const asList = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[\s,]+/) : []).map(x => String(x || '').trim()).filter(Boolean);
+
+    async function deliverFill(state, split, ctx, formats) {
+        const t0 = Date.now();
+        const root = await workspaceOf(ctx);
+        const filled = Object.fromEntries(Object.entries(state.parts).filter(([, v]) => v && v.ok).map(([k, v]) => [k, v.html]));
+        // The page title, when nothing else names it: the report's own <h1>.
+        const h1 = Object.values(filled).map(h => (h.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i) || [])[1]).find(Boolean);
+        const title = state.title || (h1 ? plainText(h1.replace(/<br\s*\/?>/gi, ' — ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')) : '') || split.title || 'Report';
+        const page = TX.assemble(split, filled, { omitted: state.omitted, fields: state.fields, title });
+        const art = (n) => path.join(root, 'artifacts', n);
+        const htmlFile = art(`${state.base}.html`);
+        await write(htmlFile, page.html);
+        const files = [`${state.base}.html`], failed = [], warnings = [];
+        let shown = null;
+        if (playwright && typeof playwright.renderDocument === 'function') {
+            try {
+                const d = await playwright.renderDocument({ filePath: htmlFile, pdf: formats.includes('pdf'), waitMs: 1200 });
+                shown = { text: d.text || '', length: d.textLength, errors: d.pageErrors || [] };
+                if (d.pdf) { await write(art(`${state.base}.pdf`), d.pdf); files.push(`${state.base}.pdf`); }
+            } catch (e) { if (formats.includes('pdf')) failed.push(`pdf: ${e.message}`); }
+        } else if (formats.includes('pdf')) failed.push('pdf: no browser available');
+        for (const f of formats) if (f === 'docx' || f === 'pptx') failed.push(`${f}: this report is the user's HTML template, which exists as HTML and PDF only`);
+        if (!page.intact) warnings.push('the template\'s code could not be verified in the result');
+        if (shown && shown.errors.length) warnings.push(`the page's script reported: ${shown.errors.slice(0, 2).join('; ')}`);
+        state.delivered = true; state.title = title; state.formats = formats; state.at = new Date().toISOString();
+        await write(fillFile(root, state.base), JSON.stringify(state));
+        const convQ = require('./chatScope').convQuery(ctx);
+        const artifacts = [];
+        for (const n of files) { const st = await fs.stat(art(n)).catch(() => null); const runId = crypto.randomBytes(8).toString('hex'); if (st) artifacts.push({ name: n, size: st.size, url: `/api/tool-artifacts/${runId}/${encodeURIComponent(n)}${convQ}`, runId }); }
+        const changed = Object.entries(state.parts).filter(([, v]) => v && v.ok && v.deviations && v.deviations.length);
+        log(`[fill_template] ${state.base} → ${files.join(', ')} in ${Date.now() - t0}ms (${Object.keys(filled).length}/${split.parts.length} parts, ${state.omitted.length} left out, template code ${page.intact ? 'intact' : 'NOT VERIFIED'}${changed.length ? `, ${changed.length} part(s) corrected by the server` : ''})${warnings.length ? ` — ${warnings.join('; ')}` : ''}`);
+        const out = {
+            success: true,
+            files: files.map(n => `/workspace/artifacts/${n}`), title,
+            template: { parts: Object.keys(filled).length, leftOut: state.omitted, design: page.intact ? `the template's ${page.styleBlocks} style block(s) and ${page.scriptBlocks} script(s) are in the report unchanged` : 'not verified' },
+            ...(changed.length ? { correctedByServer: Object.fromEntries(changed.map(([k, v]) => [k, v.deviations])) } : {}),
+            ...(warnings.length ? { warnings } : {}),
+            ...(shown && shown.text ? { pageShows: shown.text.replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').slice(0, 1800) } : {}),
+            note: `${failed.length ? `Not produced — ${failed.join('; ')}. ` : ''}Assembled from the user's template, rendered and delivered: the user already has the download. Do NOT preview it, publish it with make_downloadable or write the file again. To change something, send only the changed part again (fill_template parts) or a small correction (fill_template edits). Now write a SHORT closing message: at most four lines with the main conclusion — do not retell the report.`,
+            _artifacts: artifacts,
+        };
+        if (typeof onBuilt === 'function') { try { onBuilt({ state: { ...state, markdown: '' }, ctx, root, result: out, exact: true }); } catch (_) { /* optional */ } }
+        return out;
+    }
+
+    const fill = {
+        name: 'fill_template',
+        build(ctx) {
+            if (!ctx || !ctx._promptTemplate || ctx._promptTemplate.mode !== 'parts') return null;
+            if ((ctx.delegateDepth || 0) > 0) return null;
+            return {
+                type: 'function',
+                function: {
+                    name: 'fill_template',
+                    description: 'Build the report from the user\'s own HTML template, exactly: get the template\'s parts, send each back filled in, and the server checks, assembles and delivers it. ' +
+                        'Call with no arguments to receive the first parts. Send `parts` as {partId: filledHtml}; the next parts come back in the result.',
+                    parameters: {
+                        type: 'object',
+                        properties: {
+                            parts: { type: 'object', description: 'Filled parts: {"partId": "<the part\'s HTML, filled in>"}. Several per call is fine.' },
+                            omit: { type: 'array', items: { type: 'string' }, description: 'Ids of sections that truly do not apply to this report.' },
+                            fields: { type: 'object', description: 'Values for blanks outside the parts (named in the result as fieldsNeeded).' },
+                            edits: { type: 'array', items: { type: 'object' }, description: 'Small corrections to parts already sent: [{find, replace}].' },
+                            show: { type: 'array', items: { type: 'string' }, description: 'Ids of parts whose template HTML you want to see (again).' },
+                            title: { type: 'string', description: 'Report title (page title and file name).' },
+                            format: { type: 'string', description: 'html (default) or html,pdf.' },
+                            new: { type: 'boolean', description: 'Start another report from the template instead of changing the one already made.' },
+                        },
+                        required: [],
+                    },
+                },
+            };
+        },
+        async execute(args = {}, ctx) {
+            const T = ctx && ctx._promptTemplate;
+            if (!T || T.mode !== 'parts') return { success: false, error: 'no HTML template is attached to these instructions — use create_report' };
+            const split = splitOf(T);
+            const root = await workspaceOf(ctx);
+            const hash = hashOf(T);
+            const sent = sentParts(args);
+            const edits = (Array.isArray(args.edits) ? args.edits : asArray(args.edits)).filter(isObj).slice(0, 30);
+            const omit = asList(args.omit ?? args.skip);
+            const show = asList(args.show);
+            const fields = asObject(args.fields);
+            const acting = sent.length || edits.length || omit.length || fields;
+
+            // Which report: the one named, the one this reply is working on,
+            // one still being filled, or — when something is being sent — the
+            // one already delivered.
+            const all = await listFills(root, hash);
+            const want = args.filename ? RB.fileBase(args.filename) : (ctx._fillBase || '');
+            let state = (want && all.find(s => s.base === want)) || (!args.new && all.find(s => !s.delivered)) || (!args.new && acting && all[0]) || null;
+            if (!state) {
+                let base = RB.fileBase(args.filename, plainText(args.title) || split.title || T.name || 'report');
+                for (let n = 2; all.some(s => s.base === base); n++) base = `${base.replace(/-\d+$/, '')}-${n}`;
+                state = { base, hash, template: T.name || '', title: '', parts: {}, omitted: [], fields: {}, formats: [], delivered: false, total: split.parts.length, at: new Date().toISOString() };
+            }
+            ctx._fillBase = state.base;
+            if (args.title) state.title = plainText(args.title);
+            if (fields) state.fields = { ...state.fields, ...fields };
+            const byId = new Map(split.parts.map(p => [p.id, p]));
+            for (const k of Object.keys(state.parts)) if (!byId.has(k)) delete state.parts[k];
+            state.omitted = state.omitted.filter(id => byId.has(id));
+
+            const accepted = [], rejected = {}, corrected = {}, problems = [];
+            let changed = false;
+            for (const id of omit) {
+                const p = resolvePart(split, id, '');
+                if (!p) { problems.push(`"${id}" is not a part of the template`); continue; }
+                if (!p.section) { problems.push(`"${p.id}" frames the page and cannot be left out`); continue; }
+                if (!state.omitted.includes(p.id)) { state.omitted.push(p.id); delete state.parts[p.id]; changed = true; }
+            }
+            for (const s of sent) {
+                const p = resolvePart(split, s.id, s.html);
+                if (!p) { problems.push(`"${s.id || s.html.trim().slice(0, 40)}" matches no part of the template — the part ids are: ${split.parts.map(x => x.id).join(', ')}`); continue; }
+                const prev = state.parts[p.id] || { attempts: 0 };
+                const r = TX.checkPart(split, p, s.html);
+                const tries = (prev.attempts || 0) + 1;
+                state.omitted = state.omitted.filter(x => x !== p.id);
+                if (r.ok) { state.parts[p.id] = { ok: true, html: r.html, attempts: tries, deviations: [] }; accepted.push(p.id); changed = true; continue; }
+                const hard = r.issues.filter(i => ['root', 'unclosed', 'empty'].includes(i.code));
+                if (tries <= FILL_REJECTS || hard.length) {
+                    // Keep what was accepted before; a worse resend does not
+                    // replace it. What was sent stays as a draft, so a small
+                    // slip can be put right with an edit instead of a resend.
+                    state.parts[p.id] = { ...prev, attempts: tries, draft: r.html };
+                    rejected[p.id] = r.issues.slice(0, 10).map(i => i.msg);
+                    continue;
+                }
+                // It has had its tries: the server puts right what it can and
+                // says what it changed and what still differs.
+                const fix = TX.repairPart(split, p, r.html);
+                const again = TX.checkPart(split, p, fix.html);
+                state.parts[p.id] = { ok: true, html: again.html || fix.html, attempts: tries, deviations: [...fix.done, ...again.issues.map(i => `differs from the template: ${i.msg}`)] };
+                corrected[p.id] = state.parts[p.id].deviations;
+                accepted.push(p.id); changed = true;
+            }
+            const notApplied = [];
+            for (const e of edits) {
+                const find = String(e.find ?? e.old ?? ''), rep = String(e.replace ?? e.with ?? e.new ?? '');
+                if (!find) continue;
+                const only = e.part ? (resolvePart(split, e.part, '') || {}).id : null;
+                const textOf = (v) => (v && v.ok ? v.html : (v && v.draft) || '');
+                const where = Object.entries(state.parts).filter(([k, v]) => textOf(v).includes(find) && (!only || k === only));
+                if (!where.length) { notApplied.push({ find: find.slice(0, 100), error: 'that text is in no part sent so far (copy it exactly, including tags)' }); continue; }
+                for (const [k, v] of where) {
+                    const next = textOf(v).split(find).join(rep);
+                    const r = TX.checkPart(split, byId.get(k), next);
+                    if (!v.ok) {
+                        // A part that was returned: the edit is applied to what
+                        // was sent, and it is in once it matches the template.
+                        if (r.ok) { state.parts[k] = { ok: true, html: r.html, attempts: v.attempts || 1, deviations: [] }; delete rejected[k]; accepted.push(k); changed = true; }
+                        else { state.parts[k] = { ...v, draft: r.html || next }; rejected[k] = r.issues.slice(0, 10).map(i => i.msg); }
+                        continue;
+                    }
+                    if (!r.ok && !v.deviations.length) { notApplied.push({ find: find.slice(0, 100), part: k, error: `the result would no longer match the template: ${r.issues.slice(0, 3).map(i => i.msg).join('; ')}` }); continue; }
+                    state.parts[k] = { ...v, html: r.html || next }; accepted.push(k); changed = true;
+                }
+            }
+
+            const done = (id) => state.omitted.includes(id) || (state.parts[id] && state.parts[id].ok);
+            const remaining = split.parts.filter(p => !done(p.id)).map(p => p.id);
+            const asked = String((ctx && ctx._docAsk) || '');
+            const formats = [...new Set(['html', ...RB.parseFormats(args.format || args.formats, []), ...(RB.wantsDocument(asked) ? RB.wantedFormats(asked) : []), ...(state.formats || []), ...((ctx && ctx._templateFormats) || [])])];
+            await write(fillFile(root, state.base), JSON.stringify(state));
+
+            const head = {
+                report: state.base,
+                ...(accepted.length ? { accepted: [...new Set(accepted)] } : {}),
+                ...(Object.keys(rejected).length ? { rejected } : {}),
+                ...(Object.keys(corrected).length ? { acceptedAfterServerCorrection: corrected } : {}),
+                ...(problems.length ? { problems } : {}),
+                ...(notApplied.length ? { editsNotApplied: notApplied } : {}),
+            };
+            if (!remaining.length && (changed || !state.delivered)) {
+                const out = await deliverFill(state, split, ctx, formats);
+                return { ...head, ...out };
+            }
+            // Hand out the next parts to fill: asked-for ones first.
+            const next = {};
+            let budget = FILL_NEXT_CHARS;
+            const queue = [...show.map(id => resolvePart(split, id, '')).filter(Boolean), ...split.parts.filter(p => remaining.includes(p.id) && !(state.parts[p.id] && state.parts[p.id].attempts) && !(ctx._fillShown && ctx._fillShown.has(`${state.base}:${p.id}`)))];
+            // A part's markup is handed out once per reply (it stays in the
+            // conversation); `show` asks for it again.
+            if (!ctx._fillShown) ctx._fillShown = new Set();
+            for (const p of queue) {
+                if (next[p.id]) continue;
+                if (Object.keys(next).length && budget - p.chars < 0) break;
+                next[p.id] = p.html; budget -= p.chars;
+                ctx._fillShown.add(`${state.base}:${p.id}`);
+            }
+            const unseen = remaining.filter(id => !next[id] && !(state.parts[id] && state.parts[id].attempts) && !ctx._fillShown.has(`${state.base}:${id}`));
+            const doneCount = split.parts.length - remaining.length;
+            const fieldsNeeded = split.glueFields.filter(f => !/title|heading|date|yyyy|generated|today/i.test(f) && !(f in (state.fields || {})));
+            const lines = [];
+            if (Object.keys(rejected).length) lines.push(`NOT accepted: ${Object.keys(rejected).join(', ')} — ${Object.keys(rejected).length > 1 ? 'they differ' : 'it differs'} from the template (see "rejected"); what you sent is kept as a draft. Put right exactly those points — nothing else — the cheap way where you can: edits: [{part, find, replace}] with the exact markup to change (a class, a heading, a missing closing tag, a cell). Only when a part needs more than a few edits, send it again whole, starting from the template's own markup. The other parts in this call are in; go on with the next ones in the same call.`);
+            if (Object.keys(next).length) lines.push(`${doneCount ? 'Next' : 'Start here'}: "next" holds the template's HTML for ${Object.keys(next).join(', ')}. Send ${Object.keys(next).length > 1 ? 'them' : 'it'} back in ONE fill_template call (parts) with every {{placeholder}} and every sample value replaced by what you actually found, sample rows repeated or deleted to fit the real data, numbers set where the markup carries them (data-count, --score, --w …) — and every element, class, id, heading and table column kept exactly as it is. Text taken from files or samples is HTML-escaped (&lt; &gt; &amp;).`);
+            if (!doneCount && !sent.length) lines.push('A section that truly does not apply to this case goes in `omit`; otherwise keep every block and say "None observed" inside it.');
+            if (fieldsNeeded.length) lines.push(`Also pass fields: {${fieldsNeeded.map(f => `"${f}": …`).join(', ')}}.`);
+            const haveNotSent = remaining.filter(id => !next[id] && !rejected[id] && ctx._fillShown.has(`${state.base}:${id}`));
+            if (haveNotSent.length) lines.push(`Still to send (you already have their HTML above): ${haveNotSent.join(', ')}.`);
+            if (unseen.length && !Object.keys(next).length) lines.push(`Not handed out yet: ${unseen.join(', ')} — call fill_template again (or show) for their HTML.`);
+            if (state.delivered && !changed) lines.push(`The report "${state.base}" is already delivered. Send changed parts or edits to update it, or new:true to start another report from the template.`);
+            // A call that brought at least one part in is progress, not a
+            // failed call: the parts it returned are listed with what to fix.
+            // (A failure here would count against the turn in the loop guards
+            // and in what the model is told about "failed" tools.)
+            const nothingIn = (sent.length || edits.length) && !accepted.length;
+            return {
+                success: !nothingIn && !(problems.length && !sent.length && !edits.length),
+                ...head,
+                progress: `${doneCount} of ${split.parts.length} parts done`,
+                remaining,
+                ...(Object.keys(next).length ? { next } : {}),
+                ...(fieldsNeeded.length ? { fieldsNeeded } : {}),
+                note: lines.join(' '),
+            };
+        },
+    };
+
     // What a follow-up turn should know about reports already made here.
     async function describeReports(ctx) {
         try {
@@ -355,12 +636,20 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
         if (!next) return null;
         return build(next, ctx, { wantFormats: next.formats || ['html'] });
     }
+    // Reports built from the attached template in this conversation.
+    async function describeFills(ctx) {
+        try {
+            const root = await workspaceOf(ctx);
+            // Only reports made from the template attached now.
+            return (await listFills(root, ctx && ctx._promptTemplate ? hashOf(ctx._promptTemplate) : null)).slice(0, 4).map(s => ({ base: s.base, title: s.title || '', delivered: !!s.delivered, done: Object.values(s.parts || {}).filter(v => v && v.ok).length + (s.omitted || []).length, total: s.total || Object.keys(s.parts || {}).length + (s.omitted || []).length, hash: s.hash }));
+        } catch (_) { return []; }
+    }
     async function saveTemplate(ctx) {
-        if (!ctx || !ctx._reportTemplate) return;
+        if (!ctx || !ctx._reportTemplate || !ctx._reportTemplate.path) return;
         const root = await workspaceOf(ctx);
         await write(path.join(root, ctx._reportTemplate.path.replace(/^\/workspace\//, '')), ctx._reportTemplate.html);
     }
-    return { saveTemplate, create, update, describeReports, patchReport, workspaceOf };
+    return { saveTemplate, create, update, fill, describeReports, describeFills, patchReport, workspaceOf };
 }
 
 module.exports = { createReportTools, REPORT_DIR };

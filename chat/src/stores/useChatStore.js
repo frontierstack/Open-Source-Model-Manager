@@ -159,6 +159,19 @@ migrateSettings();
  * Chat Store
  * Manages conversations, messages, chat settings, theme, and user info
  */
+// /api/system-prompts?full=1 → the list the UI works with. A prompt is its
+// instructions plus, when one is attached, a template the output must follow:
+// { id, name, content, template: { name, code, strict, kind, mode, summary } | null }.
+export function promptsFromApi(data) {
+    if (Array.isArray(data)) return data;
+    if (!data || typeof data !== 'object') return [];
+    return Object.entries(data).map(([name, v]) => {
+        const obj = v && typeof v === 'object';
+        const tpl = obj && v.template && typeof v.template.code === 'string' && v.template.code.trim() ? v.template : null;
+        return { id: name, name, content: obj ? (v.content || '') : (v || ''), template: tpl };
+    });
+}
+
 export const useChatStore = create(
     devtools((set, get) => ({
         // ==================== State ====================
