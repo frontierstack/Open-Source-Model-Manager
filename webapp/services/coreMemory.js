@@ -1262,7 +1262,7 @@ async function stats(userId, archived = null, { since = null, bucket = 'week' } 
         out.efficiency = memoryStats.efficiency(all, themes, (th) => budgets.get(th) || null);
     } catch (e) { log(`knowledge stats failed: ${e.message}`); }
     // Self-correction always works on the whole history, whatever the view's range.
-    return { ...out, selfCorrect: selfCorrect.publicState(shard, memoryStats.correctionFindings(shard, allThemes())) };
+    return { ...out, selfCorrect: { ...selfCorrect.publicState(shard, memoryStats.correctionFindings(shard, allThemes())), readiness: memoryStats.correctionReadiness(shard, allThemes()) } };
 }
 
 // ---------------------------------------------------------------------------

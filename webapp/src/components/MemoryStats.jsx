@@ -563,6 +563,47 @@ function TaskTimeline({ tasks, field, height = 210, freshSince = 0 }) {
 
 function fmtFor(metric, v) { return (METRIC_FMT[metric] || { fmt: n1 }).fmt(v); }
 
+// What the with-memory / cold-start comparison supports saying. The server
+// gives every measure a verdict (memoryStats.impactVerdict): only a gap with
+// strong evidence is stated, a moderate one is called a lean, and anything
+// else is "no clear difference" — the same bar every other card here uses.
+// (It used to read "tasks take 22% longer and use 44% fewer tool calls" off
+// two gaps with p = 0.49 and 0.60, and quote the wrong task counts.)
+function ImpactSummary({ I, themes }) {
+    const rows = I.metrics || [];
+    const label = (th) => ((themes || []).find((t) => t.theme === th) || {}).label || th;
+    const name = (m) => ((METRIC_FMT[m.metric] || {}).label || m.metricLabel || m.metric).toLowerCase();
+    const phrase = (m) => {
+        const pc = `${Math.abs(Math.round(m.change * 100))}%`;
+        if (m.metric === 'seconds') return m.change < 0 ? `answers come ${pc} sooner` : `answers take ${pc} longer`;
+        if (m.metric === 'calls') return `tasks use ${pc} ${m.change < 0 ? 'fewer' : 'more'} tool calls`;
+        return `${name(m)} ${m.change < 0 ? 'drops' : 'rises'} from ${fmtFor(m.metric, m.from)} to ${fmtFor(m.metric, m.to)}`;
+    };
+    const list = (a) => (a.length > 1 ? `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}` : a[0] || '');
+    const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : t);
+    const clear = rows.filter((m) => m.verdict === 'better' || m.verdict === 'worse');
+    const leaning = rows.filter((m) => /^leaning-/.test(m.verdict || ''));
+    const confounded = rows.filter((m) => m.verdict === 'confounded');
+    const secs = rows.find((m) => m.metric === 'seconds');
+    const timedNote = secs && (secs.nTo !== I.withTasks || secs.nFrom !== I.coldTasks) ? ` Response time was recorded for ${secs.nTo} and ${secs.nFrom} of them.` : '';
+    const mix = I.mix;
+    const top = (g) => (g && g[0] ? `mostly ${label(g[0].theme)} (${Math.round(g[0].share * 100)}%)` : '');
+    return (
+        <div className="mb-3 space-y-1.5 text-sm" style={{ color: 'var(--text-secondary)' }}>
+            {clear.length ? (
+                <p>With memory, {list(clear.map(phrase))} — strong evidence, {I.withTasks} tasks with memory against {I.coldTasks} cold starts.</p>
+            ) : (
+                <p><b className="font-medium" style={{ color: 'var(--text-primary)' }}>No clear difference yet.</b> With {I.withTasks} tasks started from memory and {I.coldTasks} cold starts, the gaps below are within what chance produces.{timedNote}</p>
+            )}
+            {leaning.length > 0 && <p>Leaning that way, not yet certain: {list(leaning.map(phrase))}.</p>}
+            {confounded.length > 0 && <p>{cap(list(confounded.map((m) => `${name(m)} ${confounded.length > 1 ? 'look' : 'looks'} ${m.direction} overall (${fmtFor(m.metric, m.from)} → ${fmtFor(m.metric, m.to)})`)))}, but not when a theme is compared with itself — the two groups are different work.</p>}
+            {mix && mix.differs && (
+                <p className="text-xs" style={{ color: MUTED }}>The groups are not the same kind of task — with memory: {top(mix.with)}; cold starts: {top(mix.cold)} — so the “same theme against itself” line under a bar is the like-for-like reading, and the controlled test below is the fair one.</p>
+            )}
+        </div>
+    );
+}
+
 function ImpactRows({ rows, fromLabel, toLabel }) {
     return (
         <div className="space-y-3.5">
@@ -1222,6 +1263,12 @@ function SelfCorrection({ data, now }) {
     const active = actions.filter((a) => a.status === 'active');
     // Watching = the server's all-time list (the view's range filter does not apply).
     const watching = (SC.watch || []).filter((w) => !active.some((a) => a.th === w.scope));
+    // Which themes have enough comparable tasks for a trend check at all.
+    const readiness = SC.readiness || [];
+    const ready = readiness.filter((r) => r.ready);
+    const waiting = readiness.filter((r) => !r.ready && r.tasks > 0).slice(0, 5);
+    const need = (readiness[0] && readiness[0].need) || 8;
+    const lastSwitch = (data.modelChanges || []).slice(-1)[0] || null;
     // Verdicts reached on fewer tasks than today's rule needs (the early 2–3-task
     // rule) were mostly chance — shown in the history, not counted here.
     const solid = (a) => !(a.after && a.after.n < (SC.evalTasks || 8));
@@ -1276,9 +1323,27 @@ function SelfCorrection({ data, now }) {
                     })}
                 </ul>
             ) : !active.length ? (
-                <div className="mb-3 flex items-center gap-2 rounded-md px-2 py-2 text-xs" style={{ color: GOOD, backgroundColor: `color-mix(in oklab, ${GOOD} 8%, transparent)` }}>
-                    <SteadyIcon size={14} /> Nothing is trending the wrong way with evidence — no correction needed.
-                </div>
+                // "Nothing is wrong" and "nothing can be told yet" are different
+                // answers: a trend is judged per theme on tasks that started with
+                // its memory, on the model in use now, and needs a minimum of them.
+                ready.length ? (
+                    <div className="mb-3 rounded-md px-2 py-2 text-xs" style={{ color: GOOD, backgroundColor: `color-mix(in oklab, ${GOOD} 8%, transparent)` }}>
+                        <div className="flex items-center gap-2"><SteadyIcon size={14} /> Nothing is trending the wrong way with evidence — no correction needed.</div>
+                        <div className="mt-1 pl-[22px]" style={{ color: MUTED }}>
+                            Checked: {ready.map((r) => `${r.label} (${r.comparable} tasks)`).join(', ')}.
+                            {waiting.length > 0 && <> Too few tasks to judge yet: {waiting.map((r) => `${r.label} (${r.comparable} of ${r.need})`).join(', ')}.</>}
+                        </div>
+                    </div>
+                ) : (
+                    <div className="mb-3 rounded-md px-2 py-2 text-xs" style={{ color: 'var(--text-secondary)', backgroundColor: 'var(--bg-hover)' }}>
+                        <div className="font-medium" style={{ color: 'var(--text-primary)' }}>Too early to tell — nothing has been judged yet.</div>
+                        <div className="mt-1">
+                            A trend is judged per theme, on tasks that started with that theme&rsquo;s memory on the model in use now, and needs {need} of them.
+                            {waiting.length > 0 ? <> So far: {waiting.map((r) => `${r.label} ${r.comparable} of ${r.need}`).join(', ')}.</> : ' No task has started from a theme memory yet.'}
+                            {lastSwitch && <> The model changed on {shortDate(lastSwitch.t)} ({lastSwitch.from} → {lastSwitch.to}), which restarted the count.</>}
+                        </div>
+                    </div>
+                )
             ) : <div className="mb-3 py-1 text-xs" style={{ color: MUTED }}>Nothing else trending the wrong way.</div>}
             <div className="mb-1.5 text-[0.68rem] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Recent checks</div>
             <div className="mb-3"><ChecksLog checks={SC.checks} now={now} /></div>
@@ -1778,16 +1843,7 @@ export default function MemoryStats({ userId = null }) {
                     hint="Tasks that started with their theme's memory against tasks that started cold. Themes differ a lot, so each theme is also compared with itself.">
                     {impactReady ? (
                         <>
-                            <div className="mb-3 text-sm" style={{ color: 'var(--text-secondary)' }}>
-                                {(() => {
-                                    const s = I.metrics.find((m) => m.metric === 'seconds');
-                                    const c = I.metrics.find((m) => m.metric === 'calls');
-                                    const parts = [];
-                                    if (s && s.change != null) parts.push(`${s.change < 0 ? 'answer' : 'take'} ${Math.abs(Math.round(s.change * 100))}% ${s.change < 0 ? 'faster' : 'longer'}`);
-                                    if (c && c.change != null) parts.push(`use ${Math.abs(Math.round(c.change * 100))}% ${c.change < 0 ? 'fewer' : 'more'} tool calls`);
-                                    return parts.length ? <>With memory, tasks {parts.join(' and ')} ({I.withTasks} vs {I.coldTasks} tasks).</> : null;
-                                })()}
-                            </div>
+                            <ImpactSummary I={I} themes={data.themes} />
                             <ImpactRows rows={I.metrics} fromLabel="Cold start" toLabel="With memory" />
                         </>
                     ) : (

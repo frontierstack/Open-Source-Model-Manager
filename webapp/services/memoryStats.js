@@ -203,6 +203,15 @@ function computeStats(shard, themes, { since = null, bucket = 'week' } = {}) {
         acc.proven += m.bestApproach ? 1 : 0;
         return acc;
     }, { tasks: 0, calls: 0, recalled: 0, followed: 0, converged: 0, refinements: 0, lessons: 0, avoid: 0, proven: 0 });
+    // The per-theme counter ticks once per RECALL (an agent task snapshots
+    // several times), so it ran past the task count: "109% recalled". Where
+    // the log covers the tasks it is the count; otherwise it is capped.
+    if (!since && rows.length && rows.length >= life.tasks * 0.9) {
+        life.recalled = rows.filter(r => r.rt).length;
+        life.followed = rows.filter(r => r.rt && r.fo === true).length;
+    }
+    life.recalled = Math.min(life.recalled, life.tasks);
+    life.followed = Math.min(life.followed, life.recalled);
     if (since) {
         life.tasks = rows.length;
         life.calls = rows.reduce((n, r) => n + (r.c || 0), 0);
@@ -699,9 +708,16 @@ function memoryImpact(rows) {
             const wgt = Math.min(tc.nFrom, tc.nTo);
             acc += tc.change * wgt; wsum += wgt; themesUsed++;
         }
-        metrics.push({ metric: m.key, metricLabel: m.label, ...c, direction: direction(c),
-            matchedChange: wsum ? round(acc / wsum, 3) : null, matchedThemes: themesUsed });
+        const row = { metric: m.key, metricLabel: m.label, ...c, direction: direction(c),
+            matchedChange: wsum ? round(acc / wsum, 3) : null, matchedThemes: themesUsed };
+        row.verdict = impactVerdict(row);
+        metrics.push(row);
     }
+    // The two groups are rarely the same kind of work: say which they are.
+    const mixOf = (rs) => { const n = new Map(); for (const r of rs) n.set(r.th, (n.get(r.th) || 0) + 1); return [...n].sort((a, b) => b[1] - a[1]).map(([theme, tasks]) => ({ theme, tasks, share: round(tasks / rs.length, 2) })); };
+    const mw = mixOf(withM), mc = mixOf(cold);
+    const overlap = mw.reduce((a, x) => a + Math.min(x.share, (mc.find(y => y.theme === x.theme) || { share: 0 }).share), 0);
+    const mix = { with: mw.slice(0, 3), cold: mc.slice(0, 3), overlap: round(overlap, 2), differs: !!(withM.length && cold.length && overlap < 0.6) };
     const recalled = withM.filter(r => r.fo != null);
     const followed = recalled.filter(r => r.fo), notFollowed = recalled.filter(r => !r.fo);
     const follow = [];
@@ -709,8 +725,24 @@ function memoryImpact(rows) {
         const c = compareGroups(notFollowed, followed, m);
         if (c) follow.push({ metric: m.key, metricLabel: m.label, ...c, direction: direction(c) });
     }
-    return { withTasks: withM.length, coldTasks: cold.length, metrics,
+    return { withTasks: withM.length, coldTasks: cold.length, metrics, mix,
         followedTasks: followed.length, notFollowedTasks: notFollowed.length, follow };
+}
+// What a with-memory / cold-start gap supports saying:
+//   better | worse — strong evidence, and the same direction where a theme can
+//                    be compared with itself on one model
+//   leaning-better | leaning-worse — moderate evidence, same condition
+//   confounded — a clear gap overall that is not there like for like (the
+//                groups are different work)
+//   unclear — within what chance produces at this sample size
+function impactVerdict(m) {
+    if (!m || m.change == null || m.direction === 'flat') return 'unclear';
+    if (m.evidence !== 'strong' && m.evidence !== 'moderate') return 'unclear';
+    if (m.matchedThemes > 0 && m.matchedChange != null) {
+        const same = Math.sign(m.matchedChange) === Math.sign(m.change) && Math.abs(m.matchedChange) >= 0.05;
+        if (!same) return m.evidence === 'strong' ? 'confounded' : 'unclear';
+    }
+    return m.evidence === 'strong' ? m.direction : `leaning-${m.direction}`;
 }
 
 // Learning curve: how the Nth task of a theme compares with that theme's
@@ -887,6 +919,28 @@ function correctionFindings(shard, themes = []) {
     }
     return out.filter(f => f.direction === 'worse')
         .sort((a, b) => (rank[a.evidence] - rank[b.evidence]) || (Math.abs(b.change || 0) - Math.abs(a.change || 0)));
+}
+
+/**
+ * Per theme: is there enough to judge a trend? correctionFindings() looks only
+ * at tasks that received the theme's memory, on the model serving now — after
+ * a memory reset or a model change that is a handful of tasks, and "nothing is
+ * trending the wrong way" then means "nothing can be told yet".
+ */
+function correctionReadiness(shard, themes = []) {
+    const label = new Map((themes || []).map(t => [t.key, t.label]));
+    const all = (shard.statsLog || []).filter(r => r && r.t && !r.prov)
+        .sort((a, b) => String(a.t).localeCompare(String(b.t)));
+    const out = [];
+    for (const th of [...new Set(all.map(r => r.th))]) {
+        const rs = all.filter(r => r.th === th);
+        const withMem = rs.filter(r => r.rt === true);
+        const comparable = sameModelTail(withMem);
+        out.push({ theme: th, label: label.get(th) || th, tasks: rs.length, withMemory: withMem.length, comparable: comparable.length,
+            need: CORRECTION_MIN, ready: comparable.length >= CORRECTION_MIN,
+            model: comparable.length ? (comparable[comparable.length - 1].m || null) : null });
+    }
+    return out.sort((a, b) => b.comparable - a.comparable || b.tasks - a.tasks);
 }
 
 /**
@@ -1076,4 +1130,4 @@ function analyze(rows, byTheme, events, label) {
     };
 }
 
-module.exports = { experiment, experimentFor, efficiency, repeatTasks, modelKey, sameRun, sameModelTail, modelChanges, METRICS, compareGroups, correctionFindings, explainChange, toolUsage, findingsFor, CORRECTION_MIN, FIND_MIN, direction, TREND_MIN, logRun, markCorrection, analyze, mannWhitneyP, twoPropP, logEvent, seedFromHistory, computeStats, weekStart, earlyVsRecent, withVsWithout, LOG_MAX };
+module.exports = { correctionReadiness, impactVerdict, memoryImpact, experiment, experimentFor, efficiency, repeatTasks, modelKey, sameRun, sameModelTail, modelChanges, METRICS, compareGroups, correctionFindings, explainChange, toolUsage, findingsFor, CORRECTION_MIN, FIND_MIN, direction, TREND_MIN, logRun, markCorrection, analyze, mannWhitneyP, twoPropP, logEvent, seedFromHistory, computeStats, weekStart, earlyVsRecent, withVsWithout, LOG_MAX };
