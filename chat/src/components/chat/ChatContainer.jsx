@@ -5,11 +5,13 @@ import ChatHeader from './ChatHeader';
 import ChatSidebar from './ChatSidebar';
 import ChatMessages from './ChatMessages';
 import ChatInput from './ChatInput';
-import ChatSettings from './ChatSettings';
 import ArtifactsPanel, { extractArtifacts, langFromName } from './ArtifactsPanel';
 import { extractCodeDraft, languageForTool } from '../../utils/toolCodeArtifacts';
 import ConvoHeader from './ConvoHeader';
 import { warmPreview } from '../../utils/linkPreview';
+import { usePhone } from '../../utils/overlay';
+import { lazyPart } from '../../utils/lazyPart';
+const ChatSettings = lazyPart(() => import(/* webpackChunkName: "settings" */ './ChatSettings'));
 
 // Track empty→messages transition for slide-down animation
 function useSlideTransition(isEmpty) {
@@ -481,14 +483,14 @@ function joinContinuation(original, cont) {
  * open the panel manually. The streaming artifact's id matches the id the same
  * block gets once it commits to `messages`, so the panel transitions seamlessly.
  */
-function LiveArtifacts({ messages, open, setOpen, activeId, onSelect }) {
+function LiveArtifacts({ messages, committed, open, setOpen, activeId, onSelect }) {
     const streamingContent = useChatStore(s => s.streamingContent);
     const isStreaming = useChatStore(s => s.isStreaming);
     // Code being written inside a streaming TOOL CALL (create_file etc.) —
     // the other way a deliverable gets written, and the more common one.
     const toolDrafts = useChatStore(s => s.streamingToolDrafts);
-    // Committed artifacts recompute only when messages change (not per token).
-    const committed = useMemo(() => extractArtifacts(messages), [messages]);
+    // `committed` = artifacts of the saved messages, computed by the parent only
+    // when the messages change (not per token).
     // The in-progress streaming block is extracted on its OWN (cheap) per token,
     // with startIndex = messages.length so its id matches the committed id later.
     const artifacts = useMemo(() => {
@@ -558,6 +560,7 @@ export default function ChatContainer({
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
     const [runningInstances, setRunningInstances] = useState([]);
+    const instancesKeyRef = useRef('[]');
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [artifactsOpen, setArtifactsOpen] = useState(false);
@@ -751,10 +754,13 @@ export default function ChatContainer({
     useEffect(() => {
         const fetchRunningInstances = async () => {
             try {
-                const [llamacppRes, sglangRes] = await Promise.allSettled([
+                const [llamacppRes, sglangRes, enginesRes] = await Promise.allSettled([
                     fetch('/api/llamacpp/instances', { credentials: 'include' }),
                     fetch('/api/sglang/instances', { credentials: 'include' }),
+                    fetch('/api/engines/instances', { credentials: 'include' }),
                 ]);
+                // Offline for a moment (a phone waking up): keep the last list.
+                if (llamacppRes.status === 'rejected' && sglangRes.status === 'rejected') return;
 
                 const instances = [];
 
@@ -773,6 +779,7 @@ export default function ChatContainer({
                             // Reasoning-effort capability hints (newer servers only)
                             effortSupport: inst.effortSupport,
                             thinkingLoadedOff: inst.thinkingLoadedOff,
+                            effortLevels: inst.effortLevels,
                         });
                     });
                 }
@@ -791,6 +798,31 @@ export default function ChatContainer({
                             contextSize: inst.config?.contextSize || inst.contextSize,
                             effortSupport: inst.effortSupport,
                             thinkingLoadedOff: inst.thinkingLoadedOff,
+                            effortLevels: inst.effortLevels,
+                        });
+                    });
+                }
+
+                // Strata and vLLM. Without them a Strata model read as "no longer
+                // running" and the send was refused as soon as any other
+                // engine had a model loaded. Copies ("X-2") are one model here.
+                if (enginesRes.status === 'fulfilled' && enginesRes.value.ok) {
+                    const managed = await enginesRes.value.json();
+                    const list = Array.isArray(managed) ? managed : [];
+                    const names = new Set(list.map(i => i.name));
+                    list.filter(i => {
+                        const base = String(i.name || '').replace(/-\d+$/, '');
+                        return base === i.name || !names.has(base);
+                    }).forEach(inst => {
+                        instances.push({
+                            name: inst.name,
+                            status: inst.status || 'running',
+                            backend: inst.backend,
+                            port: inst.port,
+                            contextSize: inst.config?.contextSize || inst.contextSize,
+                            effortSupport: inst.effortSupport,
+                            thinkingLoadedOff: inst.thinkingLoadedOff,
+                            effortLevels: inst.effortLevels,
                         });
                     });
                 }
@@ -806,16 +838,22 @@ export default function ChatContainer({
                     }
                 } catch (_) { /* no image engine on this server */ }
 
-                setRunningInstances(instances);
+                // Same list = same state object: a new one re-rendered the whole
+                // chat every ten seconds.
+                const key = JSON.stringify(instances);
+                if (key !== instancesKeyRef.current) { instancesKeyRef.current = key; setRunningInstances(instances); }
             } catch (error) {
                 console.error('Failed to fetch running instances:', error);
             }
         };
 
         fetchRunningInstances();
-        // Poll for running instances every 10 seconds
-        const interval = setInterval(fetchRunningInstances, 10000);
-        return () => clearInterval(interval);
+        // Poll for running instances every 10 seconds, only while the tab is
+        // visible; coming back to it refreshes at once.
+        const tick = () => { if (!document.hidden) fetchRunningInstances(); };
+        const interval = setInterval(tick, 10000);
+        document.addEventListener('visibilitychange', tick);
+        return () => { clearInterval(interval); document.removeEventListener('visibilitychange', tick); };
     }, []);
 
     // Load conversation messages when active changes
@@ -881,11 +919,13 @@ export default function ChatContainer({
     };
 
     // Clean up any active background polling timeout
+    const pollLimitRef = useRef(null);
     const clearBackgroundPoll = () => {
         if (backgroundPollRef.current) {
             clearTimeout(backgroundPollRef.current);
             backgroundPollRef.current = null;
         }
+        if (pollLimitRef.current) { clearTimeout(pollLimitRef.current); pollLimitRef.current = null; }
     };
 
     // Check for active background streaming on a conversation
@@ -1112,7 +1152,8 @@ export default function ChatContainer({
                     // Poll with chained setTimeout (not setInterval) to prevent
                     // overlapping requests. 100ms gives ~10fps content updates —
                     // much smoother than the 2fps of 500ms polling.
-                    const schedulePoll = () => {
+                    let pollFailures = 0;
+                    const schedulePoll = (delay = 100) => {
                         backgroundPollRef.current = setTimeout(async () => {
                             const currentActiveId = useChatStore.getState().activeConversationId;
                             if (currentActiveId !== conversationId) {
@@ -1123,6 +1164,7 @@ export default function ChatContainer({
                                 const pollResponse = await fetch(`/api/conversations/${conversationId}/streaming?toolSig=${encodeURIComponent(toolSigRef.current || '')}`, { credentials: 'include' });
                                 if (pollResponse.ok) {
                                     const pollData = await pollResponse.json();
+                                    pollFailures = 0;
                                     if (pollData.streaming) {
                                         applyJobContent(conversationId, pollData, false);
                                         if (pollData.toolCalls) { applyJobToolCalls(pollData); toolSigRef.current = pollData.toolSig || ''; }
@@ -1236,9 +1278,13 @@ export default function ChatContainer({
                                         showSnackbar('Background response completed', 'success');
                                     }
                                 } else {
-                                    schedulePoll(); // Retry on non-ok response
+                                    schedulePoll(1000); // Retry on non-ok response
                                 }
                             } catch (pollError) {
+                                // One dropped request (Wi-Fi to mobile data, a
+                                // screen lock) must not end a reply the server
+                                // is still writing: retry for about a minute.
+                                if (++pollFailures <= 15) { schedulePoll(Math.min(500 * pollFailures, 5000)); return; }
                                 console.error('Failed to poll streaming status:', pollError);
                                 clearBackgroundPoll();
                                 stopJobContent();
@@ -1259,15 +1305,14 @@ export default function ChatContainer({
                                 }
                                 setIsLoading(false);
                             }
-                        }, 100);
+                        }, delay);
                     };
                     schedulePoll();
                     streamingConversationRef.current = conversationId;
 
-                    // Safety timeout: stop polling after 10 minutes
-                    setTimeout(() => {
-                        clearBackgroundPoll();
-                    }, 10 * 60 * 1000);
+                    // Safety timeout: stop polling after 10 minutes. Cleared with
+                    // the poll, or it would later stop a different chat's.
+                    pollLimitRef.current = setTimeout(clearBackgroundPoll, 10 * 60 * 1000);
                 }
             }
         } catch (error) {
@@ -3638,6 +3683,55 @@ export default function ChatContainer({
         ? ['Chat', activeConversation.title || 'Untitled']
         : ['Chat'];
 
+    // Stable props for ChatMessages: a new element, array or function here on
+    // every render re-rendered every message of a long chat.
+    const toggleFavoriteRef = useRef(null);
+    toggleFavoriteRef.current = handleToggleFavorite;
+    const convoHeader = useMemo(() => (activeConversation ? (
+        <ConvoHeader
+            title={activeConversation.title}
+            createdAt={activeConversation.createdAt}
+            messageCount={messages.length}
+            estimatedTokens={Math.ceil(
+                messages.reduce((sum, m) => sum + (m.content?.length || 0) + (m.reasoning?.length || 0), 0) / 4
+            )}
+            maxContextTokens={selectedModelContextSize || 0}
+            favorite={activeConversation.favorite}
+            onToggleFavorite={() => toggleFavoriteRef.current(activeConversation.id)}
+        />
+    ) : null), [activeConversation, messages, selectedModelContextSize]);
+    const parallelTurns = useMemo(
+        () => queuedMessages.filter(q => q.conversationId === activeConversationId && (q.status === 'starting' || q.status === 'working' || q.status === 'done')),
+        [queuedMessages, activeConversationId]
+    );
+    const hasArtifacts = artifacts.length > 0;
+    const openArtifacts = useMemo(() => (hasArtifacts ? () => setArtifactsOpen(true) : null), [hasArtifacts]);
+    const [settingsUsed, setSettingsUsed] = useState(false);
+    useEffect(() => { if (settingsOpen) setSettingsUsed(true); }, [settingsOpen]);
+
+    // Phones: a swipe to the right anywhere in the chat opens the drawer,
+    // unless the finger is on something that scrolls or slides sideways.
+    const phone = usePhone();
+    const swipeRef = useRef(null);
+    const chatSwipe = phone ? {
+        onTouchStart: (e) => {
+            swipeRef.current = null;
+            if (e.touches.length !== 1 || e.target.closest('input, textarea, iframe, video, [role="dialog"]')) return;
+            for (let el = e.target; el && el !== e.currentTarget; el = el.parentElement) {
+                if (el.scrollWidth > el.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
+            }
+            swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+        },
+        onTouchEnd: (e) => {
+            const g = swipeRef.current;
+            swipeRef.current = null;
+            if (!g || !e.changedTouches.length) return;
+            const dx = e.changedTouches[0].clientX - g.x, dy = Math.abs(e.changedTouches[0].clientY - g.y);
+            const selecting = window.getSelection && String(window.getSelection()).length > 0;
+            if (dx > 70 && dy < dx * 0.5 && Date.now() - g.t < 600 && !selecting) setMobileSidebarOpen(true);
+        },
+    } : {};
+
     return (
         <div className="flex h-full overflow-hidden" style={{ background: 'var(--bg)' }}>
             {/* Sidebar */}
@@ -3656,7 +3750,7 @@ export default function ChatContainer({
             />
 
             {/* Main chat area */}
-            <div className="flex-1 flex flex-col overflow-hidden" style={{ background: 'var(--bg)', minWidth: 0 }}>
+            <div className="flex-1 flex flex-col overflow-hidden" style={{ background: 'var(--bg)', minWidth: 0 }} {...chatSwipe}>
                 {/* Header */}
                 <ChatHeader
                     onSettingsClick={() => setSettingsOpen(true)}
@@ -3708,26 +3802,15 @@ export default function ChatContainer({
                         <div className={`flex-1 min-h-0 overflow-hidden flex flex-col${slideDown ? ' animate-messages-enter' : ''}`}>
                             <ChatMessages
                                 messages={messages}
-                                parallelTurns={queuedMessages.filter(q => q.conversationId === activeConversationId && (q.status === 'starting' || q.status === 'working' || q.status === 'done'))}
+                                conversationId={activeConversationId}
+                                parallelTurns={parallelTurns}
                                 isStreaming={isStreaming}
                                 onContinue={stableHandleContinue}
                                 isLoading={isLoading}
                                 chatStyle={settings.chatStyle}
                                 messageBorderStrength={settings.messageBorderStrength}
-                                onOpenArtifacts={artifacts.length > 0 ? () => setArtifactsOpen(true) : null}
-                                header={activeConversation ? (
-                                    <ConvoHeader
-                                        title={activeConversation.title}
-                                        createdAt={activeConversation.createdAt}
-                                        messageCount={messages.length}
-                                        estimatedTokens={Math.ceil(
-                                            messages.reduce((sum, m) => sum + (m.content?.length || 0) + (m.reasoning?.length || 0), 0) / 4
-                                        )}
-                                        maxContextTokens={selectedModelContextSize || 0}
-                                        favorite={activeConversation.favorite}
-                                        onToggleFavorite={() => handleToggleFavorite(activeConversation.id)}
-                                    />
-                                ) : null}
+                                onOpenArtifacts={openArtifacts}
+                                header={convoHeader}
                             />
                         </div>
 
@@ -3768,6 +3851,7 @@ export default function ChatContainer({
                 code and auto-opens, isolating the per-token re-render. */}
             <LiveArtifacts
                 messages={messages}
+                committed={artifacts}
                 open={artifactsOpen}
                 setOpen={setArtifactsOpen}
                 activeId={activeArtifactId}
@@ -3775,7 +3859,7 @@ export default function ChatContainer({
             />
 
             {/* Settings drawer */}
-            <ChatSettings
+            {(settingsOpen || settingsUsed) && <ChatSettings
                 open={settingsOpen}
                 onClose={() => setSettingsOpen(false)}
                 settings={settings}
@@ -3789,7 +3873,7 @@ export default function ChatContainer({
                 runningModels={combinedModels.filter(m => m.status === 'running').map(m => m.name)}
                 activeConversationId={activeConversationId}
                 activeConversationTitle={conversations.find(c => c.id === activeConversationId)?.title || ''}
-            />
+            />}
         </div>
     );
 }
