@@ -667,7 +667,8 @@ function urlBlockReason(urlString) {
         const proto = parsed.protocol.replace(/:$/, '');
         return `Only http(s) URLs are accepted; got "${proto}://" — file://, javascript:, data:, etc. are not supported. To work with local files, use read_file / read_pdf instead of a fetch tool.`;
     }
-    const hostname = parsed.hostname.toLowerCase();
+    let hostname = parsed.hostname.toLowerCase();
+    hostname = require('./services/webRoute').mappedV4(hostname.replace(/^\[|\]$/g, '')) || hostname;   // [::ffff:a9fe:a9fe]
     const parts = hostname.split('.').map(Number);
     // Metadata floor — ALWAYS blocked (169.254.0.0/16), even when internal access
     // is enabled, to prevent cloud credential theft via the metadata endpoint.
@@ -684,6 +685,9 @@ function urlBlockReason(urlString) {
         if (parts[0] === 192 && parts[1] === 168) return PRIVATE_URL_MSG; // 192.168.0.0/16
         if (parts[0] === 0) return PRIVATE_URL_MSG; // 0.0.0.0/8
     }
+    // Everything else that is not a host of the public internet: other
+    // containers by name (a model engine, the chat app), 127.0.0.2, [::1].
+    if (!require('./services/webRoute').isPublicHost(hostname)) return PRIVATE_URL_MSG;
     return null;
 }
 
