@@ -18587,7 +18587,7 @@ async function injectPersonaForV1(req, instance) {
     }
 
     // Room-check: never push an already-large Pi context past the model window.
-    const ctx = instance?.config?.contextSize || instance?.config?.maxModelLen || 131072;
+    const ctx = v1ContextGuard.effectiveContextSize(instance) || 131072;
     // Pi budget scales with the window too, but capped leaner than chat (Pi
     // contexts run hot): clamped 300-1600, falling back to the old fixed 800.
     const piBudget = memoryBudgetForCtx(ctx, { base: PI_MEMORY_BUDGET, min: 300, max: 1600 });
@@ -20410,7 +20410,8 @@ app.post('/api/chat', requireAuth, async (req, res) => {
         const targetPort = targetInstance.internalPort || targetInstance.port;
 
         // Get context size configuration
-        const contextSize = targetInstance.config?.contextSize || targetInstance.config?.maxModelLen || 4096;
+        // Per request: llama.cpp divides its window between parallel slots.
+        const contextSize = v1ContextGuard.effectiveContextSize(targetInstance) || 4096;
         const contextShift = targetInstance.config?.contextShift || false;
         const disableThinking = targetInstance.config?.disableThinking || false;
         // Per-request reasoning effort (see services/reasoningEffort.js).
@@ -21990,7 +21991,8 @@ const chatStreamHandlerInner = async (req, res) => {
         }
 
         // Get context size configuration
-        const contextSize = targetInstance.config?.contextSize || targetInstance.config?.maxModelLen || 4096;
+        // Per request: llama.cpp divides its window between parallel slots.
+        const contextSize = v1ContextGuard.effectiveContextSize(targetInstance) || 4096;
         const contextShift = targetInstance.config?.contextShift || false;
         const disableThinking = targetInstance.config?.disableThinking || false;
         // Reasoning-effort directives, computed once per turn and merged into
@@ -32894,7 +32896,7 @@ async function requestModelCompletion({ messages, model, temperature, maxTokens,
     const targetHost = instanceHost(targetInstance);
     const targetPort = targetInstance.internalPort || targetInstance.port;
 
-    const contextSize = (targetInstance.config && (targetInstance.config.contextSize || targetInstance.config.maxModelLen)) || 4096;
+    const contextSize = v1ContextGuard.effectiveContextSize(targetInstance) || 4096;
     const safetyMargin = 200;
     const minResponse = Math.min(512, Math.max(64, Math.floor(contextSize * 0.1)));
 
@@ -33022,7 +33024,7 @@ app.post('/api/complete', requireAuth, async (req, res) => {
         // Compute a safe max_tokens value. sglang rejects the request if
         // input_tokens + max_tokens > contextSize, so we always clamp to the
         // space actually available for generation.
-        const contextSize = (targetInstance.config && (targetInstance.config.contextSize || targetInstance.config.maxModelLen)) || 4096;
+        const contextSize = v1ContextGuard.effectiveContextSize(targetInstance) || 4096;
         const estimatedInputTokens = Math.ceil(finalPrompt.length / 4);
         const safetyMargin = 200;
         const minResponse = Math.min(512, Math.max(64, Math.floor(contextSize * 0.1)));
