@@ -35298,10 +35298,11 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 }
             };
 
-            const onUpstreamData = (stream) => (chunk) => {
+            const onUpstreamData = (stream, utf8 = new StringDecoder('utf8')) => (chunk) => {
                 if (stream !== currentStream || switching) return;
                 try {
-                    lineBuffer += chunk.toString('utf8');
+                    // A character can be split across two network chunks.
+                    lineBuffer += utf8.write(chunk);
                     let nlIdx;
                     while ((nlIdx = lineBuffer.indexOf('\n')) >= 0) {
                         const rawLine = lineBuffer.slice(0, nlIdx + 1);
