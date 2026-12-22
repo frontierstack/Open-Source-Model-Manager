@@ -633,8 +633,9 @@ const docker = new Docker({ socketPath: '/var/run/docker.sock' });
 // Timing-safe string comparison to prevent timing attacks on API keys
 function timingSafeCompare(a, b) {
     if (typeof a !== 'string' || typeof b !== 'string') return false;
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+    const x = Buffer.from(a), y = Buffer.from(b);
+    // Byte lengths: equal character counts can differ in bytes, which throws.
+    return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
 // Admin-controlled (Apps tab) switch: when true, the SSRF private-network block
@@ -3482,6 +3483,20 @@ const sessionStore = new FileStore({
     reapInterval: 3600  // Set to 1 hour but we'll immediately clear it
 });
 
+// The store decrypts inside a file callback where nothing can catch: a session
+// file written with another secret, or left empty by a full disk, threw there
+// and left that browser's every request hanging until its cookie was deleted.
+// An unreadable session is no session: 'null' decodes to an expired one.
+if (sessionStore.options && sessionStore.options.kruptein) {
+    const store = sessionStore.options.kruptein;
+    const decrypt = store.get.bind(store);
+    store.get = (secret, data, cb) => {
+        let plain = null;
+        try { decrypt(secret, data, (err, pt) => { plain = err ? null : pt; }); } catch (_) { /* not one of ours */ }
+        cb(null, plain == null ? 'null' : plain);
+    };
+}
+
 // CRITICAL: Stop the automatic cleanup interval to prevent crashes from corrupted sessions
 // The reapIntervalObject contains the setInterval timer that causes crashes
 console.log('Checking session store options:', JSON.stringify({
@@ -3581,7 +3596,26 @@ function rebuildJsonBodyParser() {
     jsonBodyParser = express.json({ limit: limitBytes });
 }
 rebuildJsonBodyParser();
-app.use((req, res, next) => jsonBodyParser(req, res, next));
+// That limit is over a gigabyte and this runs before any route checks who is
+// calling, so an anonymous request could make the server hold and parse it.
+// Bodies past the small limit need a signed-in session or a valid API key.
+const ANON_JSON_BYTES = 8 * 1024 * 1024;
+const anonJsonBodyParser = express.json({ limit: ANON_JSON_BYTES });
+async function knownCaller(req) {
+    if (req.isAuthenticated && req.isAuthenticated()) return true;
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    const key = bearer ? bearer[1] : req.headers['x-api-key'];
+    if (!key) return false;
+    const match = (await loadApiKeys()).find(k => k.active && timingSafeCompare(k.key, key));
+    if (!match) return false;
+    return bearer ? match.bearerOnly === true : timingSafeCompare(match.secret, req.headers['x-api-secret']);
+}
+app.use((req, res, next) => {
+    if (Number(req.headers['content-length']) <= ANON_JSON_BYTES) return jsonBodyParser(req, res, next);
+    if (req.headers['content-length'] === undefined && req.headers['transfer-encoding'] === undefined) return next();
+    knownCaller(req).catch(() => false)
+        .then(known => (known ? jsonBodyParser : anonJsonBodyParser)(req, res, next));
+});
 
 // CSRF defense-in-depth for cookie-authenticated requests.
 // A cross-site page can make the browser send our session cookie on a
@@ -3665,13 +3699,13 @@ function parseSessionCookie(cookieHeader) {
     const sessionCookie = cookies['modelserver.sid'];
     if (!sessionCookie) return null;
 
-    // Decode the signed cookie (format: s:sessionId.signature)
+    // Signed cookie, s:<sessionId>.<signature>. The id becomes a file name in the
+    // session store, so an unsigned or edited one is not looked up at all.
     const decoded = decodeURIComponent(sessionCookie);
-    if (decoded.startsWith('s:')) {
-        return decoded.substring(2).split('.')[0];
-    }
-
-    return decoded;
+    const m = /^s:([A-Za-z0-9_-]+)\.(.+)$/.exec(decoded);
+    if (!m) return null;
+    const signature = crypto.createHmac('sha256', SESSION_SECRET).update(m[1]).digest('base64').replace(/=+$/, '');
+    return timingSafeCompare(signature, m[2]) ? m[1] : null;
 }
 
 // Helper function to get userId from session ID.
@@ -3703,6 +3737,17 @@ async function getUserIdFromSession(sessionId) {
 wss.on('connection', async (ws, req) => {
     console.log('Client connected');
 
+    // Before the await below: an 'error' with no listener is an uncaught exception.
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
+    ws.on('close', () => {
+        console.log('Client disconnected');
+    });
+    ws.on('error', (error) => {
+        console.error('WebSocket error:', error.message);
+        // Don't crash - just log the error
+    });
+
     let userId = null;
     try {
         // Try to bind WebSocket to user session
@@ -3722,16 +3767,17 @@ wss.on('connection', async (ws, req) => {
     if (!userId) {
         console.warn('[WebSocket] Connection without session - will not receive messages');
     }
-
-    ws.on('close', () => {
-        console.log('Client disconnected');
-    });
-
-    ws.on('error', (error) => {
-        console.error('WebSocket error:', error.message);
-        // Don't crash - just log the error
-    });
 });
+
+// A laptop that sleeps or a dropped Wi-Fi link never closes its socket, and
+// every broadcast kept being queued for it. Drop clients that miss a ping.
+setInterval(() => {
+    for (const ws of wss.clients) {
+        if (ws.isAlive === false) { ws.terminate(); continue; }
+        ws.isAlive = false;
+        try { ws.ping(); } catch (_) { /* closing */ }
+    }
+}, 30000).unref();
 
 // Enhanced broadcast function with optional user filtering
 // If targetUserId is provided, only send to that user's connections
