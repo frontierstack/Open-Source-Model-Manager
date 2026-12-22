@@ -8240,7 +8240,8 @@ async function resolveWorkspaceArtifact(userId, safeName, conv) {
         try {
             const p = path.join(ownerDir, bucket, 'artifacts', safeName);
             const stat = await fs.stat(p);
-            return stat.isFile() ? { path: p, stat } : null;
+            if (!stat.isFile() || !(await require('./services/sandboxRunner').staysInside(path.join(ownerDir, bucket), p))) return null;
+            return { path: p, stat };
         } catch (_) { return null; }
     };
     // Sanitize the conv hint EXACTLY like ensureWorkspace sanitizes the
@@ -12962,6 +12963,10 @@ async function resolveAgentWorkspaceTarget(req, rel) {
     const dir = path_.resolve(ws.localInContainer);
     const target = path_.resolve(path_.join(dir, rel));
     if (target !== dir && !target.startsWith(dir + path_.sep)) {
+        const e = new Error('Path escapes workspace'); e.httpStatus = 400; throw e;
+    }
+    // Links made by sandboxed code are not followed out of the workspace.
+    if (!(await sbRunner.staysInside(dir, target))) {
         const e = new Error('Path escapes workspace'); e.httpStatus = 400; throw e;
     }
     return target;
@@ -38327,6 +38332,7 @@ app.use((req, res) => {
                     }
                     return { success: false, error: `Picture not found: ${ref}`, picturesInWorkspace: have.slice(0, 20), hint: have.length ? 'Pass one of these exact paths in images.' : 'There is no picture in this chat\'s workspace. Ask the user to attach one, or generate without images.' };
                 }
+                if (!(await sbRunner.staysInside(root, file))) return { success: false, error: `${ref} is not a file of this workspace.` };
                 const buf = await fs.readFile(file);
                 if (buf.length > 30 * 1024 * 1024) return { success: false, error: `${ref} is too large to edit (over 30 MB).` };
                 sources.push(buf);
@@ -39199,6 +39205,7 @@ app.use((req, res) => {
             const pathMod = require('path');
             const inlineHtml = typeof args?.html === 'string' && args.html.trim() ? String(args.html) : null;
             const reqPath = String(args?.path || args?.filePath || args?.file || '').trim();
+            let workspaceRoot = null;
             let hostPath = null;
             let displayPath = null;
             let resolvedNote = null;
@@ -39210,13 +39217,14 @@ app.use((req, res) => {
                 } catch (e) {
                     return { success: false, error: `Workspace unavailable: ${e.message}` };
                 }
+                workspaceRoot = ws.localInContainer;
                 const rel = reqPath.replace(/^\/?workspace\/?/i, '').replace(/^\/+/, '');
                 const norm = pathMod.posix.normalize(rel);
                 if (!norm || norm === '.' || norm.startsWith('..')) return { success: false, error: 'path must be inside /workspace' };
                 const candidate = pathMod.join(ws.localInContainer, norm);
                 if (!candidate.startsWith(ws.localInContainer + pathMod.sep)) return { success: false, error: 'path must be inside /workspace' };
                 let exists = false;
-                try { exists = (await fsp.stat(candidate)).isFile(); } catch (_) { exists = false; }
+                try { exists = (await fsp.stat(candidate)).isFile() && await sandbox.staysInside(ws.localInContainer, candidate); } catch (_) { exists = false; }
                 if (exists) { hostPath = candidate; displayPath = '/workspace/' + norm; }
                 else {
                     // Bounded search for the basename (artifacts/ preferred), so a
@@ -39236,7 +39244,7 @@ app.use((req, res) => {
                             if (e.isDirectory()) await walk(full, depth + 1);
                             else {
                                 if (/\.html?$/i.test(e.name) && htmlFiles.length < 40) htmlFiles.push(toWs(full));
-                                if (e.name.toLowerCase() === base) hits.push(full);
+                                if (e.isFile() && e.name.toLowerCase() === base) hits.push(full);
                             }
                         }
                     };
@@ -39263,7 +39271,7 @@ app.use((req, res) => {
             const viewport = (args?.viewport && typeof args.viewport === 'object') ? { width: +args.viewport.width || 1280, height: +args.viewport.height || 800 } : { width: 1280, height: 800 };
             let r;
             try {
-                r = await playwrightService.renderLocalPage({ filePath: hostPath, html: inlineHtml, waitMs, actions, viewport, timeout: 20000 });
+                r = await playwrightService.renderLocalPage({ filePath: hostPath, rootDir: workspaceRoot, html: inlineHtml, waitMs, actions, viewport, timeout: 20000 });
             } catch (e) {
                 return { success: false, error: `Render failed: ${String(e && e.message || e).split('\n')[0].slice(0, 300)}`, path: displayPath || undefined };
             }
@@ -39880,6 +39888,7 @@ app.use((req, res) => {
                         if (candidate !== ws.localInContainer && !candidate.startsWith(ws.localInContainer + path.sep)) {
                             return { error: 'file must be a path inside /workspace' };
                         }
+                        if (!(await sandbox.staysInside(ws.localInContainer, candidate))) return { error: 'file must be a path inside /workspace' };
                         filePath = candidate;
                         displayPath = '/workspace/' + norm.split(path.sep).join('/');
                     } catch (e) {
@@ -40115,6 +40124,7 @@ app.use((req, res) => {
             if (!stat || !stat.isFile()) throw new Error(`No file at workspace path "${rel}".`);
             resolvedFrom = rel;
         }
+        if (!(await sandboxRunner.staysInside(workspace.localInContainer, finalPath))) throw new Error('Resolved path escapes the workspace.');
         if (stat.size > uploadMaxBytes()) throw new Error(`File is ${stat.size} bytes; the limit is ${uploadMaxMbSetting} MB (admin setting "uploadMaxMb").`);
         return {
             sourcePath: finalPath,

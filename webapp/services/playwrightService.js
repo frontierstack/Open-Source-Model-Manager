@@ -4130,6 +4130,18 @@ async function screenshotPageImages(url, options = {}) {
 }
 
 
+// A local page may load files under `root` (links followed), nothing else on
+// this machine: its scripts can read what an <iframe src="file:///…"> shows.
+async function confineFileRequests(context, root) {
+    const fsp = require('fs').promises;
+    const realRoot = await fsp.realpath(root);
+    await context.route((u) => u.protocol === 'file:', async (route) => {
+        let real = '';
+        try { real = await fsp.realpath(require('url').fileURLToPath(route.request().url().replace(/[?#].*$/, ''))); } catch (_) { /* missing or malformed */ }
+        return real === realRoot || real.startsWith(realRoot + '/') ? route.fallback() : route.abort();
+    });
+}
+
 /**
  * Print a local HTML file and/or photograph elements of it, for generated
  * documents: `pdf` → a PDF buffer rendered by the browser itself (scripts run,
@@ -4150,8 +4162,7 @@ async function renderDocument({ filePath, pdf = false, clips = null, waitMs = 60
         lease.context = context;
         // The document may use files next to it (images in its workspace) and
         // the web, never other files on this machine.
-        const root = 'file://' + require('path').resolve(filePath).split('/').slice(0, -2).join('/') + '/';
-        await context.route((u) => u.protocol === 'file:', (route) => (decodeURIComponent(route.request().url()).startsWith(root) ? route.continue() : route.abort()));
+        await confineFileRequests(context, require('path').resolve(filePath).split('/').slice(0, -2).join('/'));
         const page = await context.newPage();
         page.on('pageerror', (e) => { if (pageErrors.length < 10) pageErrors.push(String((e && e.message) || e).slice(0, 300)); });
         await page.goto(fileUrl, { waitUntil: 'load', timeout }).catch((e) => { pageErrors.push(`load: ${String(e.message).split('\n')[0].slice(0, 200)}`); });
@@ -4201,6 +4212,7 @@ async function renderDocument({ filePath, pdf = false, clips = null, waitMs = 60
 async function renderLocalPage(opts = {}) {
     const {
         filePath = null,
+        rootDir = null,          // files under it may be used by the page (default: the page's own folder)
         html = null,
         waitMs = 3000,
         actions = [],
@@ -4241,6 +4253,7 @@ async function renderLocalPage(opts = {}) {
         });
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
+        await confineFileRequests(context, tmpFile || rootDir || path.dirname(path.resolve(target)));
         page = await context.newPage();
         page.on('console', (m) => {
             if (consoleMsgs.length >= 200) return;

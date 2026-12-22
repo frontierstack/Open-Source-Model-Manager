@@ -53,6 +53,7 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const STALL_MS = (parseInt(process.env.SKILL_STALL_SECONDS, 10) || 25) * 1000;
 const STALL_CHECK_MS = 5_000;
 const STALL_MIN_BYTES = 4096;
+const MAX_OUTPUT = 10 * 1024 * 1024;
 const DEFAULT_MEMORY = '512m';
 const DEFAULT_CPUS = '1.0';
 const DEFAULT_NETWORK_NAME = process.env.COMPOSE_PROJECT_NAME
@@ -276,7 +277,7 @@ async function runPythonSkill(opts) {
                         const cf = resolvedParams.codeFile;
                         if (typeof cf === 'string' && cf && (cf === workspaceInfo.containerMount || cf.startsWith(workspaceInfo.containerMount + '/'))) {
                             const cfLocal = path.join(workspaceInfo.localInContainer, cf.slice(workspaceInfo.containerMount.length + 1));
-                            if (cfLocal.startsWith(workspaceInfo.localInContainer)) {
+                            if (await staysInside(workspaceInfo.localInContainer, cfLocal)) {
                                 const original = await fs.readFile(cfLocal, 'utf8').catch(() => null);
                                 if (original != null) {
                                     const r = await resolveCodePathLiterals(original, workspaceInfo, workspaceInfo.containerMount);
@@ -556,8 +557,10 @@ except Exception as _e:
         });
         const outS = new PassThrough();
         const errS = new PassThrough();
-        outS.on('data', c => stdout += c.toString('utf8'));
-        errS.on('data', c => stderr += c.toString('utf8'));
+        // Capped while it arrives: a script printing in a loop would otherwise
+        // fill this server's memory until its time limit.
+        outS.setEncoding('utf8').on('data', c => { if (stdout.length <= MAX_OUTPUT) stdout += c; });
+        errS.setEncoding('utf8').on('data', c => { if (stderr.length <= MAX_OUTPUT) stderr += c; });
         container.modem.demuxStream(logStream, outS, errS);
         // Docker closes the attach stream once the container exits and all of
         // its output has been delivered, so "the stream ended" is the precise
@@ -573,6 +576,9 @@ except Exception as _e:
         });
 
         await container.start();
+        // The time limit counts from here; the grant was issued before the
+        // container was created, which can take a while on a busy host.
+        if (egressToken) egressProxy.extendGrant(egressToken, timeoutMs + 5_000);
 
         // Bind the egress grant to this container's bridge IP so clients
         // that don't forward proxy URL userinfo on CONNECT (Python's
@@ -703,9 +709,8 @@ except Exception as _e:
     const durationMs = Date.now() - start;
 
     // Cap captured output sizes
-    const MAX = 10 * 1024 * 1024;
-    if (stdout.length > MAX) stdout = stdout.slice(0, MAX) + '\n[stdout truncated]';
-    if (stderr.length > MAX) stderr = stderr.slice(0, MAX) + '\n[stderr truncated]';
+    if (stdout.length > MAX_OUTPUT) stdout = stdout.slice(0, MAX_OUTPUT) + '\n[stdout truncated]';
+    if (stderr.length > MAX_OUTPUT) stderr = stderr.slice(0, MAX_OUTPUT) + '\n[stderr truncated]';
 
     // 5. Parse stdout as JSON (skill convention).
     //
@@ -776,6 +781,7 @@ except Exception as _e:
     // the artifact endpoint would reject them anyway.
     if (workspaceInfo) {
         const wsArtifactsDir = path.join(workspaceInfo.localInContainer, 'artifacts');
+        await dropOutwardLinks(workspaceInfo.localInContainer, { entries: true });
         try {
             const wsEntries = await fs.readdir(wsArtifactsDir, { withFileTypes: true });
             const seen = new Set(artifacts.map(a => a.name));
@@ -1346,6 +1352,59 @@ async function resolveMissingReadPaths(toolName, params, workspaceInfo, mount = 
     return { params: out, resolutions };
 }
 
+// ---------------------------------------------------------------------------
+// Symbolic links made by sandboxed code. Inside the container a link to
+// /models/.modelserver/… points nowhere, but this server runs as root and has
+// that path: following such a link would hand out or overwrite its own files.
+// ---------------------------------------------------------------------------
+
+// Folders of a workspace this server itself reads from and writes into.
+const SERVER_DIRS = ['artifacts', 'uploads', 'archives', 'reports', 'outputs', 'downloads', 'gh-clones'];
+
+const within = (root, p) => p === root || p.startsWith(root + path.sep);
+
+/** Does `p` (existing or about to be written) really lie inside `root`, links followed? */
+async function staysInside(root, p) {
+    try {
+        const realRoot = await fs.realpath(root);
+        for (let cur = path.resolve(p); within(path.resolve(root), cur); cur = path.dirname(cur)) {
+            try { return within(realRoot, await fs.realpath(cur)); }
+            catch (e) {
+                if (e.code !== 'ENOENT') return false;
+                // There, but its target is not: writing would create the target.
+                if (await fs.lstat(cur).then(() => true, () => false)) return false;
+            }
+        }
+    } catch (_) { /* no workspace */ }
+    return false;
+}
+
+async function dropIfOutward(root, link) {
+    try {
+        const t = await fs.readlink(link);
+        const target = within(CONTAINER_MOUNT, t) ? path.join(root, t.slice(CONTAINER_MOUNT.length)) : path.resolve(path.dirname(link), t);
+        const real = await fs.realpath(link).catch(() => null);
+        if (within(root, target) && (!real || within(await fs.realpath(root), real))) return false;
+        await fs.unlink(link);
+        console.warn(`[sandboxRunner] removed a link that leaves the workspace: ${path.relative(root, link)} -> ${t.slice(0, 200)}`);
+        return true;
+    } catch (_) { return false; }                                    // not a link, or gone
+}
+
+/** Remove links out of the workspace from the folders this server uses (and, with `entries`, from directly inside them). */
+async function dropOutwardLinks(root, { entries = false } = {}) {
+    for (const d of SERVER_DIRS) {
+        const dir = path.join(root, d);
+        const st = await fs.lstat(dir).catch(() => null);
+        if (!st) continue;
+        if (st.isSymbolicLink() && await dropIfOutward(root, dir)) continue;
+        if (!entries) continue;
+        for (const e of await fs.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+            if (e.isSymbolicLink()) await dropIfOutward(root, path.join(dir, e.name));
+        }
+    }
+}
+
 /** Create (if needed) + chmod the per-(user, conversation) workspace.
  *  Returns both the in-container path and the host path for the bind mount.
  *
@@ -1380,6 +1439,7 @@ async function ensureWorkspace(userId, conversationId = null, bucketOverride = n
     await fs.mkdir(userDirIn, { recursive: true });
     // umask may strip bits; be explicit.
     await fs.chmod(userDirIn, 0o777);
+    await dropOutwardLinks(userDirIn);
     return {
         containerMount: CONTAINER_MOUNT,   // what the skill sees
         hostMount: userDirHost,             // what Docker binds
@@ -1501,6 +1561,8 @@ async function describeWorkspaceBucket(userId, bucket, { maxEntries = 20 } = {})
                 if (!c.isDirectory()) continue;
                 const repoDir = path.join(abs, c.name);
                 const info = { path: `gh-clones/${c.name}`, url: null, ref: null };
+                const own = (f) => staysInside(base, path.join(repoDir, '.git', f));
+                if (!(await own('config')) || !(await own('HEAD'))) { repos.push(info); continue; }
                 try {
                     const cfg = await fs.readFile(path.join(repoDir, '.git', 'config'), 'utf8');
                     const m = cfg.match(/\[remote "origin"\][\s\S]*?url\s*=\s*(\S+)/);
@@ -1833,6 +1895,7 @@ module.exports = {
     workspaceOwnerDir,
     listWorkspaceFiles,
     workspaceBucketDir,
+    staysInside,
     listArchiveDirs,
     resolveInWorkspace,
     normalizePathArgs,

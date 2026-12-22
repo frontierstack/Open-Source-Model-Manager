@@ -619,18 +619,24 @@ function connectVia(route, host, port, { timeoutMs = 0, addressGuard = null } = 
     return socksConnect(host, port, timeoutMs || TOR_CONNECT_TIMEOUT_MS, route);
 }
 
+// The address rule of the sandbox proxy, for web reads too: the URL a tool was
+// given has been checked, but a page's own requests and redirects have not.
+// They may not reach this network unless the admin allowed it (and the
+// metadata address never).
+const addressGuard = (ip) => require('./egressProxy').addressAllowed(ip);
+
 // Node agents that open every connection through connect(). keepAlive off so a
 // route change (site marked) takes effect on the next request.
 class RouteHttpAgent extends http.Agent {
     createConnection(options, cb) {
-        connect(options.host || options.hostname, Number(options.port) || 80, { via: 'node' })
+        connect(options.host || options.hostname, Number(options.port) || 80, { via: 'node', addressGuard })
             .then(({ socket }) => cb(null, socket), cb);
     }
 }
 class RouteHttpsAgent extends https.Agent {
     createConnection(options, cb) {
         const host = options.host || options.hostname;
-        connect(host, Number(options.port) || 443, { via: 'node' }).then(({ socket }) => {
+        connect(host, Number(options.port) || 443, { via: 'node', addressGuard }).then(({ socket }) => {
             const t = tls.connect({
                 socket,
                 servername: options.servername || (net.isIP(host) ? undefined : host),
@@ -746,7 +752,7 @@ async function onProxyRequest(req, res) {
     const preq = http.request({
         host: target.hostname, port: target.port || 80, method: req.method,
         path: target.pathname + target.search, headers,
-        createConnection: (opts, cb) => { connect(target.hostname, Number(target.port) || 80, { via: 'proxy' }).then(({ socket }) => cb(null, socket), cb); },
+        createConnection: (opts, cb) => { connect(target.hostname, Number(target.port) || 80, { via: 'proxy', addressGuard }).then(({ socket }) => cb(null, socket), cb); },
     }, pres => {
         res.writeHead(pres.statusCode || 502, pres.headers);
         // Cut off before the end: cut the client off too, or it waits for the rest.
@@ -772,7 +778,7 @@ async function onProxyConnect(req, client, head) {
     const [h, p] = String(req.url || '').split(':');
     client.on('error', () => {});
     try {
-        const { socket } = await connect(h, parseInt(p || '443', 10), { via: 'proxy' });
+        const { socket } = await connect(h, parseInt(p || '443', 10), { via: 'proxy', addressGuard });
         // The client left while the route was being opened: nobody would close the tunnel.
         if (client.destroyed) return socket.destroy();
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
