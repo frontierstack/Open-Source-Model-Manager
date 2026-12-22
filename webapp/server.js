@@ -21332,8 +21332,23 @@ const chatStreamHandler = async (req, res) => {
         return await chatStreamHandlerInner(req, res);
     } finally {
         modelBusyDec(busy.key);
+        closeTurnTeam(req._turnJobs);
     }
 };
+
+// The turn is over on every path (answered, stopped, failed): its jobs stop,
+// and it leaves the conversation's team board. That board outlives the turn,
+// so a listener left on it kept the whole turn in memory and started agents
+// for a finished turn when a later one added a goal.
+function closeTurnTeam(jobs) {
+    if (!jobs) return;
+    jobs._closed = true;
+    try { if (jobs._boardUnsub) jobs._boardUnsub(); } catch (_) { /* already off the board */ }
+    if (jobs._goalFrameTimer) { clearTimeout(jobs._goalFrameTimer); jobs._goalFrameTimer = null; }
+    if ([...jobs.values()].some(assistantQueue.isPending) && jobs._queue) {
+        try { jobs._queue.cancelPending('the turn ended'); } catch (_) { /* nothing left to cancel */ }
+    }
+}
 
 // The latest user message as the REQUEST carried it. The handler computes a
 // richer `latestUserText` later, but the hand-off decision has to be made
@@ -23885,6 +23900,7 @@ const chatStreamHandlerInner = async (req, res) => {
         // Team board: a job posts to its turn's board (req.delegate.board);
         // the lead owns the board of its job Map, created on first use so its
         // own reads before any job starts are on it too.
+        req._turnJobs = toolCtx._assistantJobs;
         const swarmAgentName = req.delegate ? String(req.delegate.label || 'agent') : 'lead';
         const swarmOf = (create = true) => {
             if (process.env.SWARM_BOARD === '0') return null;
