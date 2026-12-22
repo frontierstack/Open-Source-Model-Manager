@@ -17269,7 +17269,9 @@ const _fileLocks = new Map();
 function withFileLock(key, fn) {
     const prev = _fileLocks.get(key) || Promise.resolve();
     const next = prev.then(fn, fn);
-    _fileLocks.set(key, next.catch(() => {}));
+    const tail = next.catch(() => {});
+    _fileLocks.set(key, tail);
+    tail.then(() => { if (_fileLocks.get(key) === tail) _fileLocks.delete(key); });
     return next;
 }
 async function atomicWriteFile(filePath, data) {
@@ -17379,6 +17381,21 @@ async function saveConversationsIndex(userId, conversations) {
     await safeWriteFile(indexPath, encodeConversationData(conversations));
 }
 
+// Change a user's conversation list: read, edit and write as one queued step.
+// Two tabs, or a rename while a reply is being saved, otherwise each write back
+// their own copy and one new chat, title or star disappears. `change` edits the
+// list in place; returning false means nothing to save. (Not the lock key the
+// two functions above take themselves.)
+async function updateConversationsIndex(userId, change) {
+    const userDir = await ensureUserConversationsDir(userId);
+    return withFileLock(path.join(userDir, 'index.json#change'), async () => {
+        const conversations = await loadConversationsIndex(userId);
+        const result = change(conversations);
+        if (result !== false) await saveConversationsIndex(userId, conversations);
+        return result;
+    });
+}
+
 // Load messages for a conversation
 async function loadConversationMessages(userId, conversationId) {
     // Validate conversationId format to prevent path traversal
@@ -17419,13 +17436,13 @@ async function saveConversationMessages(userId, conversationId, messages, { memo
     // returns an empty stub for any id not in the index — so the on-disk
     // response would be invisible / show as an empty "New Conversation".
     try {
-        const conversations = await loadConversationsIndex(userId);
-        const conv = conversations.find(c => c.id === conversationId);
-        if (conv) {
-            conv.messageCount = messages.length;
-            conv.updatedAt = new Date().toISOString();
-            await saveConversationsIndex(userId, conversations);
-        } else {
+        await updateConversationsIndex(userId, (conversations) => {
+            const conv = conversations.find(c => c.id === conversationId);
+            if (conv) {
+                conv.messageCount = messages.length;
+                conv.updatedAt = new Date().toISOString();
+                return;
+            }
             // Derive a title from the first user message (same convention as
             // rebuildConversationsIndexFromDisk); fall back to 'New Conversation'.
             let title = 'New Conversation';
@@ -17442,8 +17459,7 @@ async function saveConversationMessages(userId, conversationId, messages, { memo
             }
             const now = new Date().toISOString();
             conversations.unshift({ id: conversationId, title, createdAt: now, updatedAt: now, messageCount: messages.length });
-            await saveConversationsIndex(userId, conversations);
-        }
+        });
     } catch (e) {
         // Non-critical - don't fail message save if index update fails
     }
@@ -18841,21 +18857,23 @@ app.get('/api/conversations', requireAuth, async (req, res) => {
         // them. Run per-conversation backfills in parallel — each one was
         // a separate disk read previously serialised by `await` in a for
         // loop, blocking the sidebar render for users with many threads.
-        let needsSave = false;
+        const counted = new Map();
         await Promise.all(conversations.map(async (conv) => {
             if (conv.messageCount === undefined) {
                 try {
                     const msgs = await loadConversationMessages(userId, conv.id);
                     conv.messageCount = msgs.length;
-                    needsSave = true;
+                    counted.set(conv.id, msgs.length);
                 } catch {
                     conv.messageCount = 0;
                 }
             }
             // memoryCount is retired (account-scoped memory) — no backfill.
         }));
-        if (needsSave) {
-            await saveConversationsIndex(userId, conversations).catch(() => {});
+        if (counted.size) {
+            await updateConversationsIndex(userId, (list) => {
+                for (const c of list) if (c.messageCount === undefined && counted.has(c.id)) c.messageCount = counted.get(c.id);
+            }).catch(() => {});
         }
 
         res.json(conversations);
@@ -18878,9 +18896,7 @@ app.post('/api/conversations', requireAuth, async (req, res) => {
             updatedAt: new Date().toISOString()
         };
 
-        const conversations = await loadConversationsIndex(userId);
-        conversations.unshift(conversation);
-        await saveConversationsIndex(userId, conversations);
+        await updateConversationsIndex(userId, (conversations) => { conversations.unshift(conversation); });
 
         // Create empty messages file
         await saveConversationMessages(userId, conversation.id, []);
@@ -18931,46 +18947,31 @@ app.put('/api/conversations/:id', requireAuth, async (req, res) => {
         const { id } = req.params;
         const { title, favorite } = req.body;
 
-        const conversations = await loadConversationsIndex(userId);
-        const index = conversations.findIndex(c => c.id === id);
+        // The id names the message file; one that could never be opened again
+        // would sit in the list for good.
+        if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+            return res.status(400).json({ error: 'Invalid conversation ID' });
+        }
 
-        // Auto-create conversation entry if not found (handles race conditions
-        // where frontend sends update before index is fully saved)
-        if (index === -1) {
-            const newConversation = {
-                id,
-                title: title || 'New Conversation',
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString()
-            };
-            if (favorite !== undefined) {
-                newConversation.favorite = Boolean(favorite);
+        const saved = await updateConversationsIndex(userId, (conversations) => {
+            let conv = conversations.find(c => c.id === id);
+
+            // Auto-create conversation entry if not found (handles race conditions
+            // where frontend sends update before index is fully saved)
+            if (!conv) {
+                conv = { id, title: title || 'New Conversation', createdAt: new Date().toISOString() };
+                conversations.unshift(conv);
+            } else if (title !== undefined) {
+                conv.title = title;
             }
-            conversations.unshift(newConversation);
-            await saveConversationsIndex(userId, conversations);
-            return res.json(newConversation);
-        }
+            conv.updatedAt = new Date().toISOString();
 
-        // Build update object
-        const updates = {
-            ...conversations[index],
-            updatedAt: new Date().toISOString()
-        };
+            // Only update favorite if provided (allow toggling on/off)
+            if (favorite !== undefined) conv.favorite = Boolean(favorite);
+            return conv;
+        });
 
-        // Only update title if provided
-        if (title !== undefined) {
-            updates.title = title;
-        }
-
-        // Only update favorite if provided (allow toggling on/off)
-        if (favorite !== undefined) {
-            updates.favorite = Boolean(favorite);
-        }
-
-        conversations[index] = updates;
-
-        await saveConversationsIndex(userId, conversations);
-        res.json(conversations[index]);
+        res.json(saved);
     } catch (error) {
         console.error('Error updating conversation:', error);
         res.status(500).json({ error: 'Failed to update conversation' });
@@ -18988,15 +18989,14 @@ app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
             return res.status(400).json({ error: 'Invalid conversation ID' });
         }
 
-        const conversations = await loadConversationsIndex(userId);
-        const index = conversations.findIndex(c => c.id === id);
-
-        if (index === -1) {
+        const removed = await updateConversationsIndex(userId, (conversations) => {
+            const index = conversations.findIndex(c => c.id === id);
+            if (index === -1) return false;
+            conversations.splice(index, 1);
+        });
+        if (removed === false) {
             return res.status(404).json({ error: 'Conversation not found' });
         }
-
-        conversations.splice(index, 1);
-        await saveConversationsIndex(userId, conversations);
 
         // Load the messages BEFORE unlinking so we can walk their
         // attachments and wipe matching entries from the persistent
