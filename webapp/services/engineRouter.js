@@ -181,8 +181,12 @@ function rankStrata(model, hw, vram, opts = {}) {
         out.warnings.push(`${size.label} needs about ${(size.expertsGiB + 10).toFixed(0)} GB of RAM to hold its experts; this host has ${ramGiB.toFixed(0)} GB, so it reads them from the SSD and is much slower.`);
     }
     if (!expertsInRam) out.warnings.push(`Only ${ramGiB.toFixed(0)} GB of RAM: it runs in low-RAM mode, with experts mapped from the model files.`);
-    if (hw.diskFreeGiB != null && hw.diskFreeGiB < size.downloadGiB + 40) {
-        out.warnings.push(`Needs about ${(size.downloadGiB + 40).toFixed(0)} GB free for the download and prepared pack; ${hw.diskFreeGiB.toFixed(0)} GB is free now.`);
+    // Disk: a model already in the Library needs no download, and a pack Strata already prepared needs no room either.
+    const diskNeedGiB = opts.onDisk ? (opts.packReady ? 0 : size.expertsGiB + 5) : size.downloadGiB + 40;
+    if (diskNeedGiB > 0 && hw.diskFreeGiB != null && hw.diskFreeGiB < diskNeedGiB) {
+        out.warnings.push(opts.onDisk
+            ? `Strata prepares its pack on first load and needs about ${diskNeedGiB.toFixed(0)} GB free for it; ${hw.diskFreeGiB.toFixed(0)} GB is free now.`
+            : `Needs about ${diskNeedGiB.toFixed(0)} GB free for the download and prepared pack; ${hw.diskFreeGiB.toFixed(0)} GB is free now.`);
     }
     // Strata streams whatever does not fit, so a size larger than every card
     // together still loads on idle GPUs. "Occupied" means other models hold the
@@ -212,13 +216,13 @@ function applyMeasured(ranked, measured) {
 }
 
 // off: engines turned off in the console. They are never picked automatically.
-function rankEngines({ model, hardware = {}, measured = null, installed = null, size = null, off = null } = {}) {
+function rankEngines({ model, hardware = {}, measured = null, installed = null, size = null, off = null, onDisk = false, packReady = false } = {}) {
     const vram = vramTotals(hardware);
     const offSet = new Set(off || []);
     const results = ENGINE_IDS.map((engine) => {
         let r;
         if (engine === 'llamacpp') r = rankLlamacpp(model, hardware, vram);
-        else if (engine === 'strata') r = rankStrata(model, hardware, vram, { size });
+        else if (engine === 'strata') r = rankStrata(model, hardware, vram, { size, onDisk, packReady });
         else r = rankHfEngine(engine, model, hardware, vram);
         if (offSet.has(engine) && r.viable) {
             r.viable = false;

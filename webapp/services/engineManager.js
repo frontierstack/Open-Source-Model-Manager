@@ -289,12 +289,12 @@ function create(deps) {
         benchWriteTimer.unref?.();
     }
 
-    async function planFor({ modelName, hfRepoId, format, weightBytes, files, size }) {
+    async function planFor({ modelName, hfRepoId, format, weightBytes, files, size, onDisk = false, packReady = false }) {
         const [hardware, images] = await Promise.all([hardwareProfile(), installedEngines()]);
         const name = modelName || hfRepoId;
         const model = router.describeModel({ name, hfRepoId, format, weightBytes, files });
         const installed = Object.fromEntries(Object.entries(images).map(([k, v]) => [k, v.present]));
-        const plan = router.rankEngines({ model, hardware, measured: loadBenchmarks()[name] || null, installed, size, off: offEngines() });
+        const plan = router.rankEngines({ model, hardware, measured: loadBenchmarks()[name] || null, installed, size, off: offEngines(), onDisk, packReady });
         return { model, hardware, plan };
     }
 
@@ -422,6 +422,16 @@ function create(deps) {
         const full = Math.round((size.totalGiB + 1.5) * 1024);
         const largest = Math.max(0, ...hw.gpus.map(g => g.memoryTotalMiB || 0));
         return size.local && largest ? Math.min(full, Math.round(largest * 0.9)) : full;
+    }
+
+    // Has Strata already prepared its pack for this build? (Strata-data/packs/<build>: q2_0, unsloth-ud-q2_0, a custom
+    // build's id.) Only used to word the disk warning in the load dialog.
+    async function strataPackPrepared(key, size) {
+        const names = await fs.readdir('/models/.strata-data/Strata-data/packs').catch(() => []);
+        if (!names.length) return false;
+        const k = String(key || '').toLowerCase();
+        const cands = [k, `unsloth-${k}`, size && size.model ? String(size.model).toLowerCase() : null].filter(Boolean);
+        return names.some(n => cands.includes(n.toLowerCase()) || (k.startsWith('local:') && n.startsWith('qwen4-35b-a3b-custom-')));
     }
 
     async function createStrataInstance(opts = {}) {
@@ -824,7 +834,9 @@ function create(deps) {
                 const weightBytes = gguf.reduce((a, f) => a + f.size, 0);
                 const strata = await strataForFolder(name);
                 const strataSize = strata && !strata.missing.length ? strata.key : null;
-                const { plan } = await planFor({ modelName: name, files: files.map(f => f.name), weightBytes: weightBytes || undefined, size: strata?.size || undefined });
+                const packReady = strata ? await strataPackPrepared(strata.key, strata.size) : false;
+                const { plan } = await planFor({ modelName: name, files: files.map(f => f.name), weightBytes: weightBytes || undefined, size: strata?.size || undefined,
+                    onDisk: !!(strata && !strata.missing.length), packReady });
                 const byId = Object.fromEntries((plan.ranked || []).map(r => [r.engine, r]));
                 const installed = await installedEngines();
                 const off = offEngines();
