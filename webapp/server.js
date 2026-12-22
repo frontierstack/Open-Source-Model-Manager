@@ -19022,13 +19022,20 @@ app.post('/api/conversations/:id/messages', requireAuth, async (req, res) => {
 // ACCOUNT-scoped; memory is now the per-theme CORE MEMORY managed at
 // /api/memories/* (see below) and the webapp Memory tab.
 
+// A running turn may be read or stopped by its owner (session, API key, or the
+// account the key belongs to) and by admins.
+function mayAccessStreamingJob(req, job) {
+    const me = req.user?.id || req.apiKeyData?.id || 'default';
+    return job.userId === me || (!!req.userId && (job.userId === req.userId || job.memoryUserId === req.userId)) || callerIsAdmin(req);
+}
+
 // Check streaming status for a conversation
 app.get('/api/conversations/:id/streaming', requireAuth, async (req, res) => {
     try {
         const { id } = req.params;
         const job = activeStreamingJobs.get(id);
 
-        if (!job) {
+        if (!job || !mayAccessStreamingJob(req, job)) {
             return res.json({ streaming: false });
         }
 
@@ -19073,7 +19080,7 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
         const { id } = req.params;
         const job = activeStreamingJobs.get(id);
 
-        if (!job) {
+        if (!job || !mayAccessStreamingJob(req, job)) {
             return res.json({ cancelled: false, reason: 'No active stream found' });
         }
 
