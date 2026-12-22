@@ -440,8 +440,9 @@ function fillTemplate(template, args = {}) {
         if (!isObj(given)) return { error: `this template is filled from its ${info.data.name} object: pass \`data\` with these keys: ${Object.keys(base).join(', ')}`, info };
         const filled = deepMerge(base, given);
         const gaps = dataGaps(base, filled);
-        // Never let a value close the script element early.
-        const json = JSON.stringify(filled, null, 2).replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
+        // Never let a value close the script element early. The escapes must
+        // also be valid JSON: a template may JSON.parse the block.
+        const json = JSON.stringify(filled, null, 2).replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '\\u003c!--');
         let html = template.slice(0, info.data.start) + json + template.slice(info.data.end);
         const fields = isObj(args.fields) ? args.fields : {};
         html = html.replace(PLACEHOLDER, (m, n) => { const v = fields[n] ?? fields[Object.keys(fields).find(k => key(k) === key(n))]; return v == null ? m : esc(v); });
