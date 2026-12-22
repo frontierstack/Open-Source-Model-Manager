@@ -61,18 +61,30 @@ const apiProxy = createProxyMiddleware({
     ws: true, // Proxy WebSocket connections
     proxyTimeout: 0,   // Disable proxy read timeout — let the backend stream as long as it needs
     timeout: 0,        // Disable socket idle timeout on the proxy side
-    onProxyReq: (proxyReq, req) => {
+    onProxyReq: (proxyReq, req, res) => {
         // Forward session cookie
         if (req.headers.cookie) {
             proxyReq.setHeader('Cookie', req.headers.cookie);
+        }
+        // The proxy library does not notice a browser that leaves after its
+        // request was sent, so every closed tab left its event feed open on the
+        // webapp for good. Reads only: a chat turn (POST) goes on in the background.
+        if (req.method === 'GET') {
+            res.on('close', () => { if (!res.writableFinished) proxyReq.destroy(); });
         }
     },
     onProxyRes: (proxyRes, req, res) => {
         // Handle CORS for streaming responses
         proxyRes.headers['Access-Control-Allow-Origin'] = '*';
+        // The webapp went away mid-answer (a restart): cut the browser off too,
+        // or it waits for the rest forever.
+        proxyRes.on('close', () => { if (!proxyRes.complete) res.destroy(); });
     },
     onError: (err, req, res) => {
         console.error(`[proxy] ${req.method} ${req.url} -> ${err.code || err.message}`);
+        // For a WebSocket this is the bare socket, not a response: calling
+        // status() on it threw and took this server down whenever the webapp restarted.
+        if (typeof res.status !== 'function') return res.destroy();
         if (!res.headersSent) {
             // Include the error code so the browser devtools show something
             // useful instead of a bare 502. Most 502s during development are
