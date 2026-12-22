@@ -2912,15 +2912,25 @@ async function syncModelInstances() {
 // for up to 30 s and chat requests in that window hit EAI_AGAIN on a
 // now-unresolvable hostname. A subscribed event stream fires within ms.
 let dockerEventStream = null;
+let dockerEventRetry = null;
+let dockerEventsDown = false;
+// One retry at a time: a dropped stream reports both 'error' and 'close', and
+// after a Docker restart the first attempts fail until it is back.
+function retryDockerEvents() {
+    dockerEventStream = null;
+    if (dockerEventRetry) return;
+    dockerEventRetry = setTimeout(() => { dockerEventRetry = null; startDockerEventListener(); }, 5000);
+    dockerEventRetry.unref();
+}
 async function startDockerEventListener() {
     if (dockerEventStream) return;
     try {
         dockerEventStream = await docker.getEvents({
             filters: { type: ['container'], event: ['die', 'oom', 'kill'] }
         });
-        dockerEventStream.on('data', (chunk) => {
+        const onEvent = (line) => {
             let evt;
-            try { evt = JSON.parse(chunk.toString()); } catch { return; }
+            try { evt = JSON.parse(line); } catch { return; }
             const name = evt?.Actor?.Attributes?.name;
             if (!name) return;
             // Find a tracked instance by container name or id.
@@ -2955,20 +2965,26 @@ async function startDockerEventListener() {
                 message: `[${matchedModel}] Container ${action}${exitCode !== undefined ? ` (exit ${exitCode})` : ''}`,
                 level: 'error'
             });
+        };
+        // One JSON object per line; a kill and its die arrive in one chunk.
+        let pending = '';
+        dockerEventStream.setEncoding('utf8');
+        dockerEventStream.on('data', (chunk) => {
+            const lines = (pending + chunk).split('\n');
+            pending = lines.pop();
+            for (const line of lines) if (line.trim()) onEvent(line);
         });
         dockerEventStream.on('error', (err) => {
             console.error('[DockerEvents] stream error:', err.message);
-            dockerEventStream = null;
-            setTimeout(startDockerEventListener, 5000);
+            retryDockerEvents();
         });
-        dockerEventStream.on('close', () => {
-            dockerEventStream = null;
-            setTimeout(startDockerEventListener, 5000);
-        });
+        dockerEventStream.on('close', retryDockerEvents);
+        dockerEventsDown = false;
         console.log('[DockerEvents] subscribed to container die/oom/kill events');
     } catch (err) {
-        console.error('[DockerEvents] failed to subscribe:', err.message);
-        dockerEventStream = null;
+        if (!dockerEventsDown) console.error('[DockerEvents] failed to subscribe, retrying:', err.message);
+        dockerEventsDown = true;
+        retryDockerEvents();
     }
 }
 
@@ -6853,7 +6869,9 @@ async function monitorContainerHealth(container, modelName, port) {
                 const response = await axios.get(`http://${targetHost}:${targetPort}/v1/models`, { timeout: 5000 });
                 if (response.status === 200) {
                     const wasUnhealthy = instance.status === 'unhealthy';
-                    const wasLoading = instance.status === 'loading';
+                    // A model that is up before the monitor's slow phase never
+                    // gets the 'loading' status; it goes straight from 'starting'.
+                    const wasLoading = instance.status === 'loading' || instance.status === 'starting';
 
                     // Server is healthy!
                     instance.status = 'running';
@@ -6880,7 +6898,7 @@ async function monitorContainerHealth(container, modelName, port) {
                     });
 
                     // Only broadcast success message if transitioning from loading/unhealthy state
-                    if (wasUnhealthy || wasLoading || instance.status === 'starting') {
+                    if (wasUnhealthy || wasLoading) {
                         if (wasUnhealthy) {
                             broadcast({
                                 type: 'log',
@@ -6912,8 +6930,10 @@ async function monitorContainerHealth(container, modelName, port) {
             // Determine current phase and schedule next check
             totalSeconds++;
 
-            // Don't continue health checks if instance was removed or is already running
-            if (!instance || instance.status === 'running') {
+            // Missed one poll while running (a long prefill, a slow moment):
+            // look again later. Stopping here ended the monitoring for good.
+            if (instance.status === 'running') {
+                setTimeout(healthCheck, PHASE3_INTERVAL);
                 return;
             }
 
