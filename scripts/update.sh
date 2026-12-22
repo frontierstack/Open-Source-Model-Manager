@@ -771,8 +771,9 @@ fi
 
 # Every installed engine with a newer upstream release is upgraded at the end
 # of the run (scripts/engine-upgrade.sh upgrade-all --force): tested against the
-# current version, and installed even when the test does not pass (the result
-# is reported, and the previous version stays available for rollback).
+# current version, and installed even when it is slower or answers differently
+# (the result is reported, and the previous version stays available for
+# rollback) — but never when it cannot start on this machine.
 if [ -x "$PROJECT_DIR/scripts/engine-upgrade.sh" ]; then
     for eng in llamacpp sglang strata vllm; do
         if ms_engine_off "$eng"; then log_skip "$(ms_engine_label "$eng") is turned off in My Models — no upgrade."; continue; fi
@@ -781,7 +782,7 @@ if [ -x "$PROJECT_DIR/scripts/engine-upgrade.sh" ]; then
             sglang) docker image inspect modelserver-sglang:latest > /dev/null 2>&1 || continue ;;
         esac
         eng_msg=$("$PROJECT_DIR/scripts/engine-upgrade.sh" --engine "$eng" check 2>/dev/null) || continue
-        if [ "$ENGINE_UPGRADE" = true ]; then log_step "$eng_msg It will be upgraded at the end of this run."
+        if [ "$ENGINE_UPGRADE" = true ]; then log_step "$eng_msg It will be tested and upgraded at the end of this run."
         else log_skip "$eng_msg Not upgrading (--no-engine-upgrade)."; fi
     done
 fi
@@ -1287,7 +1288,7 @@ fi
 # Newer engine releases: every installed engine (llama.cpp, SGLang, Strata,
 # vLLM) is moved to its latest release, one after the other. Each is tested
 # against the current version on a model that is on disk, and an unattended
-# update installs it whatever the test says (--force): the verdict is printed
+# update installs it unless it cannot start here (--force): the verdict is printed
 # and the previous version is kept for `engine-upgrade.sh --engine <e> rollback`.
 # Running llama.cpp / SGLang models move over when the webapp finds them idle.
 UPGRADE_SH="$PROJECT_DIR/scripts/engine-upgrade.sh"

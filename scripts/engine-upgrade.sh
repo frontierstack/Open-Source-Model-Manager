@@ -3,7 +3,7 @@
 #
 #   sudo ./scripts/engine-upgrade.sh [--engine E] status
 #   sudo ./scripts/engine-upgrade.sh [--engine E] check     # is a newer release out?
-#   sudo ./scripts/engine-upgrade.sh [--engine E] upgrade [--version X] [--force] [--if-newer]
+#   sudo ./scripts/engine-upgrade.sh [--engine E] upgrade [--version X] [--force [--if-starts]] [--if-newer]
 #   sudo ./scripts/engine-upgrade.sh [--engine E] rollback
 #   sudo ./scripts/engine-upgrade.sh upgrade-all [--force]   # every installed engine with a newer release
 #   sudo ./scripts/engine-upgrade.sh effective-ref [llamacpp|sglang]
@@ -26,7 +26,10 @@
 #             patches; it must import and start its server help (same reason)
 # --force installs the new version whatever the test says (and without a test
 # when none can run: no GGUF, a Strata model loaded); the verdict is still
-# recorded. update.sh uses it: an unattended update always upgrades.
+# recorded. --if-starts (with --force) still refuses a version that cannot start
+# here; upgrade-all always adds it, so update.sh upgrades past a slow or odd
+# result but never to an engine that does not run. An image that needs a newer
+# NVIDIA driver is refused before it is downloaded, --force or not.
 # Promotion keeps a rollback point: llama.cpp / SGLang tag :latest as
 # :pre-<version>; Strata / vLLM keep the previous image and record the version
 # in the override file the webapp, engines.sh and update.sh read
@@ -448,6 +451,38 @@ pull_image() {
     docker pull "$1" >> "$LOG_FILE" 2>&1
 }
 
+# driver_blocks <image> → prints why this machine's NVIDIA driver cannot run the
+# image, read from the registry before downloading it; prints nothing when it can
+# or when that cannot be told (the test decides then). Images state the CUDA
+# version they need in NVIDIA_REQUIRE_CUDA; professional cards have exceptions to
+# it, so only GeForce / Titan cards are judged here.
+driver_blocks() {
+    local need smi have
+    need=$(timeout 60 docker buildx imagetools inspect "$1" --format '{{json .Image}}' 2>/dev/null | python3 -c 'import json, re, sys
+try:
+    d = json.load(sys.stdin); d = d.get("linux/amd64", d)
+    env = next(e for e in d["config"]["Env"] if e.startswith("NVIDIA_REQUIRE_CUDA="))
+    print(re.search(r"cuda>=([0-9.]+)", env).group(1))
+except Exception: pass')
+    [ -z "$need" ] && return 0
+    local probe; for probe in modelserver-llamacpp:latest "$(vllm_image "$(pulled_version vllm)")" "$(strata_image "$(pulled_version strata)")" modelserver-sglang:latest; do
+        has_image "$probe" || continue
+        smi=$(docker run --rm --gpus all --entrypoint nvidia-smi "$probe" -q 2>/dev/null) && break
+    done
+    have=$(sed -n 's/^CUDA Version *: *\([0-9.]*\).*/\1/p' <<< "$smi" | head -1)
+    [ -z "$have" ] && return 0
+    grep -E 'Product Brand' <<< "$smi" | grep -qE 'GeForce|Titan' || return 0
+    version_gt "$need" "$have" || return 0
+    echo "$LABEL $TARGET needs an NVIDIA driver with CUDA $need; the installed driver ($(sed -n 's/^Driver Version *: *//p' <<< "$smi" | head -1)) supports $have"
+}
+
+# starts_here <image> <command> [args]: does a container of the image start with
+# the GPUs and run the command? For installs that skip the real test.
+starts_here() {
+    local image="$1" cmd="$2"; shift 2
+    timeout 300 docker run --rm --gpus all --entrypoint "$cmd" "$image" "$@" >> "$LOG_FILE" 2>&1
+}
+
 # ---- commands ---------------------------------------------------------------
 cmd_status() {
     echo "engine:    $LABEL"
@@ -485,6 +520,7 @@ PY
 
 fail() {
     local msg="$1"
+    WARNING=""   # says "installed although…", which did not happen
     log "FAILED: $msg"
     status failed "$msg" "\"error\":$(json_str "$msg")${KEEP:+,$KEEP}"
     history_add failed "$msg"
@@ -493,10 +529,12 @@ fail() {
 
 cmd_upgrade() {
     local force=false if_newer=false want=""
+    IF_STARTS=false
     while [ $# -gt 0 ]; do
         case "$1" in
             --version) want="$2"; shift 2 ;;
             --force) force=true; shift ;;
+            --if-starts) IF_STARTS=true; shift ;;
             --if-newer) if_newer=true; shift ;;
             *) echo "Unknown option $1" >&2; return 2 ;;
         esac
@@ -516,7 +554,7 @@ cmd_upgrade() {
     : > "$LOG_FILE"
     local prev_rollback; prev_rollback=$(prev_field rollbackTag)
     KEEP=""; [ -n "$prev_rollback" ] && KEEP="\"rollbackTag\":$(json_str "$prev_rollback")"
-    log "Upgrading $LABEL ${FROM_VER:-?} -> $TARGET$([ "$force" = true ] && echo ' (--force: installed whatever the test says)')"
+    log "Upgrading $LABEL ${FROM_VER:-?} -> $TARGET$([ "$force" = true ] && { [ "$IF_STARTS" = true ] && echo ' (--force: installed unless it cannot start)' || echo ' (--force: installed whatever the test says)'; })"
     local free; free=$(free_gb); [ -z "$free" ] && free=$(df -BG --output=avail "$PROJECT_DIR" | tail -1 | tr -dc '0-9')
     if [ "${free:-0}" -lt "$MIN_FREE_GB" ]; then fail "Not enough disk: ${MIN_FREE_GB} GB needed, ${free} GB free"; return 1; fi
 
@@ -528,6 +566,8 @@ cmd_upgrade() {
     esac
 }
 
+not_started() { grep -qE 'did not start|never became' <<< "$1"; }
+
 # Common tail: compare and decide. Sets TEST_JSON. Returns 1 when not installing.
 decide() {   # decide <new-json> <old-json> <force> <extra-test-fields>
     local new="$1" old="$2" force="$3" extra="$4" v
@@ -538,6 +578,12 @@ decide() {   # decide <new-json> <old-json> <force> <extra-test-fields>
     case "$v" in
         OK*) return 0 ;;
     esac
+    # Not started while the current version did, on the same model: it is broken
+    # here. When neither starts, the test model is the problem, not the version.
+    if [ "$force" = true ] && [ "$IF_STARTS" = true ] && not_started "$new" && ! not_started "$old"; then
+        fail "$TARGET does not start here (${v#* }); ${FROM_VER:-the current version} stays in use"
+        return 1
+    fi
     if [ "$force" = true ]; then
         log "WARNING: the test did not pass (${v#* }); installing anyway because of --force. Roll back with: sudo ./scripts/engine-upgrade.sh --engine $ENGINE rollback"
         WARNING="Installed although the test did not pass: ${v#* }"
@@ -566,6 +612,9 @@ upgrade_llamacpp() {
     TEST_JSON=""
     if [ -z "$pick" ]; then
         if [ "$force" != true ]; then fail "No GGUF model under $MODELS_DIR to test with (use --force to install without a test)"; return 1; fi
+        if [ "$IF_STARTS" = true ] && ! starts_here "$IMAGE_REPO:next" llama-server --version; then
+            fail "$TARGET does not start here (see the upgrade log); ${FROM_VER:-the current version} stays in use"; return 1
+        fi
         log "No GGUF model found; --force given, installing without the comparison."
         WARNING="Installed without a test: no GGUF model on this server"
     else
@@ -601,6 +650,9 @@ smoke_gate() {
     python3 -c 'import json,sys; sys.exit(0 if json.loads(sys.argv[1]).get("ok") else 1)' "$1" 2>/dev/null && return 0
     local err; err=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("error") or "test failed")' "$1" 2>/dev/null || echo "test failed")
     VERDICT="FAIL $err"
+    if [ "$2" = true ] && [ "$IF_STARTS" = true ]; then
+        fail "$TARGET does not start here ($err); ${FROM_VER:-the current version} stays in use"; return 1
+    fi
     if [ "$2" = true ]; then
         log "WARNING: the test did not pass ($err); installing anyway because of --force."
         WARNING="Installed although the test did not pass: $err"; SMOKE_PREFIX="FAIL (installed anyway):"
@@ -614,6 +666,8 @@ upgrade_sglang() {
     if ! curl -fsS --max-time 20 "https://hub.docker.com/v2/repositories/lmsysorg/sglang/tags/$TARGET-cu130-runtime" > /dev/null 2>&1; then
         fail "There is no lmsysorg/sglang:$TARGET-cu130-runtime image yet"; return 1
     fi
+    local why; why=$(driver_blocks "lmsysorg/sglang:$TARGET-cu130-runtime")
+    if [ -n "$why" ]; then fail "$why"; return 1; fi
     stage 0 "Building SGLang $TARGET (downloads the base image, about 30 GB)"
     local -a pargs=(); mapfile -t pargs < <(proxy_build_args)
     if ! docker build "${pargs[@]}" --build-arg "SGLANG_VERSION=$TARGET" -t "$IMAGE_REPO:next" "$PROJECT_DIR/sglang" >> "$LOG_FILE" 2>&1; then
@@ -643,6 +697,8 @@ upgrade_strata() {
     elif [ -n "$(strata_loaded)" ]; then
         fail "A Strata model is loaded ($(strata_loaded)). The test needs every GPU: unload it first (the console's Upgrade button does that and loads it again afterwards)."; return 1
     fi
+    local why; why=$(driver_blocks "ghcr.io/niko1221/strata:$TARGET-cuda13")
+    if [ -n "$why" ]; then fail "$why"; return 1; fi
     stage 0 "Downloading Strata $TARGET"
     if has_avx2; then
         if ! pull_image "$new_img"; then fail "Could not download $new_img"; return 1; fi
@@ -657,6 +713,9 @@ upgrade_strata() {
     local backup="$STATE_DIR/strata-state-$FROM_VER.tar.gz"
     tar -C "$MODELS_DIR/.strata-data" -czf "$backup" config state install home 2>/dev/null && log "Saved Strata's settings to $(basename "$backup")"
     if [ "$skip_test" = true ]; then
+        if [ "$IF_STARTS" = true ] && ! starts_here "$new_img" nvidia-smi -L; then
+            fail "$TARGET does not start here (see the upgrade log); $FROM_VER stays in use"; return 1
+        fi
         TEST_JSON=""
         stage 3 "Installing Strata $TARGET"
         set_override strata "$TARGET"
@@ -684,6 +743,8 @@ upgrade_strata() {
 upgrade_vllm() {
     local force="$1" new_img old_img
     new_img=$(vllm_image "$TARGET"); old_img=$(vllm_image "$FROM_VER")
+    local why; why=$(driver_blocks "$new_img")
+    if [ -n "$why" ]; then fail "$why"; return 1; fi
     stage 0 "Downloading vLLM $TARGET (about 20 GB)"
     if ! pull_image "$new_img"; then fail "Could not download $new_img"; return 1; fi
     stage 1 "Testing vLLM $TARGET"
@@ -758,7 +819,7 @@ engine_installed() {
 # the other. One result line per engine; exit 1 when an upgrade was not installed.
 cmd_upgrade_all() {
     local -a extra=(); local e rc=0 msg crc w a
-    for a in "$@"; do case "$a" in --force) extra+=(--force) ;; *) echo "Unknown option $a" >&2; return 2 ;; esac; done
+    for a in "$@"; do case "$a" in --force) extra+=(--force --if-starts) ;; *) echo "Unknown option $a" >&2; return 2 ;; esac; done
     # Strata first: its test needs every GPU, and a model the console unloaded
     # for it is loaded again as soon as it is done.
     for e in strata llamacpp sglang vllm; do
@@ -803,5 +864,5 @@ case "${1:-status}" in
             vllm) smoke_vllm "$(vllm_image "$(current_version)")" ;;
             sglang) smoke_sglang "modelserver-sglang:latest" ;;
         esac ;;
-    *) echo "Usage: $0 [--engine llamacpp|strata|vllm|sglang] status | check | upgrade [--version X] [--force] [--if-newer] | rollback | upgrade-all [--force] | test-models" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--engine llamacpp|strata|vllm|sglang] status | check | upgrade [--version X] [--force [--if-starts]] [--if-newer] | rollback | upgrade-all [--force] | test-models" >&2; exit 2 ;;
 esac
