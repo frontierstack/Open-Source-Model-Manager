@@ -32626,6 +32626,11 @@ async function runSidecarTurn(job, parentReq) {
                 chartSummary: (result && typeof result.summary === 'string') ? result.summary : undefined,
                 imageSpec: (result && result.imageSpec) || undefined,
                 videoSpec: (result && result.videoSpec) || undefined,
+                artifacts: (result && Array.isArray(result._artifacts) && result._artifacts.length)
+                    ? result._artifacts.filter(a => a && typeof a.url === 'string' && typeof a.name === 'string').map(a => ({ name: a.name, size: a.size, url: a.url, runId: a.runId }))
+                    : undefined,
+                sources: (!failed && ev.sources) || undefined,
+                webRoute: ev.webRoute || undefined,
                 startedAt: r ? r.startedAt : undefined,
                 durationMs: r ? Date.now() - r.startedAt : undefined,
             });
