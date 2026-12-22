@@ -24,16 +24,17 @@ function ToastItem({ toast, onDismiss }) {
     useEffect(() => {
         // Progress bar animation
         const startTime = Date.now();
+        let animationFrame = 0;
         const animateProgress = () => {
             const elapsed = Date.now() - startTime;
             const remaining = Math.max(0, 100 - (elapsed / duration) * 100);
             setProgress(remaining);
 
             if (remaining > 0) {
-                requestAnimationFrame(animateProgress);
+                animationFrame = requestAnimationFrame(animateProgress);
             }
         };
-        const animationFrame = requestAnimationFrame(animateProgress);
+        animationFrame = requestAnimationFrame(animateProgress);
 
         // Auto-dismiss timer
         const timer = setTimeout(() => {
@@ -92,7 +93,7 @@ function ToastContainer({ toasts, onDismiss }) {
 
     return (
         <div
-            className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none"
+            className="toast-stack fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none"
             aria-live="polite"
             aria-label="Notifications"
         >

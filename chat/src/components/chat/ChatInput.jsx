@@ -37,7 +37,24 @@ const EFFORT_SUPPORT_NOTE = {
     toggle: 'Thinking on/off + budget hint',
     hint: 'Guided by prompt only',
 };
-import FilePreviewModal, { isAttachmentPreviewable } from './FilePreviewModal';
+import Sheet from '../Sheet';
+import { isAttachmentPreviewable } from '../../utils/attachments';
+import { usePhone, matches, TOUCH_QUERY } from '../../utils/overlay';
+import { lazyPart } from '../../utils/lazyPart';
+const FilePreviewModal = lazyPart(() => import(/* webpackChunkName: "file-preview" */ './FilePreviewModal'));
+
+// Chip menu: a popover above its chip, or a bottom sheet on a phone.
+function ComposerMenu({ phone, open, onClose, title, style, headStyle, children }) {
+    if (phone) return <Sheet open={open} onClose={onClose} title={title}>{children}</Sheet>;
+    if (!open) return null;
+    return (
+        <div style={style} className="composer-popover animate-slide-up">
+            <div style={headStyle}>{title}</div>
+            {children}
+        </div>
+    );
+}
+
 
 
 function getFileCategory(filename) {
@@ -93,6 +110,7 @@ export default function ChatInput({
     const [promptDropdownOpen, setPromptDropdownOpen] = useState(false);
     const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
     const [effortDropdownOpen, setEffortDropdownOpen] = useState(false);
+    const phone = usePhone();
     const [previewAttachment, setPreviewAttachment] = useState(null);
     const fileInputRef = useRef(null);
     const textareaRef = useRef(null);
@@ -214,9 +232,11 @@ export default function ChatInput({
     useEffect(() => {
         if (textareaRef.current) {
             textareaRef.current.style.height = 'auto';
-            textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, 220) + 'px';
+            // A third of the screen at most when the keyboard leaves little room.
+            const cap = phone ? Math.max(92, Math.min(220, Math.round(window.innerHeight * 0.34))) : 220;
+            textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, cap) + 'px';
         }
-    }, [message]);
+    }, [message, phone]);
 
     useEffect(() => {
         const handleClickOutside = (e) => {
@@ -230,11 +250,20 @@ export default function ChatInput({
                 setEffortDropdownOpen(false);
             }
         };
-        if (promptDropdownOpen || modelDropdownOpen || effortDropdownOpen) {
+        const handleEscape = (e) => {
+            if (e.key !== 'Escape') return;
+            setPromptDropdownOpen(false); setModelDropdownOpen(false); setEffortDropdownOpen(false);
+        };
+        // The phone sheet lives outside these anchors and closes itself.
+        if (!phone && (promptDropdownOpen || modelDropdownOpen || effortDropdownOpen)) {
             document.addEventListener('mousedown', handleClickOutside);
-            return () => document.removeEventListener('mousedown', handleClickOutside);
+            document.addEventListener('keydown', handleEscape);
+            return () => {
+                document.removeEventListener('mousedown', handleClickOutside);
+                document.removeEventListener('keydown', handleEscape);
+            };
         }
-    }, [promptDropdownOpen, modelDropdownOpen, effortDropdownOpen]);
+    }, [phone, promptDropdownOpen, modelDropdownOpen, effortDropdownOpen]);
 
     const runningModels = Array.isArray(models) ? models.filter(m => m.status === 'running') : [];
     // A pair is "selected" when the composer is on its primary — the model the
@@ -279,11 +308,16 @@ export default function ChatInput({
         setMessage('');
         if (textareaRef.current) {
             textareaRef.current.style.height = 'auto';
+            // Put the on-screen keyboard away so the reply is visible.
+            if (matches(TOUCH_QUERY)) textareaRef.current.blur();
         }
     }, [message, attachments, isStreaming, disabled, onSend, onQueueMessage]);
 
     const handleKeyDown = (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            // A phone keyboard has no Shift+Enter: Enter is a new line there
+            // and the button sends (Ctrl/Cmd+Enter with a real keyboard).
+            if (matches(TOUCH_QUERY) && !(e.ctrlKey || e.metaKey)) return;
             e.preventDefault();
             handleSend();
         }
@@ -688,6 +722,7 @@ export default function ChatInput({
                                 {onRemoveQueued && (
                                     <button
                                         onClick={() => onRemoveQueued(q.id)}
+                                        className="composer-x"
                                         aria-label="Remove queued message"
                                         title="Remove — won't be sent"
                                         style={{
@@ -777,6 +812,7 @@ export default function ChatInput({
                                         onClick={(e) => { e.stopPropagation(); onRemoveAttachment(index); }}
                                         onMouseDown={(e) => e.stopPropagation()}
                                         role="button"
+                                        className="composer-x"
                                         tabIndex={0}
                                         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); onRemoveAttachment(index); } }}
                                         style={{ padding: 6, marginLeft: 2, borderRadius: 4, opacity: 0.6, background: 'transparent', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 24, minHeight: 24, cursor: 'pointer' }}
@@ -858,7 +894,10 @@ export default function ChatInput({
                         onChange={(e) => setMessage(e.target.value)}
                         onKeyDown={handleKeyDown}
                         onPaste={handlePaste}
-                        placeholder={isDragOver ? 'Drop files…' : (isStreaming && onQueueMessage) ? 'Type a follow-up — Enter starts it now if a slot is free, otherwise queues it…' : 'Ask anything, attach a file, or paste a paper…'}
+                        placeholder={isDragOver ? 'Drop files…'
+                            : (isStreaming && onQueueMessage)
+                                ? (phone ? 'Type a follow-up…' : 'Type a follow-up — Enter starts it now if a slot is free, otherwise queues it…')
+                                : (phone ? 'Ask anything…' : 'Ask anything, attach a file, or paste a paper…')}
                         disabled={disabled}
                         rows={1}
                         className="chat-composer-textarea"
@@ -902,7 +941,9 @@ export default function ChatInput({
                                         disabled={disabled || isStreaming}
                                         className="composer-chip-persona"
                                         style={{ ...(selectedPrompt ? chipActive : chip), opacity: (disabled || isStreaming) ? 0.3 : 1, maxWidth: 180, minWidth: 0 }}
-                                        aria-label="Choose persona"
+                                        aria-label={selectedPrompt ? `Choose persona, currently ${selectedPrompt.name}` : 'Choose persona'}
+                                        aria-haspopup="true"
+                                        aria-expanded={promptDropdownOpen}
                                         title={selectedPrompt ? `Persona: ${selectedPrompt.name}` : 'Choose persona'}
                                     >
                                         {/* Icon stands in for the label on narrow phones (CSS shows it ≤430px) */}
@@ -912,10 +953,8 @@ export default function ChatInput({
                                         </span>
                                         <ChevronDown className={`composer-chip-caret w-[11px] h-[11px] transition-transform duration-150 ${promptDropdownOpen ? 'rotate-180' : ''}`} strokeWidth={1.75} />
                                     </button>
-                                    {promptDropdownOpen && (
-                                        <div style={popover} className="composer-popover animate-slide-up">
-                                            <div style={popHeader}>Persona</div>
-                                            <div style={{ maxHeight: 280, overflowY: 'auto' }}>
+                                    <ComposerMenu phone={phone} open={promptDropdownOpen} onClose={() => setPromptDropdownOpen(false)} title="Persona" style={popover} headStyle={popHeader}>
+                                            <div style={phone ? undefined : { maxHeight: 280, overflowY: 'auto' }}>
                                                 <button
                                                     onClick={() => { onSystemPromptSelect?.(null); setPromptDropdownOpen(false); }}
                                                     style={!selectedSystemPromptId ? popItemActive : popItem}
@@ -947,8 +986,7 @@ export default function ChatInput({
                                                     </button>
                                                 ))}
                                             </div>
-                                        </div>
-                                    )}
+                                    </ComposerMenu>
                                 </div>
                             )}
                         </div>
@@ -963,7 +1001,9 @@ export default function ChatInput({
                                         disabled={disabled || isStreaming}
                                         className="composer-chip-model"
                                         style={{ ...chip, opacity: (disabled || isStreaming) ? 0.3 : 1, maxWidth: 220, minWidth: 0 }}
-                                        aria-label={pairSelected ? `Choose model — currently the pair ${modelPair.primary} plus ${modelPair.secondary}` : 'Choose model'}
+                                        aria-label={pairSelected ? `Choose model — currently the pair ${modelPair.primary} plus ${modelPair.secondary}` : (selectedModel ? `Choose model, currently ${selectedModel}` : 'Choose model')}
+                                        aria-haspopup="true"
+                                        aria-expanded={modelDropdownOpen}
                                         title={pairSelected
                                             ? `Pair: ${modelPair.primary} + ${modelPair.secondary}`
                                             : (selectedModel ? `Model: ${selectedModel}` : 'Select model')}
@@ -990,10 +1030,8 @@ export default function ChatInput({
                                             strokeWidth={1.75}
                                         />
                                     </button>
-                                    {modelDropdownOpen && (
-                                        <div style={{ ...popover, left: 'auto', right: 0 }} className="composer-popover animate-slide-up">
-                                            <div style={popHeader}>Model</div>
-                                            <div style={{ maxHeight: 280, overflowY: 'auto' }}>
+                                    <ComposerMenu phone={phone} open={modelDropdownOpen} onClose={() => setModelDropdownOpen(false)} title="Model" style={{ ...popover, left: 'auto', right: 0 }} headStyle={popHeader}>
+                                            <div style={phone ? undefined : { maxHeight: 280, overflowY: 'auto' }}>
                                                 {/* The configured pair, as ONE entry. Choosing it sets
                                                     the composer to the PRIMARY — the model every turn
                                                     starts on, before the server decides whether to
@@ -1086,8 +1124,7 @@ export default function ChatInput({
                                                     </div>
                                                 )}
                                             </div>
-                                        </div>
-                                    )}
+                                    </ComposerMenu>
                                 </div>
                             )}
 
@@ -1099,7 +1136,9 @@ export default function ChatInput({
                                         disabled={disabled || isStreaming}
                                         className="composer-chip-persona composer-chip-effort"
                                         style={{ ...(effortIsSet ? chipActive : chip), opacity: (disabled || isStreaming) ? 0.3 : 1, maxWidth: 120, minWidth: 0 }}
-                                        aria-label="Reasoning effort"
+                                        aria-label={`Reasoning effort, currently ${effortLevel.label}`}
+                                        aria-haspopup="true"
+                                        aria-expanded={effortDropdownOpen}
                                         title={effortIsSet ? `Reasoning effort: ${effortLevel.label}` : 'Reasoning effort'}
                                     >
                                         <Gauge className="w-[13px] h-[13px] shrink-0" strokeWidth={1.75} />
@@ -1110,9 +1149,7 @@ export default function ChatInput({
                                         )}
                                         <ChevronDown className={`composer-chip-caret w-[11px] h-[11px] transition-transform duration-150 ${effortDropdownOpen ? 'rotate-180' : ''}`} strokeWidth={1.75} />
                                     </button>
-                                    {effortDropdownOpen && (
-                                        <div style={{ ...popover, left: 'auto', right: 0 }} className="composer-popover animate-slide-up">
-                                            <div style={popHeader}>Reasoning effort</div>
+                                    <ComposerMenu phone={phone} open={effortDropdownOpen} onClose={() => setEffortDropdownOpen(false)} title="Reasoning effort" style={{ ...popover, left: 'auto', right: 0 }} headStyle={popHeader}>
                                             <div>
                                                 {EFFORT_LEVELS.map((lvl) => (
                                                     <button
@@ -1136,8 +1173,7 @@ export default function ChatInput({
                                                     {effortLoadedOff && <div>Model was loaded with thinking off — Low/Medium/High/X-High turn it on per request</div>}
                                                 </div>
                                             )}
-                                        </div>
-                                    )}
+                                    </ComposerMenu>
                                 </div>
                             )}
 
@@ -1215,7 +1251,7 @@ export default function ChatInput({
                 </div>
 
                 {/* Context usage row */}
-                <div style={{
+                <div className={`composer-ctx${contextStats.usagePercent > 70 ? ' is-high' : ''}`} style={{
                     display: 'flex', alignItems: 'center', gap: 12,
                     padding: '6px 8px 0',
                     fontSize: 10.5, color: 'var(--ink-4)',

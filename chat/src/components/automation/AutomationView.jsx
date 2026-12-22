@@ -10,12 +10,26 @@ import {
     ArrowLeft, Plus, Play, Square, Save, Trash2, Archive, ArchiveRestore,
     Power, PowerOff, Copy, Check, ChevronDown, ChevronRight, History as HistoryIcon, X as CloseIcon, Download, Braces, Menu as MenuIcon,
      Wand2, FlaskConical, RotateCcw,
-    LayoutGrid, Workflow, ListChecks, Boxes, Clock, Blocks } from 'lucide-react';
+    LayoutGrid, Workflow, ListChecks, Boxes, Clock, Blocks, MoreHorizontal } from 'lucide-react';
 import { useChatStore } from '../../stores/useChatStore';
 import { useConfirm } from '../ConfirmDialog';
+import Sheet from '../Sheet';
+import { useMediaQuery, useOverlay } from '../../utils/overlay';
 import AutomationNode, { iconFor, handlesFor, NodeDropContext, NodeToggleContext } from './AutomationNode';
 
 const nodeTypes = { automation: AutomationNode };
+
+// Same as the phone blocks in automation.css: up to 768px wide, or a phone on its side.
+const COMPACT_QUERY = '(max-width: 768px), (max-height: 500px) and (hover: none) and (pointer: coarse)';
+
+// Dropped inside a dialog's backdrop: on phones the back button and Escape
+// close that dialog, and focus stays inside it.
+function PhoneLayer({ onClose, open = true }) {
+    const compact = useMediaQuery(COMPACT_QUERY);
+    const root = useRef(null);
+    useOverlay(compact && open, onClose, root);
+    return <span hidden ref={(el) => { root.current = el && el.parentElement; }} />;
+}
 
 // Edges carry a hover-revealed "×" that removes the connection without touching
 // the nodes. The delete action comes from context so it uses the parent's
@@ -314,10 +328,11 @@ function captionForRole(role, label) {
 function FlowEditor({ showSnackbar, models }) {
     const setView = useChatStore(s => s.setView);
     const confirm = useConfirm();
-    const { screenToFlowPosition, fitView } = useReactFlow();
+    const { screenToFlowPosition, fitView, setViewport } = useReactFlow();
     const runningModels = useMemo(() => (models || []).filter(m => m.status === 'running'), [models]);
 
     const [automations, setAutomations] = useState([]);
+    const [listLoaded, setListLoaded] = useState(false);
     const [palette, setPalette] = useState([]); // {key, kind, label, category, defaults, custom}
     const [selected, setSelected] = useState(null); // full workflow record
     const [name, setName] = useState('');
@@ -380,17 +395,13 @@ function FlowEditor({ showSnackbar, models }) {
     // left rail becomes a slide-out drawer (hamburger-toggled) and the config /
     // history panel becomes a full-screen overlay. 768px is the app's `md`
     // breakpoint (Tailwind `md:`, ChatSidebar's drawer cutover).
-    const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(max-width: 768px)').matches);
+    const isMobile = useMediaQuery(COMPACT_QUERY);
     // Start the drawer open on mobile so the automations list is visible on
     // first load (nothing is selected yet); it closes once one is picked.
-    const [leftDrawerOpen, setLeftDrawerOpen] = useState(() => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(max-width: 768px)').matches);
-    useEffect(() => {
-        if (!window.matchMedia) return undefined;
-        const mq = window.matchMedia('(max-width: 768px)');
-        const onChange = () => setIsMobile(mq.matches);
-        if (mq.addEventListener) mq.addEventListener('change', onChange); else mq.addListener(onChange);
-        return () => { if (mq.removeEventListener) mq.removeEventListener('change', onChange); else mq.removeListener(onChange); };
-    }, []);
+    const [leftDrawerOpen, setLeftDrawerOpen] = useState(() => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(COMPACT_QUERY).matches);
+    const [moreOpen, setMoreOpen] = useState(false); // phone: the toolbar's "more" sheet
+    const railRef = useRef(null);
+    useOverlay(isMobile && leftDrawerOpen && screen === 'builder', () => setLeftDrawerOpen(false), railRef);
     // Drag the right edge of the left rail (automations + palette) to widen it.
     const onLeftResizeStart = useCallback((e) => {
         e.preventDefault();
@@ -435,6 +446,7 @@ function FlowEditor({ showSnackbar, models }) {
             const res = await fetch('/api/automations', { credentials: 'include' });
             const data = res.ok ? await res.json() : [];
             setAutomations(Array.isArray(data) ? data : []);
+            setListLoaded(true);
             return data;
         } catch (_) { return []; }
     }, []);
@@ -779,7 +791,39 @@ function FlowEditor({ showSnackbar, models }) {
         setSelectedNodeId(id);
         setDirty(true);
         setLeftDrawerOpen(false); // mobile: close the drawer so the new node + its config are visible
+        return id;
     }, [setNodes]);
+
+    // Phone: "Add step" puts the new step after the last one and connects it,
+    // because dragging a line between two handles with a finger is fiddly.
+    const addStep = useCallback((item) => {
+        const open = nodes.filter(n => handlesFor(n.data.kind, n.data).sources.length && !edges.some(e => e.source === n.id));
+        const tail = open.reduce((best, n) => (!best || n.position.x > best.position.x ? n : best), null);
+        const target = handlesFor(item.kind, item.defaults || {}).targets[0];
+        const right = nodes.reduce((m, n) => Math.max(m, n.position.x), -240);
+        const id = addFromPalette(item, tail && target
+            ? { x: tail.position.x + 280, y: tail.position.y }
+            : { x: right + 280, y: 110 });
+        if (tail && target) {
+            const sources = handlesFor(tail.data.kind, tail.data).sources;
+            onConnect({ source: tail.id, sourceHandle: sources[0], target: id, targetHandle: target });
+        }
+    }, [nodes, edges, addFromPalette, onConnect]);
+
+    // Phone: fitting a whole workflow into 390px makes the steps unreadable, so
+    // it opens at the first step; the fit button still shows all of it.
+    const framedRef = useRef(null);
+    useEffect(() => {
+        if (!selected || screen !== 'builder') { framedRef.current = null; return undefined; }
+        if (!isMobile || !nodes.length || framedRef.current === selected.id) return undefined;
+        const t = setTimeout(() => {
+            framedRef.current = selected.id;
+            const first = nodes.find(n => String(n.data.kind || '').startsWith('trigger.')) || nodes[0];
+            const zoom = 0.9;
+            setViewport({ x: 20 - first.position.x * zoom, y: 110 - first.position.y * zoom, zoom });
+        }, 60);
+        return () => clearTimeout(t);
+    }, [selected, screen, isMobile, nodes, setViewport]);
 
     // Drag-and-drop from the palette onto the canvas.
     const onPaletteDragStart = useCallback((e, item) => {
@@ -1336,7 +1380,7 @@ function FlowEditor({ showSnackbar, models }) {
     return (
         <div className="auto-shell" style={{ display: 'flex', flexDirection: 'row', height: '100%', background: 'var(--bg)' }}>
             {/* Console icon side-rail (design nav): Dashboard / Builder / Runs / Library */}
-            <AutoIconRail screen={screen} setScreen={setScreen} runningCount={running ? 1 : 0} />
+            <AutoIconRail screen={screen} setScreen={setScreen} onChat={isMobile ? () => setView('chat') : null} />
             <div className="auto-main" style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>
             {screen === 'dashboard' && (
                 <DashboardScreen automations={automations} onOpen={(a) => { selectAutomation(a.id); setScreen('builder'); }} onNew={() => { newAutomation(); setScreen('builder'); }} onRuns={() => setScreen('runs')} />
@@ -1350,11 +1394,36 @@ function FlowEditor({ showSnackbar, models }) {
             {screen === 'builder' && (<>
             {/* Header */}
             <div className="auto-toolbar" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderBottom: '1px solid var(--rule)', flexShrink: 0 }}>
-                {isMobile && (
-                    <button className="auto-btn auto-btn--icon" onClick={() => setLeftDrawerOpen(o => !o)} title="Automations & nodes">
-                        <MenuIcon size={16} />
+                {isMobile ? (<>
+                    <button className="auto-btn auto-btn--icon auto-btn--bare" onClick={() => setLeftDrawerOpen(true)} aria-label="Automations list">
+                        <MenuIcon size={20} />
                     </button>
-                )}
+                    {selected ? (<>
+                        <input className="auto-toolbar__name" value={name} onChange={(e) => onNameChange(e.target.value)}
+                            placeholder="Automation name" aria-label="Automation name" style={{ ...fieldInput, flex: 1, minWidth: 0, marginBottom: 0 }} />
+                        {dirty && <button className="auto-btn is-active" onClick={save}>Save</button>}
+                        {running ? (
+                            <button className="auto-btn auto-btn--danger" onClick={stop} disabled={stopping} aria-label="Stop"><Square size={14} /></button>
+                        ) : (
+                            <button className="auto-btn auto-btn--accent" onClick={run}><Play size={14} /> <span>Run</span></button>
+                        )}
+                        <button className="auto-btn auto-btn--icon auto-btn--bare" onClick={() => setMoreOpen(true)} aria-label="More actions">
+                            <MoreHorizontal size={20} />
+                        </button>
+                        <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title={name || 'Automation'}>
+                            {[
+                                [selected.enabled !== false ? PowerOff : Power, selected.enabled !== false ? 'Turn off' : 'Turn on', () => toggleFlag('enabled')],
+                                [Wand2, 'Edit with AI', () => openAssistant('edit')],
+                                [HistoryIcon, 'Run history', () => setScreen('runs')],
+                                [selected.archived ? ArchiveRestore : Archive, selected.archived ? 'Unarchive' : 'Archive', () => toggleFlag('archived')],
+                            ].map(([Icon, label, act]) => (
+                                <button key={label} type="button" className="sheet-item" onClick={() => { setMoreOpen(false); act(); }}>
+                                    <Icon /><span>{label}</span>
+                                </button>
+                            ))}
+                        </Sheet>
+                    </>) : <span style={{ fontWeight: 600, color: 'var(--ink)', fontSize: 15 }}>Automations</span>}
+                </>) : (<>
                 <button className="auto-btn" onClick={() => setView('chat')} title="Back to chat">
                     <ArrowLeft size={15} /> <span>Chat</span>
                 </button>
@@ -1370,7 +1439,7 @@ function FlowEditor({ showSnackbar, models }) {
                         <input
                             value={name} onChange={(e) => onNameChange(e.target.value)}
                             placeholder="Automation name"
-                            style={{ ...fieldInput, width: isMobile ? undefined : 240, flex: isMobile ? 1 : undefined, minWidth: isMobile ? 0 : undefined, marginBottom: 0 }}
+                            style={{ ...fieldInput, width: 240, marginBottom: 0 }}
                         />
                         <div className="auto-toolbar__actions" style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
                             <button className={`auto-btn${selected.enabled !== false ? ' auto-btn--ok' : ''}`} onClick={() => toggleFlag('enabled')} title={selected.enabled !== false ? 'Enabled (triggers active)' : 'Disabled'}>
@@ -1398,6 +1467,7 @@ function FlowEditor({ showSnackbar, models }) {
                         </div>
                     </>
                 )}
+                </>)}
             </div>
 
             <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
@@ -1406,8 +1476,8 @@ function FlowEditor({ showSnackbar, models }) {
                     <div onClick={() => setLeftDrawerOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 55 }} />
                 )}
                 {/* Left rail: automations + palette (slide-out drawer on mobile) */}
-                <div className="auto-rail" style={isMobile
-                    ? { position: 'fixed', top: 0, bottom: 0, left: 0, zIndex: 60, width: 'min(86vw, 320px)', background: 'var(--bg)', borderRight: '1px solid var(--rule)', display: 'flex', flexDirection: 'column', overflow: 'hidden', transform: leftDrawerOpen ? 'translateX(0)' : 'translateX(-100%)', transition: 'transform 0.28s ease', boxShadow: leftDrawerOpen ? '0 0 24px rgba(0,0,0,0.4)' : 'none' }
+                <div className="auto-rail" ref={railRef} role={isMobile ? 'dialog' : undefined} aria-label={isMobile ? 'Automations' : undefined} style={isMobile
+                    ? { position: 'fixed', top: 0, bottom: 0, left: 0, zIndex: 60, width: 'min(86vw, 320px)', background: 'var(--bg)', borderRight: '1px solid var(--rule)', display: 'flex', flexDirection: 'column', overflow: 'hidden', transform: leftDrawerOpen ? 'translateX(0)' : 'translateX(-100%)', transition: 'transform 0.28s ease, visibility 0.28s', visibility: leftDrawerOpen ? 'visible' : 'hidden', boxShadow: leftDrawerOpen ? '0 0 24px rgba(0,0,0,0.4)' : 'none' }
                     : { width: leftWidth, position: 'relative', borderRight: '1px solid var(--rule)', display: 'flex', flexDirection: 'column', flexShrink: 0, overflow: 'hidden' }}>
                     {!isMobile && <ResizeHandle side="right" onResizeStart={onLeftResizeStart} />}
                     <div style={{ padding: '12px 12px 11px', flexShrink: 0 }}>
@@ -1439,7 +1509,7 @@ function FlowEditor({ showSnackbar, models }) {
                             <span>Automations</span>
                             {automations.length > 0 && <span className="auto-rail__count">{automations.length}</span>}
                         </div>
-                        {automations.length === 0 && (
+                        {listLoaded && automations.length === 0 && (
                             <div style={{ fontSize: 11.5, color: 'var(--ink-3)', padding: '10px 8px', lineHeight: 1.5, textAlign: 'center' }}>
                                 No automations yet.<br />Create one or build with the model.
                             </div>
@@ -1473,7 +1543,7 @@ function FlowEditor({ showSnackbar, models }) {
                     {!selected ? (
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--ink-3)', fontSize: 13, textAlign: 'center', padding: 24 }}>
                             {isMobile
-                                ? 'Tap the menu (top-left) to pick an automation or create a new one.'
+                                ? <button className="auto-btn auto-btn--accent" onClick={() => setLeftDrawerOpen(true)}>Choose an automation</button>
                                 : 'Select an automation on the left, or create a new one to start building a workflow.'}
                         </div>
                     ) : (
@@ -1495,7 +1565,8 @@ function FlowEditor({ showSnackbar, models }) {
                             onNodesDelete={() => setDirty(true)}
                             nodeTypes={nodeTypes}
                             edgeTypes={edgeTypes}
-                            fitView
+                            fitView={!isMobile}
+                            minZoom={isMobile ? 0.2 : 0.5}
                             deleteKeyCode={['Backspace', 'Delete']}
                             zoomOnDoubleClick={false}
                             proOptions={{ hideAttribution: true }}
@@ -1520,11 +1591,17 @@ function FlowEditor({ showSnackbar, models }) {
                             ) : null}
                         </div>
                     )}
+                    {isMobile && selected && !assembling && !addMenu && (
+                        <button className="auto-addstep" onClick={() => setAddMenu({ x: 0, y: 0, step: true })}>
+                            <Plus size={18} /> Add step
+                        </button>
+                    )}
                     {addMenu && (
                         <NodePicker
+                            sheet={isMobile}
                             x={addMenu.x} y={addMenu.y}
                             items={palette}
-                            onPick={(item) => { addFromPalette(item, addMenu.flowPos || undefined); setAddMenu(null); }}
+                            onPick={(item) => { if (addMenu.step) addStep(item); else addFromPalette(item, addMenu.flowPos || undefined); setAddMenu(null); }}
                             onClose={() => setAddMenu(null)}
                         />
                     )}
@@ -1535,6 +1612,7 @@ function FlowEditor({ showSnackbar, models }) {
                     )}
                     {runResult && (
                         <div className="auto-runresult" style={{ position: 'absolute', bottom: 12, left: 12, right: 150, maxHeight: 140, overflow: 'auto', background: 'var(--surface)', border: `1px solid ${runResult.status === 'failed' ? 'var(--danger, #ef4444)' : 'var(--ok, #22c55e)'}`, borderRadius: 8, padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-2)' }}>
+                            {isMobile && <button className="auto-btn auto-btn--icon auto-btn--bare auto-runresult__x" onClick={() => setRunResult(null)} aria-label="Close result"><CloseIcon size={18} /></button>}
                             <strong style={{ color: runResult.status === 'failed' ? 'var(--danger, #ef4444)' : 'var(--ok, #22c55e)' }}>
                                 {runResult.status === 'failed' ? (runResult.error === 'Run cancelled' ? 'Stopped' : 'Failed') : 'Completed'}
                             </strong>
@@ -1587,6 +1665,7 @@ function FlowEditor({ showSnackbar, models }) {
                 const submit = () => (mode === 'build' ? buildAutomation() : previewEdit());
                 return (
                     <div className="ai-modal-backdrop" onClick={closeAssistant}>
+                        <PhoneLayer onClose={closeAssistant} />
                         <div className="ai-modal" onClick={(e) => e.stopPropagation()}>
                             <div className="ai-modal__head">
                                 <div className="ai-modal__tabs">
@@ -2138,10 +2217,11 @@ function CalendarPickerModal({ initialWeekly, initialRunAt, onSave, onClose }) {
     const weeklyEntries = Object.keys(weekly).map(k => Number(k)).sort((a, b) => a - b);
     return (
         <div className="cf-modal-backdrop" onMouseDown={onClose}>
+            <PhoneLayer onClose={onClose} />
             <div className="cf-modal" style={{ width: 820 }} onMouseDown={(e) => e.stopPropagation()}>
                 <div className="cf-modal__head">
                     <b>Calendar &amp; time picker</b>
-                    <button className="cf-chip__rm" onClick={onClose}>×</button>
+                    <button className="cf-chip__rm" onClick={onClose} aria-label="Close">×</button>
                 </div>
                 <div className="cf-modal__body cf-modal__body--split" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 0 }}>
                     {/* Recurring weekly */}
@@ -2775,8 +2855,9 @@ function ChipBuilder({ onClose, customChips, onSaved, notify }) {
     const fieldSugg = oneKind ? knownFieldsForKind(oneKind) : [];
     return (
         <div className="cf-modal-backdrop" onMouseDown={onClose}>
+            <PhoneLayer onClose={onClose} />
             <div className="cf-modal" onMouseDown={(e) => e.stopPropagation()}>
-                <div className="cf-modal__head"><b>Chip builder</b><button className="cf-chip__rm" onClick={onClose}>×</button></div>
+                <div className="cf-modal__head"><b>Chip builder</b><button className="cf-chip__rm" onClick={onClose} aria-label="Close">×</button></div>
                 <div className="cf-modal__body">
                     <div className="cf-modal__list">
                         <div className="cf-sec__label">Your chips</div>
@@ -2868,13 +2949,14 @@ function NodeConfig({ node, typeLabel, runningModels = [], lastRun, allOutputs =
 
     return (
         <DataTagsContext.Provider value={tagGroups}>
-        <div style={mobile
-            ? { position: 'fixed', inset: 0, zIndex: 60, width: '100%', overflowY: 'auto', padding: 12, background: 'var(--surface)' }
+        <div className={mobile ? 'auto-panel--phone' : undefined} role={mobile ? 'dialog' : undefined} aria-label={mobile ? 'Step settings' : undefined} style={mobile
+            ? { position: 'fixed', inset: 0, zIndex: 60, width: '100%', overflowY: 'auto', background: 'var(--surface)' }
             : { position: 'relative', width, borderLeft: '1px solid var(--rule)', flexShrink: 0, overflowY: 'auto', padding: 12, background: 'var(--surface)' }}>
             {!mobile && onResizeStart && <ResizeHandle onResizeStart={onResizeStart} />}
+            {mobile && <PhoneLayer onClose={onClose} />}
             <div className="auto-panel__head">
                 {mobile && (
-                    <button className="auto-btn auto-btn--icon auto-btn--sm" onClick={onClose} title="Close" style={{ flexShrink: 0 }}><CloseIcon size={15} /></button>
+                    <button className="auto-btn auto-btn--icon auto-btn--sm" onClick={onClose} aria-label="Back to the workflow" style={{ flexShrink: 0 }}><ArrowLeft size={20} /></button>
                 )}
                 <span className="auto-panel__icon" style={{ background: `color-mix(in oklab, var(--cat-${consoleCat(kind)}) 16%, transparent)`, color: `var(--cat-${consoleCat(kind)})` }}><HeadIcon size={16} strokeWidth={2} /></span>
                 <div style={{ minWidth: 0, flex: 1 }}>
@@ -3126,16 +3208,22 @@ const CONSOLE_RAIL = [
     { id: 'library', label: 'Library', Icon: Boxes },
 ];
 
-function AutoIconRail({ screen, setScreen }) {
+function AutoIconRail({ screen, setScreen, onChat }) {
     return (
         <nav className="auto-iconrail">
             <div className="auto-iconrail__brand" title="Automations">A</div>
+            {onChat && (
+                <button type="button" className="auto-iconrail__btn" onClick={onChat}>
+                    <ArrowLeft size={18} strokeWidth={1.8} /><span className="auto-iconrail__lbl">Chat</span>
+                </button>
+            )}
             {CONSOLE_RAIL.map(r => (
                 <button key={r.id} type="button"
                     className={`auto-iconrail__btn${screen === r.id ? ' is-active' : ''}`}
                     title={r.label} aria-label={r.label}
                     onClick={() => setScreen(r.id)}>
                     <r.Icon size={18} strokeWidth={1.8} />
+                    <span className="auto-iconrail__lbl">{r.label}</span>
                 </button>
             ))}
             <div className="auto-iconrail__sp" />
@@ -3315,6 +3403,7 @@ function RunsScreen({ automations = [], onOpenBuilder, confirm, notify }) {
             </div>
             {active && (
                 <div className="cf-modal-backdrop" onMouseDown={() => { setActive(null); setDetail(null); }}>
+                    <PhoneLayer onClose={() => { setActive(null); setDetail(null); }} />
                     <div className="auto-runmodal" onMouseDown={(e) => e.stopPropagation()}>
                         <div className="auto-runmodal__head">
                             <div className="auto-detid">{String(active.id).slice(0, 12)}</div>
@@ -3464,6 +3553,7 @@ function LibraryScreen({ groupedPalette = {}, categoryOrder = [], categoryLabel 
             </div>
             {pending && (
                 <div className="cf-modal-backdrop" onMouseDown={() => setPending(null)}>
+                    <PhoneLayer onClose={() => setPending(null)} />
                     <div className="auto-pickflow" onMouseDown={(e) => e.stopPropagation()}>
                         <div className="auto-pickflow__head">Add “{pending.label}” to…</div>
                         <div className="auto-pickflow__list">
@@ -3529,6 +3619,7 @@ function NodeBuilderModal({ base, onClose, onSaved, notify }) {
     const defaultsEntries = preview && preview.defaults ? Object.entries(preview.defaults) : [];
     return (
         <div className="cf-modal-backdrop" onMouseDown={onClose}>
+            <PhoneLayer onClose={onClose} />
             <div className="auto-nbmodal" onMouseDown={(e) => e.stopPropagation()}>
                 <div className="auto-nbmodal__head">
                     <span className="auto-nbmodal__title">{isEdit ? `Edit “${base.name}”` : 'Build a node'}</span>
@@ -3574,19 +3665,34 @@ function NodeBuilderModal({ base, onClose, onSaved, notify }) {
 
 // Searchable "+" popup shown when the canvas is clicked — pick a node to drop
 // at that position. Fixed-positioned at the click point, clamped to viewport.
-function NodePicker({ x, y, items = [], onPick, onClose }) {
+function NodePicker({ x, y, items = [], onPick, onClose, sheet = false }) {
     const [q, setQ] = useState('');
     const inputRef = useRef(null);
     useEffect(() => {
+        if (sheet) return undefined; // the sheet handles closing, and focus would open the keyboard
         const t = setTimeout(() => { try { inputRef.current && inputRef.current.focus(); } catch (_) {} }, 0);
         const onKey = (e) => { if (e.key === 'Escape') onClose(); };
         window.addEventListener('keydown', onKey);
         return () => { clearTimeout(t); window.removeEventListener('keydown', onKey); };
-    }, [onClose]);
+    }, [onClose, sheet]);
     const query = q.trim().toLowerCase();
     const filtered = items.filter(it => !query || (`${it.label} ${it.description || ''}`).toLowerCase().includes(query));
     const left = Math.max(8, Math.min(x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 268));
     const top = Math.max(8, Math.min(y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 372));
+    if (sheet) {
+        return (
+            <Sheet open onClose={onClose} title="Add a step">
+                <input className="auto-stepsearch" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search steps…" aria-label="Search steps" />
+                {filtered.length === 0 && <div className="auto-addmenu__empty">No steps match.</div>}
+                {filtered.map(it => (
+                    <button key={it.key} type="button" className="sheet-item auto-stepitem" onClick={() => onPick(it)}>
+                        <i className={`auto-addmenu__dot cc-${consoleCat(it.kind)}`} />
+                        <span>{it.label}{it.description && <small>{it.description}</small>}</span>
+                    </button>
+                ))}
+            </Sheet>
+        );
+    }
     return (
         <>
             <div className="auto-addmenu-backdrop" onMouseDown={onClose} />

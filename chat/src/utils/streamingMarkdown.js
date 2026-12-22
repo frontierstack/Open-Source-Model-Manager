@@ -72,3 +72,37 @@ export function completeStreamingMarkdown(text) {
     lines[last] = line;
     return lines.join('\n');
 }
+
+/**
+ * Cut a growing reply into top-level blocks, so finished ones keep their
+ * rendered output and only the last is parsed again on each frame. A cut is
+ * made only before an unindented heading or paragraph that follows a blank
+ * line, outside code fences, $$ blocks and raw HTML: the places where Markdown
+ * itself always starts a new block.
+ */
+const BLOCK_START_RE = /^(#{1,6} |\*\*|(?!\d+[.)]\s)[\p{L}\p{N}"'“‘(`_])/u;
+export function splitTopLevelBlocks(md) {
+    if (!md || md.length < 400 || /<(pre|script|style|details|table|div)\b|<!--/i.test(md)) return [md];
+    const parts = [];
+    let start = 0, pos = 0, blank = false, fence = '', inMath = false;
+    while (pos < md.length) {
+        let end = md.indexOf('\n', pos);
+        if (end < 0) end = md.length;
+        const line = md.slice(pos, end);
+        const open = /^\s*(`{3,}|~{3,})/.exec(line);
+        if (fence) {
+            if (open && open[1][0] === fence[0] && open[1].length >= fence.length && !line.slice(open[0].length).trim()) fence = '';
+        } else {
+            if (blank && !inMath && pos > start && BLOCK_START_RE.test(line)) {
+                parts.push(md.slice(start, pos));
+                start = pos;
+            }
+            if (open) fence = open[1];
+            else if ((line.match(/\$\$/g) || []).length % 2) inMath = !inMath;
+        }
+        blank = !line.trim();
+        pos = end + 1;
+    }
+    parts.push(md.slice(start));
+    return parts;
+}

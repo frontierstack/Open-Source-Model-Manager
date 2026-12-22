@@ -1,25 +1,10 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { X, FileText, Image as ImageIcon, FileCode, FileSpreadsheet, FileArchive, Mail, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { Highlight, themes } from 'prism-react-renderer';
 import MessageContent from './MessageContent';
 import { useChatStore } from '../../stores/useChatStore';
-
-// Single source of truth for "is this attachment worth opening a modal
-// for?" — exported so the composer chips and persisted-message chips
-// agree. Archives are deliberately excluded: their `content` is a tool
-// instruction marker ("Call extract_archive with archiveId=…"), not
-// user-visible content. Any other type with text content (txt, md,
-// code, csv, json, email, etc.) qualifies.
-export function isAttachmentPreviewable(att) {
-    if (!att) return false;
-    if (att.type === 'archive') return false;
-    return !!(
-        att.content ||
-        att.dataUrl ||
-        att.attachmentId ||
-        (Array.isArray(att.sheets) && att.sheets.length > 0)
-    );
-}
+import { useOverlay } from '../../utils/overlay';
 
 // Human-readable byte size for the preview header. Bytes < 1KB stay raw,
 // otherwise append a KB/MB approximation.
@@ -67,18 +52,15 @@ function isCsv(filename) {
 // Backdrop + centered card. Reuses the same z-index / animation pattern
 // ConfirmDialog.jsx uses so layered modals don't fight over stacking.
 export default function FilePreviewModal({ attachment, onClose }) {
-    // Disable body scroll while open and bind Escape to close.
+    const dlgRef = useRef(null);
+    useOverlay(!!attachment, onClose, dlgRef);
+    // Disable body scroll while open.
     useEffect(() => {
         if (!attachment) return;
         const prevOverflow = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
-        const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-        window.addEventListener('keydown', onKey);
-        return () => {
-            document.body.style.overflow = prevOverflow;
-            window.removeEventListener('keydown', onKey);
-        };
-    }, [attachment, onClose]);
+        return () => { document.body.style.overflow = prevOverflow; };
+    }, [attachment]);
 
     if (!attachment) return null;
 
@@ -91,18 +73,19 @@ export default function FilePreviewModal({ attachment, onClose }) {
     if (typeof sheetCount === 'number') headerMeta.push(`${sheetCount} sheet${sheetCount === 1 ? '' : 's'}`);
     if (typeof estimatedTokens === 'number') headerMeta.push(`~${estimatedTokens.toLocaleString()} tokens`);
 
-    return (
+    return createPortal(
         <>
             <div
                 className="dlg-backdrop z-[9998] animate-in"
                 onClick={onClose}
             />
-            <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
+            <div className="dlg-stage fixed inset-0 z-[9999] flex items-center justify-center p-4">
                 <div
+                    ref={dlgRef}
                     role="dialog"
                     aria-modal="true"
                     aria-label={filename ? `Preview of ${filename}` : 'File preview'}
-                    className="dlg w-full max-w-5xl animate-scale-in"
+                    className="dlg preview-dlg w-full max-w-5xl animate-scale-in"
                     style={{ maxHeight: '90vh' }}
                     onClick={(e) => e.stopPropagation()}
                 >
@@ -134,7 +117,8 @@ export default function FilePreviewModal({ attachment, onClose }) {
                     </div>
                 </div>
             </div>
-        </>
+        </>,
+        document.body,
     );
 }
 

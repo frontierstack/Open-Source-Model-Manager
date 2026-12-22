@@ -18,8 +18,10 @@ import {
     Workflow,
     MoreHorizontal,
 } from 'lucide-react';
+import Sheet from '../Sheet';
 import { useConfirm } from '../ConfirmDialog';
 import { useChatStore } from '../../stores/useChatStore';
+import { usePhone, useMediaQuery, useOverlay, TOUCH_QUERY } from '../../utils/overlay';
 
 /**
  * ChatSidebar — workspace-style sidebar with user-defined folders.
@@ -57,10 +59,43 @@ export default function ChatSidebar({
     const [editingFolderId, setEditingFolderId] = useState(null);
     const [editingFolderName, setEditingFolderName] = useState('');
     const [moveMenuConvId, setMoveMenuConvId] = useState(null);
-    // Touch screens: the per-row action strip is hidden until this row's
-    // "more" button is tapped (four always-visible icons squeezed every
-    // title to ~14 characters on a phone).
-    const [rowActionsOpenId, setRowActionsOpenId] = useState(null);
+    // Phones: one "more" button per row opens a sheet with the row's actions
+    // (four icons squeezed every title to ~14 characters).
+    const phone = usePhone();
+    const touchRows = useMediaQuery(TOUCH_QUERY) || phone;
+    const [rowSheet, setRowSheet] = useState(null); // { kind: 'chat'|'folder', id, moving? }
+    const drawerRef = useRef(null);
+    const drawerOpen = phone && !!isMobileOpen;
+    useOverlay(drawerOpen, onMobileClose, drawerRef);
+    // The drawer's content mounts on its first opening and then stays, so the
+    // search text and the scroll position survive closing it.
+    const [drawerUsed, setDrawerUsed] = useState(false);
+    useEffect(() => { if (drawerOpen) setDrawerUsed(true); }, [drawerOpen]);
+    const swipeRef = useRef(null);
+    const drawerSwipe = {
+        onTouchStart: (e) => { swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, on: false }; },
+        onTouchMove: (e) => {
+            const g = swipeRef.current;
+            if (!g || !drawerRef.current) return;
+            const dx = e.touches[0].clientX - g.x, dy = e.touches[0].clientY - g.y;
+            if (!g.on) {
+                if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { swipeRef.current = null; return; }
+                if (dx > -14) return;
+                g.on = true;
+                drawerRef.current.style.transition = 'none';
+            }
+            g.dx = Math.min(0, dx);
+            drawerRef.current.style.transform = `translateX(${g.dx}px)`;
+        },
+        onTouchEnd: () => {
+            const g = swipeRef.current;
+            swipeRef.current = null;
+            if (!g || !g.on || !drawerRef.current) return;
+            drawerRef.current.style.transition = 'transform 0.25s ease-out, visibility 0s';
+            if (g.dx < -70) { drawerRef.current.style.transform = 'translateX(-100%)'; onMobileClose?.(); }
+            else drawerRef.current.style.transform = 'translateX(0)';
+        },
+    };
     // Drag & drop: which drop target is currently being hovered.
     // `null` = none, a folder id = that folder, `'unassigned'` = unassigned bucket.
     const [dragOverTarget, setDragOverTarget] = useState(null);
@@ -91,7 +126,7 @@ export default function ChatSidebar({
     }, []);
 
     const handleStartEdit = (conv, e) => {
-        e.stopPropagation();
+        e?.stopPropagation();
         setEditingId(conv.id);
         setEditTitle(conv.title);
     };
@@ -109,7 +144,7 @@ export default function ChatSidebar({
     };
 
     const handleDelete = async (id, e) => {
-        e.stopPropagation();
+        e?.stopPropagation();
         const confirmed = await confirm({
             title: 'Delete Conversation',
             message: 'Are you sure you want to delete this conversation? This action cannot be undone.',
@@ -121,12 +156,11 @@ export default function ChatSidebar({
     };
 
     const handleToggleFavorite = (id, e) => {
-        e.stopPropagation();
+        e?.stopPropagation();
         onToggleFavorite?.(id);
     };
 
     const handleSelectConversation = (id) => {
-        setRowActionsOpenId(null);
         onSelectConversation(id);
         if (onMobileClose) onMobileClose();
     };
@@ -319,6 +353,7 @@ export default function ChatSidebar({
         };
     }, [conversations, searchQuery, folders, conversationFolderMap]);
 
+    const searching = !!searchQuery.trim();
     const dateGroupOrder = ['Today', 'Yesterday', 'This week', 'This month', 'Older'];
     const sortedFolders = useMemo(
         () => [...(folders || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
@@ -377,7 +412,6 @@ export default function ChatSidebar({
         const active = activeConversationId === conv.id;
         const isEditing = editingId === conv.id;
         const moveMenuOpen = moveMenuConvId === conv.id;
-        const rowActionsOpen = rowActionsOpenId === conv.id;
         const currentFolderId = conversationFolderMap?.[conv.id] || null;
         const isDragging = draggingConvId === conv.id;
         return (
@@ -393,7 +427,10 @@ export default function ChatSidebar({
                 aria-current={active ? 'true' : undefined}
                 style={{ opacity: isDragging ? 0.45 : 1 }}
                 className={`sb-row sidebar-chat-row${active ? ' is-active' : ''}`}
-                draggable={!isEditing}
+                // A long press would start a drag on a touch screen; it opens the
+                // row's actions there instead.
+                draggable={!isEditing && !touchRows}
+                onContextMenu={touchRows && !isEditing ? (e) => { e.preventDefault(); setRowSheet({ kind: 'chat', id: conv.id }); } : undefined}
                 onDragStart={handleChatDragStart(conv)}
                 onDragEnd={handleChatDragEnd}
             >
@@ -447,19 +484,19 @@ export default function ChatSidebar({
                                 }}
                             />
                         )}
-                        {/* Touch-only "more" toggle — reveals the action strip for THIS row */}
-                        <button
-                            type="button"
-                            className="ctl ctl-icon-sm sb-row-more"
-                            onClick={(e) => { e.stopPropagation(); setRowActionsOpenId(rowActionsOpen ? null : conv.id); if (rowActionsOpen) setMoveMenuConvId(null); }}
-                            aria-label={rowActionsOpen ? 'Hide conversation actions' : 'Conversation actions'}
-                            aria-expanded={rowActionsOpen}
-                            title="More"
-                        >
-                            {rowActionsOpen ? <X strokeWidth={2} /> : <MoreHorizontal strokeWidth={1.75} />}
-                        </button>
-                        {/* Hover actions */}
-                        <div className={`chat-row-actions${(moveMenuOpen || rowActionsOpen) ? ' is-open' : ''}`}>
+                        {touchRows ? (
+                            <button
+                                type="button"
+                                className="ctl sb-row-more"
+                                onClick={(e) => { e.stopPropagation(); setRowSheet({ kind: 'chat', id: conv.id }); }}
+                                onKeyDown={(e) => e.stopPropagation()}
+                                aria-label={`Actions for ${conv.title || 'New Conversation'}`}
+                                aria-haspopup="dialog"
+                            >
+                                <MoreHorizontal strokeWidth={1.75} />
+                            </button>
+                        ) : (
+                        <div className={`chat-row-actions${moveMenuOpen ? ' is-open' : ''}`}>
                             <button
                                 type="button"
                                 onClick={(e) => handleToggleFavorite(conv.id, e)}
@@ -566,6 +603,7 @@ export default function ChatSidebar({
                                 <Trash2 strokeWidth={1.75} />
                             </button>
                         </div>
+                        )}
                     </>
                 )}
             </div>
@@ -575,7 +613,7 @@ export default function ChatSidebar({
     // Generic group renderer for Favorites + Unassigned date sub-groups
     const renderSimpleGroup = (key, label, items, { icon: Icon = Folder, accent = false, indented = false } = {}) => {
         if (!items.length) return null;
-        const open = !collapsedGroups[key];
+        const open = searching || !collapsedGroups[key];
         return (
             <div key={key} style={{ marginBottom: 4, marginLeft: indented ? 8 : 0 }}>
                 <button
@@ -620,7 +658,10 @@ export default function ChatSidebar({
     const renderUserFolder = (folder) => {
         const items = folderBuckets[folder.id] || [];
         const key = `folder:${folder.id}`;
-        const open = collapsedGroups[key] === false;
+        // While searching, a folder with a match opens and one without hides:
+        // the match used to stay invisible inside a closed folder.
+        if (searching && !items.length && editingFolderId !== folder.id) return null;
+        const open = searching || collapsedGroups[key] === false;
         const Icon = open ? FolderOpen : Folder;
         const isRenaming = editingFolderId === folder.id;
         const isDropTarget = dragOverTarget === folder.id;
@@ -725,10 +766,21 @@ export default function ChatSidebar({
                                 overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                                 textAlign: 'left',
                             }}>{folder.name}</span>
-                            <span className="sb-count" style={{ paddingRight: 50 }}>{items.length}</span>
+                            <span className="sb-count" style={{ paddingRight: touchRows ? 44 : 50 }}>{items.length}</span>
                         </button>
                         {/* Rename + Delete — revealed on hover/focus so users
                             can delete a folder regardless of its contents. */}
+                        {touchRows ? (
+                            <button
+                                type="button"
+                                className="ctl sb-row-more sb-folder-more"
+                                onClick={(e) => { e.stopPropagation(); setRowSheet({ kind: 'folder', id: folder.id }); }}
+                                aria-label={`Actions for folder ${folder.name}`}
+                                aria-haspopup="dialog"
+                            >
+                                <MoreHorizontal strokeWidth={1.75} />
+                            </button>
+                        ) : (
                         <div className="folder-menu-trigger sb-folder-actions">
                             <button
                                 type="button"
@@ -755,6 +807,7 @@ export default function ChatSidebar({
                                 <Trash2 strokeWidth={1.75} />
                             </button>
                         </div>
+                        )}
                     </div>
                 )}
                 {open && !isRenaming && (
@@ -796,10 +849,10 @@ export default function ChatSidebar({
                         else if (onToggleCollapsed) onToggleCollapsed();
                     }}
                     className="ctl ctl-icon-md"
-                    title="Collapse sidebar"
-                    aria-label="Collapse sidebar"
+                    title={phone ? 'Close' : 'Collapse sidebar'}
+                    aria-label={phone ? 'Close menu' : 'Collapse sidebar'}
                 >
-                    <PanelLeftClose strokeWidth={1.75} />
+                    {phone ? <X strokeWidth={1.75} /> : <PanelLeftClose strokeWidth={1.75} />}
                 </button>
             </div>
 
@@ -907,6 +960,13 @@ export default function ChatSidebar({
                     </div>
                 )}
 
+                {searching && !favorites.length && !unassignedTotal
+                    && sortedFolders.every(f => !(folderBuckets[f.id] || []).length) && (
+                    <div style={{ padding: '28px 16px', textAlign: 'center', fontSize: 12.5, color: 'var(--ink-3)' }}>
+                        No chats match “{searchQuery.trim()}”
+                    </div>
+                )}
+
                 {/* Unassigned chats — flat list with plain date labels. Drop
                     target for "unassign from folder". */}
                 {unassignedTotal > 0 && (
@@ -961,54 +1021,111 @@ export default function ChatSidebar({
         </>
     );
 
-    return (
-        <>
-            {/* Mobile overlay */}
-            {isMobileOpen && (
-                <div
-                    className="fixed inset-0 z-40 md:hidden"
-                    style={{ background: 'color-mix(in oklab, var(--ink) 60%, transparent)', backdropFilter: 'blur(4px)' }}
-                    onClick={onMobileClose}
-                />
+    const sheetChat = rowSheet?.kind === 'chat' ? (conversations || []).find(c => c.id === rowSheet.id) : null;
+    const sheetFolder = rowSheet?.kind === 'folder' ? (folders || []).find(f => f.id === rowSheet.id) : null;
+    const closeSheet = () => setRowSheet(null);
+    const sheetItem = (Icon, label, onClick, { danger, active, keep } = {}) => (
+        <button
+            type="button"
+            className={`sheet-item${danger ? ' is-danger' : ''}${active ? ' is-active' : ''}`}
+            onClick={() => { if (!keep) closeSheet(); onClick(); }}
+        >
+            <Icon strokeWidth={1.75} style={active === 'star' ? { fill: 'currentColor' } : undefined} />
+            <span>{label}</span>
+            {active === true && <Check strokeWidth={2.25} />}
+        </button>
+    );
+    const rowSheetEl = (
+        <Sheet
+            open={!!(sheetChat || sheetFolder)}
+            onClose={closeSheet}
+            title={sheetChat
+                ? (rowSheet.moving ? 'Move to folder' : (sheetChat.title || 'New Conversation'))
+                : (sheetFolder?.name || '')}
+        >
+            {sheetChat && !rowSheet.moving && (
+                <>
+                    {sheetItem(Star, sheetChat.favorite ? 'Remove from favorites' : 'Add to favorites', () => handleToggleFavorite(sheetChat.id), { active: sheetChat.favorite && 'star' })}
+                    {sheetItem(FolderInput, 'Move to folder', () => setRowSheet({ ...rowSheet, moving: true }), { keep: true })}
+                    {sheetItem(Edit3, 'Rename', () => handleStartEdit(sheetChat))}
+                    {sheetItem(Trash2, 'Delete', () => handleDelete(sheetChat.id), { danger: true })}
+                </>
             )}
+            {sheetChat && rowSheet.moving && (
+                <>
+                    {sortedFolders.map(f => (
+                        <React.Fragment key={f.id}>
+                            {sheetItem(Folder, f.name, () => handleMoveToFolder(sheetChat.id, f.id), { active: conversationFolderMap?.[sheetChat.id] === f.id })}
+                        </React.Fragment>
+                    ))}
+                    {sheetItem(X, 'No folder', () => handleMoveToFolder(sheetChat.id, null), { active: !conversationFolderMap?.[sheetChat.id] })}
+                </>
+            )}
+            {sheetFolder && (
+                <>
+                    {sheetItem(Edit3, 'Rename', () => handleStartFolderRename(sheetFolder))}
+                    {sheetItem(Trash2, 'Delete', () => handleDeleteFolder(sheetFolder), { danger: true })}
+                </>
+            )}
+        </Sheet>
+    );
 
-            {/* Desktop sidebar — width animates for smooth collapse */}
-            <aside
-                className="hidden md:flex"
-                style={{
-                    ...aside,
-                    width: collapsedDesktop ? 0 : 268,
-                    borderRight: collapsedDesktop
-                        ? '1px solid transparent'
-                        : '1px solid var(--rule)',
-                }}
-                aria-hidden={collapsedDesktop}
-            >
-                <div style={asideInner}>
-                    {sidebarContent}
-                </div>
-            </aside>
+    if (phone) {
+        return (
+            <>
+                <div className={`sb-scrim${drawerOpen ? ' is-open' : ''}`} onClick={onMobileClose} />
+                <aside
+                    ref={drawerRef}
+                    className="sb-drawer"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Chats and folders"
+                    aria-hidden={!drawerOpen}
+                    style={{
+                        ...aside,
+                        width: 'min(86vw, 340px)',
+                        position: 'fixed', inset: '0 auto 0 0',
+                        zIndex: 50,
+                        borderRight: '1px solid var(--rule)',
+                        transform: drawerOpen ? 'translateX(0)' : 'translateX(-100%)',
+                        // Hidden once it has slid out: out of the tab order and
+                        // away from screen readers.
+                        visibility: drawerOpen ? 'visible' : 'hidden',
+                        transition: drawerOpen ? 'transform 0.25s ease-out, visibility 0s' : 'transform 0.25s ease-out, visibility 0s 0.25s',
+                        paddingTop: 'env(safe-area-inset-top)',
+                        paddingLeft: 'env(safe-area-inset-left)',
+                        paddingBottom: 'env(safe-area-inset-bottom)',
+                        boxShadow: drawerOpen ? '0 12px 40px rgba(0,0,0,0.35)' : 'none',
+                    }}
+                    {...drawerSwipe}
+                >
+                    <div style={{ ...asideInner, width: '100%', minWidth: 0 }}>
+                        {(drawerOpen || drawerUsed) && sidebarContent}
+                    </div>
+                </aside>
+                {rowSheetEl}
+            </>
+        );
+    }
 
-            {/* Mobile drawer */}
-            <aside
-                className="md:hidden"
-                style={{
-                    ...aside,
-                    width: 'min(86vw, 340px)',
-                    position: 'fixed', inset: '0 auto 0 0',
-                    zIndex: 50,
-                    borderRight: '1px solid var(--rule)',
-                    transform: isMobileOpen ? 'translateX(0)' : 'translateX(-100%)',
-                    transition: 'transform 0.3s ease-out',
-                    paddingTop: 'env(safe-area-inset-top)',
-                    paddingBottom: 'env(safe-area-inset-bottom)',
-                    boxShadow: isMobileOpen ? '0 12px 40px rgba(0,0,0,0.35)' : 'none',
-                }}
-            >
-                <div style={{ ...asideInner, width: '100%', minWidth: 0 }}>
-                    {sidebarContent}
-                </div>
-            </aside>
-        </>
+    return (
+        /* Desktop sidebar — width animates for smooth collapse */
+        <aside
+            className="flex"
+            style={{
+                ...aside,
+                width: collapsedDesktop ? 0 : 268,
+                borderRight: collapsedDesktop
+                    ? '1px solid transparent'
+                    : '1px solid var(--rule)',
+            }}
+            aria-hidden={collapsedDesktop}
+            {...(collapsedDesktop ? { inert: '' } : {})}
+        >
+            <div style={asideInner}>
+                {sidebarContent}
+            </div>
+            {rowSheetEl}
+        </aside>
     );
 }

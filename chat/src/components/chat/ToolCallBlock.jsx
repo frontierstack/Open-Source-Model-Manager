@@ -4,7 +4,7 @@ import { modelDisplayName } from '../../utils/modelDisplayName';
 import { Globe, Link as LinkIcon, Wrench, BookOpen, AlertCircle, ChevronDown, Check, Loader2, Shield, BarChart3, Image as ImageIcon, Film, Download, FileText, ArrowLeftRight } from 'lucide-react';
 import SearchSources from './SearchSources';
 import { ToolTile } from './ToolIconStack';
-import ChartBlock from './ChartBlock';
+import ChartBlock from './LazyChart';
 import ImageBlock from './ImageBlock';
 import VideoBlock from './VideoBlock';
 import ArtifactList from './ArtifactList';

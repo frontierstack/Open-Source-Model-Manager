@@ -6,6 +6,14 @@ module.exports = {
     output: {
         path: path.resolve(__dirname, 'public'),
         filename: 'bundle.js',
+        // Code loaded on demand. server.js stamps only bundle.js and styles.css
+        // with a version, so these carry a content hash; '/' because the app is
+        // also opened on deeper paths.
+        chunkFilename: 'chunks/[name].[contenthash:10].js',
+        publicPath: '/',
+        // Remove the previous build's chunks and nothing else: public/ also
+        // holds index.html and other files webpack does not write.
+        clean: { keep: (file) => !/^chunks[\\/]/.test(file) },
     },
     module: {
         rules: [
@@ -41,6 +49,7 @@ module.exports = {
     plugins: [
         new MiniCssExtractPlugin({
             filename: 'styles.css',
+            chunkFilename: 'chunks/[name].[contenthash:10].css',
         }),
     ],
     resolve: {

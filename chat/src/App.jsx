@@ -1,12 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { MessageSquare, Eye, EyeOff, Loader2 } from 'lucide-react';
 import ChatContainer from './components/chat/ChatContainer';
-import AutomationView from './components/automation/AutomationView';
+import { lazyPart } from './utils/lazyPart';
+import { matches, TOUCH_QUERY } from './utils/overlay';
 import { useChatStore, promptsFromApi } from './stores/useChatStore';
 import { ToastProvider, useShowSnackbar } from './components/Toast';
 import { ConfirmProvider } from './components/ConfirmDialog';
 import { loadGoogleFont } from './fontLoader';
 import { hydrateFromServer as hydratePreferencesFromServer, watchAndSync as watchPreferenceSync } from './serverPreferencesSync';
+
+const AutomationView = lazyPart(
+    () => import(/* webpackChunkName: "automations" */ './components/automation/AutomationView'),
+    <div className="flex-1 flex items-center justify-center" aria-busy="true"><Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--ink-4)' }} /></div>,
+);
 
 // Password Reset Form
 function PasswordResetForm({ onBack, onSuccess }) {
@@ -61,7 +67,7 @@ function PasswordResetForm({ onBack, onSuccess }) {
     };
 
     return (
-        <div className="min-h-screen flex items-center justify-center relative overflow-hidden" style={{ backgroundColor: 'var(--bg-primary)' }}>
+        <div className="auth-page min-h-screen flex items-center justify-center relative overflow-hidden" style={{ backgroundColor: 'var(--bg-primary)' }}>
             <div className="absolute top-[10%] left-[10%] w-[400px] h-[400px] rounded-full blur-[100px] pointer-events-none animate-pulse-subtle" style={{ backgroundColor: 'var(--accent-muted)' }} />
             <div className="absolute bottom-[10%] right-[10%] w-[350px] h-[350px] rounded-full blur-[100px] pointer-events-none animate-pulse-subtle" style={{ backgroundColor: 'var(--accent-muted)', opacity: 0.5 }} />
 
@@ -89,45 +95,46 @@ function PasswordResetForm({ onBack, onSuccess }) {
 
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <div>
-                            <label className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Username</label>
+                            <label htmlFor="reset-username" className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Username</label>
                             <input
                                 type="text"
                                 value={username}
                                 onChange={(e) => setUsername(e.target.value)}
                                 className="input-field w-full"
-                                placeholder="Enter your username"
+                                id="reset-username" autoComplete="username" placeholder="Enter your username"
                                 disabled={loading || success}
                                 autoFocus
                             />
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Email</label>
+                            <label htmlFor="reset-email" className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Email</label>
                             <input
                                 type="email"
                                 value={email}
                                 onChange={(e) => setEmail(e.target.value)}
                                 className="input-field w-full"
-                                placeholder="Enter your email"
+                                id="reset-email" autoComplete="email" placeholder="Enter your email"
                                 disabled={loading || success}
                             />
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Current Password</label>
+                            <label htmlFor="reset-current" className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Current Password</label>
                             <div className="relative">
                                 <input
                                     type={showCurrentPassword ? 'text' : 'password'}
                                     value={currentPassword}
                                     onChange={(e) => setCurrentPassword(e.target.value)}
                                     className="input-field w-full pr-12"
-                                    placeholder="Enter current password"
+                                    id="reset-current" autoComplete="current-password" placeholder="Enter current password"
                                     disabled={loading || success}
                                 />
                                 <button
                                     type="button"
                                     onClick={() => setShowCurrentPassword(!showCurrentPassword)}
-                                    className="absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
+                                    aria-label={showCurrentPassword ? 'Hide password' : 'Show password'}
+                                    className="pw-eye absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
                                     style={{ color: 'var(--text-tertiary)' }}
                                 >
                                     {showCurrentPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
@@ -136,20 +143,21 @@ function PasswordResetForm({ onBack, onSuccess }) {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>New Password</label>
+                            <label htmlFor="reset-new" className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>New Password</label>
                             <div className="relative">
                                 <input
                                     type={showNewPassword ? 'text' : 'password'}
                                     value={newPassword}
                                     onChange={(e) => setNewPassword(e.target.value)}
                                     className="input-field w-full pr-12"
-                                    placeholder="Enter new password (min 8 chars)"
+                                    id="reset-new" autoComplete="new-password" placeholder="Enter new password (min 8 chars)"
                                     disabled={loading || success}
                                 />
                                 <button
                                     type="button"
                                     onClick={() => setShowNewPassword(!showNewPassword)}
-                                    className="absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
+                                    aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                                    className="pw-eye absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
                                     style={{ color: 'var(--text-tertiary)' }}
                                 >
                                     {showNewPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
@@ -158,13 +166,13 @@ function PasswordResetForm({ onBack, onSuccess }) {
                         </div>
 
                         <div>
-                            <label className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Confirm New Password</label>
+                            <label htmlFor="reset-confirm" className="block text-sm font-medium mb-2" style={{ color: 'var(--text-secondary)' }}>Confirm New Password</label>
                             <input
                                 type="password"
                                 value={confirmPassword}
                                 onChange={(e) => setConfirmPassword(e.target.value)}
                                 className="input-field w-full"
-                                placeholder="Confirm new password"
+                                id="reset-confirm" autoComplete="new-password" placeholder="Confirm new password"
                                 disabled={loading || success}
                             />
                         </div>
@@ -212,7 +220,7 @@ function LoginForm({ onLogin, error, loading, onShowResetPassword }) {
     };
 
     return (
-        <div className="min-h-screen flex items-center justify-center relative overflow-hidden" style={{ backgroundColor: 'var(--bg-primary)' }}>
+        <div className="auth-page min-h-screen flex items-center justify-center relative overflow-hidden" style={{ backgroundColor: 'var(--bg-primary)' }}>
             {/* Animated gradient orbs */}
             <div className="absolute top-[10%] left-[10%] w-[400px] h-[400px] rounded-full blur-[100px] pointer-events-none animate-pulse-subtle" style={{ backgroundColor: 'var(--accent-muted)' }} />
             <div className="absolute bottom-[10%] right-[10%] w-[350px] h-[350px] rounded-full blur-[100px] pointer-events-none animate-pulse-subtle" style={{ backgroundColor: 'var(--accent-muted)', opacity: 0.5 }} />
@@ -275,7 +283,8 @@ function LoginForm({ onLogin, error, loading, onShowResetPassword }) {
                                 <button
                                     type="button"
                                     onClick={() => setShowPassword(!showPassword)}
-                                    className="absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
+                                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                                    className="pw-eye absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
                                     style={{ color: 'var(--text-tertiary)' }}
                                 >
                                     {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
@@ -351,6 +360,26 @@ function AppContent() {
         // Dynamically load Google Font when font family changes
         loadGoogleFont(fontFamily);
     }, [theme, settings?.fontSize, settings?.fontFamily]);
+
+    // Touch screens: keep the app inside what is really visible. iOS lays the
+    // keyboard over the page instead of shrinking it, which hid the composer.
+    useEffect(() => {
+        const vv = window.visualViewport;
+        if (!vv || !matches(TOUCH_QUERY)) return undefined;
+        const root = document.documentElement;
+        const fit = () => {
+            if (Math.abs(vv.scale - 1) > 0.02) return; // pinch zoom, not a keyboard
+            const tallest = Math.max(window.innerHeight, root.clientHeight);
+            root.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+            const typing = !!document.activeElement && document.activeElement.matches('input, textarea, [contenteditable]');
+            root.classList.toggle('kb-open', typing && (tallest - vv.height > 120 || vv.height < window.screen.height * 0.65));
+            if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
+        };
+        fit();
+        vv.addEventListener('resize', fit);
+        document.addEventListener('focusout', fit);
+        return () => { vv.removeEventListener('resize', fit); document.removeEventListener('focusout', fit); };
+    }, []);
 
     // Check authentication status on mount.
     //
@@ -558,7 +587,7 @@ function AppContent() {
 
     // Main interface — chat, or the full-screen automation editor.
     return (
-        <div className="h-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-primary)' }}>
+        <div className="app-shell flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-primary)' }}>
             {view === 'automation' ? (
                 <AutomationView showSnackbar={showSnackbar} models={models} />
             ) : (

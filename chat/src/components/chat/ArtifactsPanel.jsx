@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { X, Eye, Code, RefreshCw, Download, Share2, FileText, Maximize2, Minimize2, Play, Square, Loader2, AlertCircle } from 'lucide-react';
+import { X, Eye, Code, RefreshCw, Download, Share2, FileText, Maximize2, Minimize2, Play, Square, Loader2, AlertCircle, Copy, Check } from 'lucide-react';
+import { usePhone, useOverlay } from '../../utils/overlay';
 import CodeBlock from './CodeBlock';
 import { injectSandboxPreview } from '../../utils/sandboxPreview';
 import { codeFromToolCall, languageForTool, PREVIEWABLE_LANGS } from '../../utils/toolCodeArtifacts';
@@ -32,6 +33,9 @@ const FILE_LANG_BY_EXT = {
     xml: 'xml', svg: 'xml',
     png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image',
     pdf: 'pdf', zip: 'archive', tar: 'archive', gz: 'archive',
+    // Office files and databases: the panel used to print their raw bytes.
+    xlsx: 'document', xls: 'document', docx: 'document', doc: 'document', pptx: 'document', ppt: 'document',
+    db: 'document', sqlite: 'document', '7z': 'archive', rar: 'archive', xz: 'archive', tgz: 'archive',
     mp3: 'audio', wav: 'audio', mp4: 'video', webm: 'video',
 };
 export function langFromName(name) {
@@ -181,6 +185,11 @@ function fmtWhen(ts) {
 
 export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
     const [tab, setTab] = useState('preview');
+    // On a phone the panel is the whole screen: nothing to dock, detach or resize.
+    const phone = usePhone();
+    const panelRef = useRef(null);
+    useOverlay(!!open && phone, onClose, panelRef);
+    const [copied, setCopied] = useState(false);
 
     // --- Resize (docked) + detach (floating window) ----------------------
     // Self-contained, no ChatContainer changes: docked mode overrides the
@@ -195,7 +204,8 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
         const cap = Math.max(640, Math.round(window.innerWidth * 0.92));
         return Number.isFinite(v) ? Math.max(320, Math.min(v, cap)) : 640;
     });
-    const [detached, setDetached] = useState(() => localStorage.getItem('artifactsPanelDetached') === '1');
+    const [detachedPref, setDetached] = useState(() => localStorage.getItem('artifactsPanelDetached') === '1');
+    const detached = detachedPref && !phone;
     const [winPos, setWinPos] = useState(() => {
         try {
             const f = JSON.parse(localStorage.getItem('artifactsPanelFloat') || 'null');
@@ -208,7 +218,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
     const [dragging, setDragging] = useState(false);
 
     useEffect(() => { try { localStorage.setItem('artifactsPanelWidth', String(Math.round(docW))); } catch (_) {} }, [docW]);
-    useEffect(() => { try { localStorage.setItem('artifactsPanelDetached', detached ? '1' : '0'); } catch (_) {} }, [detached]);
+    useEffect(() => { try { localStorage.setItem('artifactsPanelDetached', detachedPref ? '1' : '0'); } catch (_) {} }, [detachedPref]);
     useEffect(() => { try { localStorage.setItem('artifactsPanelFloat', JSON.stringify(winPos)); } catch (_) {} }, [winPos]);
 
     // Generic pointer-drag: binds window listeners for one drag, restores
@@ -292,7 +302,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
         if (fileSources[active.id] && !fileSources[active.id].loading) return;
         // Skip binaries — Source tab shows a placeholder for image/pdf/archive.
         const lang = active.language;
-        if (['image', 'pdf', 'archive', 'audio', 'video'].includes(lang)) return;
+        if (['image', 'pdf', 'archive', 'document', 'audio', 'video'].includes(lang)) return;
         let cancelled = false;
         setFileSources(prev => ({ ...prev, [active.id]: { text: null, error: null, loading: true } }));
         fetch(active.url, { credentials: 'include' })
@@ -372,7 +382,23 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
         borderTop: '1px solid var(--rule)',
         background: 'var(--bg-2)',
     };
-    const primaryBtn = {};
+    const copyActive = async () => {
+        try {
+            let toCopy = active.source;
+            if (active.kind === 'file') {
+                const cached = fileSources[active.id];
+                toCopy = (cached && cached.text) || active.url || '';
+            }
+            await navigator.clipboard.writeText(toCopy);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+        } catch (e) { /* ignore */ }
+    };
+    const copyButton = (
+        <button className="ui-icon-btn" onClick={copyActive} aria-label={copied ? 'Copied' : 'Copy the source'}>
+            {copied ? <Check strokeWidth={2} /> : <Copy strokeWidth={1.75} />}
+        </button>
+    );
 
     return (
         <>
@@ -386,9 +412,14 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
             {dragging && (
                 <div style={{ position: 'fixed', inset: 0, zIndex: 200 }} />
             )}
-            <aside style={panelStyle} className="artifacts-panel">
+            <aside
+                ref={panelRef}
+                style={panelStyle}
+                className="artifacts-panel"
+                {...(phone ? { role: 'dialog', 'aria-modal': true, 'aria-label': 'Artifacts' } : {})}
+            >
             {/* Docked: left-edge resize handle */}
-            {!detached && (
+            {!detached && !phone && (
                 <div
                     onMouseDown={onDockResize}
                     title="Drag to resize"
@@ -398,12 +429,12 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                     }}
                 />
             )}
-            <div style={header}>
+            <div style={header} className="artifacts-head">
                 <div
                     style={{ flex: 1, minWidth: 0, cursor: detached ? 'move' : 'default' }}
                     onMouseDown={detached ? onFloatMove : undefined}
                 >
-                    <div style={{
+                    <div className="artifacts-kicker" style={{
                         fontSize: 10.5, '--fs': '10.5px', color: 'var(--ink-3)',
                         letterSpacing: '.06em', textTransform: 'uppercase', fontWeight: 600,
                     }}>
@@ -430,6 +461,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                         href={active.url + (active.url.includes('?') ? '&' : '?') + 'download=1'}
                         download={active.fileName || active.title}
                         title="Download"
+                        aria-label={`Download ${active.title}`}
                         onClick={(e) => {
                             e.preventDefault();
                             const dlUrl = active.url + (active.url.includes('?') ? '&' : '?') + 'download=1';
@@ -477,19 +509,22 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                             }, 0);
                         }}
                         title="Download"
+                        aria-label={`Download ${active.title}`}
                     >
                         <Download strokeWidth={1.75} />
                     </button>
                 ))}
-                <button
+                {active && phone && copyButton}
+                {!phone && <button
                     className="ui-icon-btn"
                     onClick={() => setDetached(d => !d)}
                     title={detached ? 'Dock to side' : 'Detach — float anywhere'}
+                    aria-label={detached ? 'Dock to side' : 'Detach the panel'}
                 >
                     {detached
                         ? <Minimize2 strokeWidth={1.75} />
                         : <Maximize2 strokeWidth={1.75} />}
-                </button>
+                </button>}
                 <button
                     className="ui-icon-btn ui-icon-btn-lg"
                     onClick={onClose}
@@ -500,7 +535,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                 </button>
             </div>
 
-            <div style={tabs}>
+            <div style={tabs} className="artifacts-tabs">
                 <button style={tabBtn(tab === 'preview')} onClick={() => setTab('preview')}>
                     <Eye style={{ width: 13, height: 13 }} strokeWidth={1.75} />
                     <span>Preview</span>
@@ -513,7 +548,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                     <FileText style={{ width: 13, height: 13 }} strokeWidth={1.75} />
                     <span>All ({artifacts.length})</span>
                 </button>
-                <span style={version}>
+                <span style={version} className="artifacts-version">
                     {active
                         ? ((active.kind === 'file'
                             ? `${active.language || 'file'}${active.fileSize ? ' · ' + fmtBytes(active.fileSize) : ''}`
@@ -539,7 +574,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                 )}
             </div>
 
-            <div style={footer}>
+            {!phone && <div style={footer}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span style={{
                         width: 7, height: 7, borderRadius: '50%',
@@ -552,22 +587,13 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                 {active && (
                     <button
                         className="ui-btn ui-btn-sm ui-btn-primary"
-                        onClick={async () => {
-                            try {
-                                let toCopy = active.source;
-                                if (active.kind === 'file') {
-                                    const cached = fileSources[active.id];
-                                    toCopy = (cached && cached.text) || active.url || '';
-                                }
-                                await navigator.clipboard.writeText(toCopy);
-                            } catch (e) { /* ignore */ }
-                        }}
+                        onClick={copyActive}
                     >
                         <Share2 strokeWidth={1.75} />
-                        <span>Copy</span>
+                        <span>{copied ? 'Copied' : 'Copy'}</span>
                     </button>
                 )}
-            </div>
+            </div>}
             {/* Detached: bottom-right resize grip */}
             {detached && (
                 <div
@@ -853,7 +879,7 @@ function FilePreviewBody({ active, fileSource }) {
             />
         );
     }
-    if (lang === 'archive') {
+    if (lang === 'archive' || lang === 'document') {
         return (
             <div style={{
                 padding: '32px 24px', display: 'flex', flexDirection: 'column',
@@ -861,7 +887,7 @@ function FilePreviewBody({ active, fileSource }) {
             }}>
                 <FileText style={{ width: 40, height: 40, color: 'var(--ink-4)' }} strokeWidth={1.25} />
                 <div style={{ fontSize: 13, '--fs': '13px', color: 'var(--ink-2)' }}>
-                    Archive — no inline preview.
+                    {lang === 'archive' ? 'Archive — no inline preview.' : 'No inline preview for this kind of file.'}
                 </div>
                 <a href={active.url} target="_blank" rel="noopener noreferrer"
                    style={{ fontSize: 12, '--fs': '12px', color: 'var(--accent)', textDecoration: 'underline' }}>
@@ -902,7 +928,7 @@ function FileSourceBody({ active, fileSource }) {
         return <pre style={preStyle}>{active.source}</pre>;
     }
     const lang = active.language;
-    if (['image', 'pdf', 'archive', 'audio', 'video'].includes(lang)) {
+    if (['image', 'pdf', 'archive', 'document', 'audio', 'video'].includes(lang)) {
         return (
             <div style={{ padding: 24, color: 'var(--ink-3)', fontSize: 12.5, '--fs': '12.5px' }}>
                 Binary file — no source view. Use Preview or open in a new tab.

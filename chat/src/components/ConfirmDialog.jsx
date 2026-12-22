@@ -1,11 +1,14 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
+import { useOverlay } from '../utils/overlay';
 
 // Confirm Dialog Context
 const ConfirmContext = createContext(null);
 
 // Confirmation Dialog Component
 function ConfirmDialogModal({ config, onConfirm, onCancel }) {
+    const ref = useRef(null);
+    useOverlay(!!config, onCancel, ref);
     if (!config) return null;
 
     const {
@@ -34,8 +37,9 @@ function ConfirmDialogModal({ config, onConfirm, onCancel }) {
             />
 
             {/* Dialog */}
-            <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4">
+            <div className="confirm-stage fixed inset-0 z-[9999] flex items-center justify-center p-4">
                 <div
+                    ref={ref}
                     role="dialog"
                     aria-modal="true"
                     aria-labelledby="confirm-dlg-title"

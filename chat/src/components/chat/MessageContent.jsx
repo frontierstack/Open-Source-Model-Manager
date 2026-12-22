@@ -15,11 +15,8 @@ function MarkdownImage({ src, alt }) {
 }
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 import rehypeWordTags from '../../utils/rehypeWordTags';
-import { completeStreamingMarkdown } from '../../utils/streamingMarkdown';
-import 'katex/dist/katex.min.css';
+import { completeStreamingMarkdown, splitTopLevelBlocks } from '../../utils/streamingMarkdown';
 import CodeBlock from './CodeBlock';
 import CodePreviewBlock from './CodePreviewBlock';
 import { InlineVideoLink, videoDescriptorFromUrl } from './VideoBlock';
@@ -180,15 +177,34 @@ const markdownComponents = { ...sharedMarkdownComponents, code: makeCodeComponen
 // renders it via KaTeX. Models emit chemistry like $\text{C}_{16}\text{H}_8...$
 // and physics/units like $466.36 \text{ g/mol}$ — without these plugins the raw
 // `$...$` syntax leaks through and reads as gibberish.
-const remarkPlugins = [remarkGfm, remarkMath];
-// strict:false → ignore unknown LaTeX commands instead of dropping a hard
-// "ParseError" in red across the page; output:'html' keeps the DOM small
-// (no MathML twin tree we don't display).
-const rehypeKatexPlugin = [rehypeKatex, { strict: false, output: 'html', throwOnError: false }];
+// KaTeX is 280 KB and few messages hold math, so both plugins load with the
+// first message that does; until then its text shows as typed.
+const MATH_RE = /(^|[^\\])\$|(```|~~~)\s*math\b/;
+let math = null;
+let mathLoading = null;
+const loadMath = () => {
+    if (!mathLoading) {
+        mathLoading = import(/* webpackChunkName: "math" */ '../../utils/mathPlugins')
+            .then(m => { math = m.default; })
+            .catch(() => { mathLoading = null; });
+    }
+    return mathLoading;
+};
 // Word-tagging runs ONLY on the finalized message — mid-stream a half-typed
 // token would tag wrong (an IP or keyword completes token by token).
-const rehypePluginsStreaming = [rehypeKatexPlugin];
-const rehypePluginsFinal = [rehypeKatexPlugin, rehypeWordTags];
+const remarkPlain = [remarkGfm];
+const rehypePlain = [];
+const rehypePlainFinal = [rehypeWordTags];
+let remarkMathSet, rehypeMathSet, rehypeMathFinal; // same objects on every render
+const pluginsFor = (withMath, isStreaming) => {
+    if (!withMath || !math) return [remarkPlain, isStreaming ? rehypePlain : rehypePlainFinal];
+    if (!remarkMathSet) {
+        remarkMathSet = [remarkGfm, math.remark];
+        rehypeMathSet = [math.rehype];
+        rehypeMathFinal = [math.rehype, rehypeWordTags];
+    }
+    return [remarkMathSet, isStreaming ? rehypeMathSet : rehypeMathFinal];
+};
 
 // Currency vs math. remark-math treats single `$...$` as inline math, so a reply
 // like "it's $289.99 (Amazon) ... or $275.49 used" gets the two `$` paired and
@@ -212,7 +228,24 @@ function escapeCurrency(md) {
     )).join('');
 }
 
+// One finished block of a reply that is still being written.
+const StreamedBlock = React.memo(function StreamedBlock({ text, remarkPlugins, rehypePlugins }) {
+    return (
+        <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={streamingMarkdownComponents}>
+            {text}
+        </ReactMarkdown>
+    );
+});
+
 export default React.memo(function MessageContent({ content, isStreaming }) {
+    const [, mathReady] = React.useState(false);
+    const hasMath = !!content && content.includes('$') ? MATH_RE.test(escapeCurrency(content)) : MATH_RE.test(content || '');
+    React.useEffect(() => {
+        if (!hasMath || math) return undefined;
+        let on = true;
+        loadMath().then(() => { if (on && math) mathReady(true); });
+        return () => { on = false; };
+    }, [hasMath]);
     if (!content) return null;
 
     // Render markdown for BOTH the in-progress stream and the finalized
@@ -248,12 +281,22 @@ export default React.memo(function MessageContent({ content, isStreaming }) {
     // so the answer renders formatted as it is built, not as raw symbols.
     const tail = isStreaming ? completeStreamingMarkdown(fenced) : fenced;
     const processed = escapeCurrency(tail.replace(/<br\s*\/?>/gi, '  \n'));
+    const [remarkPlugins, rehypePlugins] = pluginsFor(hasMath, isStreaming);
+    if (isStreaming) {
+        return (
+            <div className="markdown-content">
+                {splitTopLevelBlocks(processed).map((text, i) => (
+                    <StreamedBlock key={i} text={text} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} />
+                ))}
+            </div>
+        );
+    }
     return (
         <div className="markdown-content">
             <ReactMarkdown
                 remarkPlugins={remarkPlugins}
-                rehypePlugins={isStreaming ? rehypePluginsStreaming : rehypePluginsFinal}
-                components={isStreaming ? streamingMarkdownComponents : markdownComponents}
+                rehypePlugins={rehypePlugins}
+                components={markdownComponents}
             >
                 {processed}
             </ReactMarkdown>

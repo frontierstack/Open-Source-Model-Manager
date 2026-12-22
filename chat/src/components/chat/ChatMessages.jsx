@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquare } from 'lucide-react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { MessageSquare, ArrowDown } from 'lucide-react';
 import ChatMessage from './ChatMessage';
 import { useChatStore } from '../../stores/useChatStore';
+import { usePhone } from '../../utils/overlay';
 
 /**
  * StreamingMessage — reads streaming content directly from the Zustand store
@@ -292,10 +293,16 @@ const ChatMessages = React.memo(function ChatMessages({
     messageBorderStrength = 10,
     header,
     onOpenArtifacts,
+    conversationId,
 }) {
     const messagesEndRef = useRef(null);
     const containerRef = useRef(null);
+    const columnRef = useRef(null);
     const [userHasScrolled, setUserHasScrolled] = useState(false);
+    const phone = usePhone();
+    const [awayFromEnd, setAwayFromEnd] = useState(false);
+    const landUntilRef = useRef(0);   // a chat just opened: hold its end in view until then
+    const followRef = useRef(false);  // "Latest" was tapped while a reply streams
     const prevMessagesLengthRef = useRef(messages.length);
     const prevStreamingRef = useRef(isStreaming);
 
@@ -305,7 +312,41 @@ const ChatMessages = React.memo(function ChatMessages({
         const { scrollTop, scrollHeight, clientHeight } = containerRef.current;
         const isNearBottom = scrollHeight - scrollTop - clientHeight < 100;
         setUserHasScrolled(!isNearBottom);
+        if (phone) setAwayFromEnd(scrollHeight - scrollTop - clientHeight > 320);
     };
+    const toEnd = () => { const el = containerRef.current; if (el) el.scrollTop = el.scrollHeight; };
+    const letGo = () => { landUntilRef.current = 0; followRef.current = false; };
+
+    // Opening a chat lands on its latest message. Nothing did this before: two
+    // chats of equal length kept the old scroll offset, and a scrolled-up one
+    // passed its "user has scrolled" state on to the next.
+    const shownChatRef = useRef(null);
+    useLayoutEffect(() => {
+        if (shownChatRef.current !== conversationId) {
+            shownChatRef.current = conversationId;
+            followRef.current = false;
+            landUntilRef.current = Date.now() + 2500;
+            setUserHasScrolled(false);
+            setAwayFromEnd(false);
+        }
+        if (Date.now() < landUntilRef.current && !isStreaming) toEnd();
+    }, [conversationId, messages]);
+
+    // Late layout (pictures, charts, off-screen messages getting their real
+    // height) must not push the end away again.
+    useEffect(() => {
+        const col = columnRef.current;
+        if (!col || typeof ResizeObserver === 'undefined') return undefined;
+        const ro = new ResizeObserver(() => {
+            if ((Date.now() < landUntilRef.current && !isStreaming) || followRef.current) toEnd();
+            else if (phone && containerRef.current) {
+                const { scrollTop, scrollHeight, clientHeight } = containerRef.current;
+                setAwayFromEnd(scrollHeight - scrollTop - clientHeight > 320);
+            }
+        });
+        ro.observe(col);
+        return () => ro.disconnect();
+    }, [phone, isStreaming, conversationId, messages.length > 0]);
 
     // Auto-scroll only when:
     // 1. New message is added (messages.length increases)
@@ -315,7 +356,7 @@ const ChatMessages = React.memo(function ChatMessages({
         const messagesLengthChanged = messages.length !== prevMessagesLengthRef.current;
         const streamingJustStarted = isStreaming && !prevStreamingRef.current;
 
-        if ((messagesLengthChanged || streamingJustStarted) && !userHasScrolled) {
+        if ((messagesLengthChanged || streamingJustStarted) && !userHasScrolled && (isStreaming || Date.now() >= landUntilRef.current)) {
             if (messagesEndRef.current) {
                 messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
             }
@@ -329,6 +370,7 @@ const ChatMessages = React.memo(function ChatMessages({
     useEffect(() => {
         if (!isStreaming) {
             setUserHasScrolled(false);
+            followRef.current = false;
         }
     }, [isStreaming]);
 
@@ -340,15 +382,18 @@ const ChatMessages = React.memo(function ChatMessages({
     // Get chat style class
     const chatStyleClass = chatStyle && chatStyle !== 'default' ? `chat-style-${chatStyle}` : '';
 
-    return (
+    const list = (
         <div
             ref={containerRef}
             onScroll={handleScroll}
+            onWheel={letGo}
+            onTouchMove={letGo}
+            onPointerDown={letGo}
             className={`flex-1 overflow-y-auto ${chatStyleClass}`}
             style={{ '--message-border-opacity': (messageBorderStrength || 10) / 100 }}
         >
             {/* Design-spec column: max-width 800, padding 28/28/8 (reduced on mobile) */}
-            <div className="messages-column" style={{
+            <div ref={columnRef} className={`messages-column${messages.length > 30 ? ' is-long' : ''}`} style={{
                 maxWidth: 800,
                 width: '100%',
                 margin: '0 auto',
@@ -375,7 +420,9 @@ const ChatMessages = React.memo(function ChatMessages({
                     review={message.review}
                     searchResults={message.searchResults}
                     onContinue={onContinue}
-                    isLoading={isLoading}
+                    // Only a cut-off reply shows a button that depends on it; passed
+                    // to all, every send re-rendered every message.
+                    isLoading={(message.needsContinuation || message.isPartial) ? isLoading : false}
                     onOpenArtifacts={onOpenArtifacts}
                 />
             ))}
@@ -388,6 +435,22 @@ const ChatMessages = React.memo(function ChatMessages({
 
             <div ref={messagesEndRef} />
             </div>
+        </div>
+    );
+    if (!phone) return list;
+    return (
+        <div className="messages-stage">
+            {list}
+            {awayFromEnd && (
+                <button
+                    type="button"
+                    className="jump-latest"
+                    onClick={() => { followRef.current = !!isStreaming; toEnd(); }}
+                    aria-label="Jump to the latest message"
+                >
+                    <ArrowDown strokeWidth={2} /><span>Latest</span>
+                </button>
+            )}
         </div>
     );
 });

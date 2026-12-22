@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
+import { useOverlay } from '../../utils/overlay';
 import {
     Plus, Save, Trash2, Edit3, MessageSquare, FileCode2, Upload, ClipboardPaste, Eye, X,
     AlertTriangle, ChevronDown, ChevronRight, ArrowDownToLine, Wrench,
@@ -43,13 +44,10 @@ function strictCopy(info, strict) {
 }
 
 function TemplatePreview({ html, name, onClose }) {
-    useEffect(() => {
-        const onKey = (e) => { if (e.key === 'Escape') onClose(); };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [onClose]);
+    const ref = useRef(null);
+    useOverlay(true, onClose, ref);
     return createPortal(
-        <div className="tpl-preview" role="dialog" aria-label="Template preview" onClick={onClose}>
+        <div ref={ref} className="tpl-preview" role="dialog" aria-modal="true" aria-label="Template preview" onClick={onClose}>
             <div className="tpl-preview-panel" onClick={(e) => e.stopPropagation()}>
                 <div className="tpl-preview-head">
                     <FileCode2 />
@@ -240,7 +238,7 @@ function TemplateSlot({ template, onChange, promptName }) {
     );
 }
 
-function PromptEditor({ prompt, onSave, onCancel }) {
+function PromptEditor({ prompt, onSave, onCancel, dirtyRef }) {
     const [name, setName] = useState(prompt ? prompt.name || '' : '');
     const [content, setContent] = useState(prompt ? prompt.content || '' : '');
     const [template, setTemplate] = useState(prompt && prompt.template && prompt.template.code ? { name: prompt.template.name || '', code: prompt.template.code, strict: prompt.template.strict !== false } : null);
@@ -281,6 +279,15 @@ function PromptEditor({ prompt, onSave, onCancel }) {
             });
         } finally { setSaving(false); }
     };
+
+    const had = (prompt && prompt.template && prompt.template.code) || '';
+    const dirty = name !== ((prompt && prompt.name) || '') || content !== ((prompt && prompt.content) || '')
+        || ((template && template.code) || '') !== had
+        || (!!had && !!template && template.strict !== (prompt.template.strict !== false));
+    useEffect(() => { if (dirtyRef) dirtyRef.current = dirty; }, [dirty, dirtyRef]);
+    useEffect(() => () => { if (dirtyRef) dirtyRef.current = false; }, [dirtyRef]);
+    // Escape / back returns to the list of prompts first.
+    useOverlay(true, onCancel, null);
 
     const tokens = Math.round(content.length / 3.6);
     return (
@@ -328,7 +335,7 @@ function PromptEditor({ prompt, onSave, onCancel }) {
     );
 }
 
-export default function PromptsTab({ prompts, selectedId, onSelect, onSave, onDelete }) {
+export default function PromptsTab({ prompts, selectedId, onSelect, onSave, onDelete, dirtyRef, confirmLeave }) {
     // null = the list; 'new' = a new prompt; otherwise the prompt being edited.
     const [editing, setEditing] = useState(null);
     const list = Array.isArray(prompts) ? prompts : [];
@@ -338,7 +345,8 @@ export default function PromptsTab({ prompts, selectedId, onSelect, onSave, onDe
             <PromptEditor
                 key={editing === 'new' ? 'new' : editing.id}
                 prompt={editing === 'new' ? null : editing}
-                onCancel={() => setEditing(null)}
+                dirtyRef={dirtyRef}
+                onCancel={() => (confirmLeave ? confirmLeave(() => setEditing(null)) : setEditing(null))}
                 onSave={async (data) => { const ok = await onSave(data); if (ok !== false) setEditing(null); }}
             />
         );
@@ -373,9 +381,9 @@ export default function PromptsTab({ prompts, selectedId, onSelect, onSave, onDe
                                 </div>
                                 {prompt.content && <p className="set-prompt-preview">{prompt.content.substring(0, 80)}{prompt.content.length > 80 ? '…' : ''}</p>}
                             </div>
-                            <div className="flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ml-2" style={{ marginTop: -2 }}>
-                                <button onClick={() => setEditing(prompt)} className="ui-icon-btn" title="Edit"><Edit3 /></button>
-                                <button onClick={() => onDelete(prompt.id)} className="ui-icon-btn is-danger" title="Delete"><Trash2 /></button>
+                            <div className="set-prompt-actions flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ml-2" style={{ marginTop: -2 }}>
+                                <button onClick={() => setEditing(prompt)} className="ui-icon-btn" title="Edit" aria-label={`Edit ${prompt.name || prompt.id}`}><Edit3 /></button>
+                                <button onClick={() => onDelete(prompt.id)} className="ui-icon-btn is-danger" title="Delete" aria-label={`Delete ${prompt.name || prompt.id}`}><Trash2 /></button>
                             </div>
                         </div>
                     );
