@@ -679,12 +679,11 @@ function urlBlockReason(urlString) {
     // apply; private LAN / loopback / docker-host are permitted.
     if (allowInternalNetwork()) return null;
     if (['localhost', '127.0.0.1', '::1', '0.0.0.0', 'host.docker.internal'].includes(hostname)) return PRIVATE_URL_MSG;
-    if (parts.length === 4 && parts.every(p => !isNaN(p))) {
-        if (parts[0] === 10) return PRIVATE_URL_MSG; // 10.0.0.0/8
-        if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return PRIVATE_URL_MSG; // 172.16.0.0/12
-        if (parts[0] === 192 && parts[1] === 168) return PRIVATE_URL_MSG; // 192.168.0.0/16
-        if (parts[0] === 0) return PRIVATE_URL_MSG; // 0.0.0.0/8
-    }
+    // The sandbox proxy's rules, so both doors agree: all of 127/8 and 100.64/10,
+    // IPv6 (which arrives in brackets), container names ("webapp"), .local & co.
+    const { isPrivateOrLocalIp, isInternalLookingHost } = require('./services/egressProxy');
+    const bare = hostname.replace(/^\[|\]$/g, '');
+    if (require('net').isIP(bare) ? isPrivateOrLocalIp(bare) : isInternalLookingHost(bare.replace(/\.$/, ''))) return PRIVATE_URL_MSG;
     return null;
 }
 
