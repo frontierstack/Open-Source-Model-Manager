@@ -19727,7 +19727,7 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
         // For PDFs, extract text with OCR fallback for scanned documents
         if (mimeType === 'application/pdf' || ext === 'pdf') {
             try {
-                const { exec, execSync } = require('child_process');
+                const { exec } = require('child_process');
                 const { promisify } = require('util');
                 const execAsync = promisify(exec);
                 const path = require('path');
@@ -19746,9 +19746,9 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                 let ocrPerformed = false;
 
                 if (needsOcr && pageCount <= 50) { // Limit OCR to 50 pages for performance
+                    // Create temp directory for PDF processing
+                    const tempDir = `/tmp/pdf_ocr_${Date.now()}_${Math.random().toString(36).slice(2)}`;
                     try {
-                        // Create temp directory for PDF processing
-                        const tempDir = `/tmp/pdf_ocr_${Date.now()}_${Math.random().toString(36).slice(2)}`;
                         fs.mkdirSync(tempDir, { recursive: true });
 
                         const pdfPath = path.join(tempDir, 'input.pdf');
@@ -19783,19 +19783,16 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                             }
                         }
 
-                        // Cleanup temp directory
-                        try {
-                            fs.rmSync(tempDir, { recursive: true, force: true });
-                        } catch (cleanupErr) {
-                            console.warn('Failed to cleanup temp directory:', cleanupErr.message);
-                        }
-
                         if (ocrResults.length > 0) {
                             ocrText = ocrResults.join('\n\n--- Page Break ---\n\n');
                             ocrPerformed = true;
                         }
                     } catch (ocrError) {
                         console.warn('PDF OCR failed, using text extraction only:', ocrError.message);
+                    } finally {
+                        // Also after a page render that timed out: 50 pages are hundreds of MB.
+                        await fs.promises.rm(tempDir, { recursive: true, force: true })
+                            .catch(cleanupErr => console.warn('Failed to cleanup temp directory:', cleanupErr.message));
                     }
                 }
 
