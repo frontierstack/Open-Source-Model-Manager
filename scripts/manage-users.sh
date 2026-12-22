@@ -73,6 +73,14 @@ show_menu() {
     echo ""
 }
 
+# Run a script in the webapp container. What was typed travels as environment
+# values, never as script text: a password with a ' or \ broke the script or
+# was stored as a different password.
+container_node() {
+    MU_USER="$USERNAME" MU_PASS="$PASSWORD" MU_EMAIL="$EMAIL" \
+        docker exec -e MU_USER -e MU_PASS -e MU_EMAIL "$WEBAPP_CONTAINER" node -e "$1"
+}
+
 list_users() {
     echo ""
     echo "Current users:"
@@ -90,16 +98,16 @@ list_users() {
 
 reset_password() {
     echo ""
-    read -p "Enter username: " USERNAME
+    read -rp "Enter username: " USERNAME
 
     if [ -z "$USERNAME" ]; then
         echo -e "${RED}Error: Username cannot be empty${NC}"
         return
     fi
 
-    read -sp "Enter new password: " PASSWORD
+    read -rsp "Enter new password: " PASSWORD
     echo ""
-    read -sp "Confirm new password: " PASSWORD_CONFIRM
+    read -rsp "Confirm new password: " PASSWORD_CONFIRM
     echo ""
 
     if [ "$PASSWORD" != "$PASSWORD_CONFIRM" ]; then
@@ -113,14 +121,14 @@ reset_password() {
     fi
 
     # Use Node.js to update the password with bcrypt
-    docker exec "$WEBAPP_CONTAINER" node -e "
+    container_node "
         const fs = require('fs');
         const bcrypt = require('bcryptjs');
         const path = '/models/.modelserver/users.json';
 
         try {
             const users = JSON.parse(fs.readFileSync(path, 'utf8'));
-            const userIndex = users.findIndex(u => u.username.toLowerCase() === '$USERNAME'.toLowerCase());
+            const userIndex = users.findIndex(u => (u.username || '').toLowerCase() === process.env.MU_USER.toLowerCase());
 
             if (userIndex === -1) {
                 console.error('User not found');
@@ -128,20 +136,20 @@ reset_password() {
             }
 
             const salt = bcrypt.genSaltSync(10);
-            const passwordHash = bcrypt.hashSync('$PASSWORD', salt);
+            const passwordHash = bcrypt.hashSync(process.env.MU_PASS, salt);
 
             users[userIndex].passwordHash = passwordHash;
             users[userIndex].updatedAt = new Date().toISOString();
 
-            fs.writeFileSync(path, JSON.stringify(users, null, 2));
+            fs.writeFileSync(path + '.tmp', JSON.stringify(users, null, 2), { mode: 0o600 }); fs.renameSync(path + '.tmp', path);
             console.log('Password reset successfully');
         } catch (error) {
             console.error('Error:', error.message);
             process.exit(1);
         }
-    "
+    " && RC=0 || RC=$?
 
-    if [ $? -eq 0 ]; then
+    if [ $RC -eq 0 ]; then
         echo -e "${GREEN}✓ Password reset successfully for user: $USERNAME${NC}"
     else
         echo -e "${RED}✗ Failed to reset password${NC}"
@@ -150,42 +158,42 @@ reset_password() {
 
 delete_user() {
     echo ""
-    read -p "Enter username to delete: " USERNAME
+    read -rp "Enter username to delete: " USERNAME
 
     if [ -z "$USERNAME" ]; then
         echo -e "${RED}Error: Username cannot be empty${NC}"
         return
     fi
 
-    read -p "Are you sure you want to delete user '$USERNAME'? (yes/no): " CONFIRM
+    read -rp "Are you sure you want to delete user '$USERNAME'? (yes/no): " CONFIRM
 
     if [ "$CONFIRM" != "yes" ]; then
         echo "Cancelled."
         return
     fi
 
-    docker exec "$WEBAPP_CONTAINER" node -e "
+    container_node "
         const fs = require('fs');
         const path = '/models/.modelserver/users.json';
 
         try {
             const users = JSON.parse(fs.readFileSync(path, 'utf8'));
-            const filtered = users.filter(u => u.username.toLowerCase() !== '$USERNAME'.toLowerCase());
+            const filtered = users.filter(u => (u.username || '').toLowerCase() !== process.env.MU_USER.toLowerCase());
 
             if (filtered.length === users.length) {
                 console.error('User not found');
                 process.exit(1);
             }
 
-            fs.writeFileSync(path, JSON.stringify(filtered, null, 2));
+            fs.writeFileSync(path + '.tmp', JSON.stringify(filtered, null, 2), { mode: 0o600 }); fs.renameSync(path + '.tmp', path);
             console.log('User deleted successfully');
         } catch (error) {
             console.error('Error:', error.message);
             process.exit(1);
         }
-    "
+    " && RC=0 || RC=$?
 
-    if [ $? -eq 0 ]; then
+    if [ $RC -eq 0 ]; then
         echo -e "${GREEN}✓ User deleted: $USERNAME${NC}"
     else
         echo -e "${RED}✗ Failed to delete user${NC}"
@@ -194,20 +202,20 @@ delete_user() {
 
 disable_user() {
     echo ""
-    read -p "Enter username to disable: " USERNAME
+    read -rp "Enter username to disable: " USERNAME
 
     if [ -z "$USERNAME" ]; then
         echo -e "${RED}Error: Username cannot be empty${NC}"
         return
     fi
 
-    docker exec "$WEBAPP_CONTAINER" node -e "
+    container_node "
         const fs = require('fs');
         const path = '/models/.modelserver/users.json';
 
         try {
             const users = JSON.parse(fs.readFileSync(path, 'utf8'));
-            const userIndex = users.findIndex(u => u.username && u.username.toLowerCase() === '$USERNAME'.toLowerCase());
+            const userIndex = users.findIndex(u => (u.username || '').toLowerCase() === process.env.MU_USER.toLowerCase());
 
             if (userIndex === -1) {
                 console.error('User not found');
@@ -226,15 +234,15 @@ disable_user() {
             users[userIndex].status = 'disabled';
             users[userIndex].updatedAt = new Date().toISOString();
 
-            fs.writeFileSync(path, JSON.stringify(users, null, 2));
+            fs.writeFileSync(path + '.tmp', JSON.stringify(users, null, 2), { mode: 0o600 }); fs.renameSync(path + '.tmp', path);
             console.log('User disabled successfully');
         } catch (error) {
             console.error('Error:', error.message);
             process.exit(1);
         }
-    "
+    " && RC=0 || RC=$?
 
-    if [ $? -eq 0 ]; then
+    if [ $RC -eq 0 ]; then
         echo -e "${GREEN}✓ User disabled: $USERNAME${NC}"
     else
         echo -e "${RED}✗ Failed to disable user${NC}"
@@ -243,20 +251,20 @@ disable_user() {
 
 enable_user() {
     echo ""
-    read -p "Enter username to enable: " USERNAME
+    read -rp "Enter username to enable: " USERNAME
 
     if [ -z "$USERNAME" ]; then
         echo -e "${RED}Error: Username cannot be empty${NC}"
         return
     fi
 
-    docker exec "$WEBAPP_CONTAINER" node -e "
+    container_node "
         const fs = require('fs');
         const path = '/models/.modelserver/users.json';
 
         try {
             const users = JSON.parse(fs.readFileSync(path, 'utf8'));
-            const userIndex = users.findIndex(u => u.username && u.username.toLowerCase() === '$USERNAME'.toLowerCase());
+            const userIndex = users.findIndex(u => (u.username || '').toLowerCase() === process.env.MU_USER.toLowerCase());
 
             if (userIndex === -1) {
                 console.error('User not found');
@@ -266,15 +274,15 @@ enable_user() {
             users[userIndex].status = 'active';
             users[userIndex].updatedAt = new Date().toISOString();
 
-            fs.writeFileSync(path, JSON.stringify(users, null, 2));
+            fs.writeFileSync(path + '.tmp', JSON.stringify(users, null, 2), { mode: 0o600 }); fs.renameSync(path + '.tmp', path);
             console.log('User enabled successfully');
         } catch (error) {
             console.error('Error:', error.message);
             process.exit(1);
         }
-    "
+    " && RC=0 || RC=$?
 
-    if [ $? -eq 0 ]; then
+    if [ $RC -eq 0 ]; then
         echo -e "${GREEN}✓ User enabled: $USERNAME${NC}"
     else
         echo -e "${RED}✗ Failed to enable user${NC}"
@@ -286,7 +294,7 @@ delete_all_users() {
     echo -e "${RED}WARNING: This will delete ALL user accounts and sessions!${NC}"
     echo "This action cannot be undone."
     echo ""
-    read -p "Type 'DELETE ALL' to confirm: " CONFIRM
+    read -rp "Type 'DELETE ALL' to confirm: " CONFIRM
 
     if [ "$CONFIRM" != "DELETE ALL" ]; then
         echo "Cancelled."
@@ -301,16 +309,16 @@ delete_all_users() {
         else
             echo 'No users file found.'
         fi
-    "
+    " && RC=0 || RC=$?
 
-    if [ $? -eq 0 ]; then
+    if [ $RC -eq 0 ]; then
         echo -e "${GREEN}✓ All user accounts deleted${NC}"
     fi
 
     # Also clear active sessions
     echo ""
     echo "Clearing active sessions..."
-    docker exec "$WEBAPP_CONTAINER" rm -rf /models/.modelserver/sessions/* 2>/dev/null || true
+    docker exec "$WEBAPP_CONTAINER" sh -c 'rm -rf /models/.modelserver/sessions/*' 2>/dev/null || true
     echo -e "${GREEN}✓ Sessions cleared${NC}"
 
     echo ""
@@ -319,11 +327,11 @@ delete_all_users() {
 
 create_admin() {
     echo ""
-    read -p "Enter admin username: " USERNAME
-    read -p "Enter admin email: " EMAIL
-    read -sp "Enter admin password: " PASSWORD
+    read -rp "Enter admin username: " USERNAME
+    read -rp "Enter admin email: " EMAIL
+    read -rsp "Enter admin password: " PASSWORD
     echo ""
-    read -sp "Confirm password: " PASSWORD_CONFIRM
+    read -rsp "Confirm password: " PASSWORD_CONFIRM
     echo ""
 
     if [ "$PASSWORD" != "$PASSWORD_CONFIRM" ]; then
@@ -331,7 +339,7 @@ create_admin() {
         return
     fi
 
-    docker exec "$WEBAPP_CONTAINER" node -e "
+    container_node "
         const fs = require('fs');
         const bcrypt = require('bcryptjs');
         const crypto = require('crypto');
@@ -344,23 +352,23 @@ create_admin() {
             }
 
             // Check if user exists
-            if (users.find(u => u.username.toLowerCase() === '$USERNAME'.toLowerCase())) {
+            if (users.find(u => (u.username || '').toLowerCase() === process.env.MU_USER.toLowerCase())) {
                 console.error('Username already exists');
                 process.exit(1);
             }
 
-            if (users.find(u => u.email.toLowerCase() === '$EMAIL'.toLowerCase())) {
+            if (users.find(u => (u.email || '').toLowerCase() === process.env.MU_EMAIL.toLowerCase())) {
                 console.error('Email already exists');
                 process.exit(1);
             }
 
             const salt = bcrypt.genSaltSync(10);
-            const passwordHash = bcrypt.hashSync('$PASSWORD', salt);
+            const passwordHash = bcrypt.hashSync(process.env.MU_PASS, salt);
 
             const user = {
                 id: crypto.randomUUID(),
-                username: '$USERNAME',
-                email: '$EMAIL',
+                username: process.env.MU_USER,
+                email: process.env.MU_EMAIL,
                 passwordHash: passwordHash,
                 role: 'admin',
                 status: 'active',
@@ -376,15 +384,15 @@ create_admin() {
                 fs.mkdirSync(dir, { recursive: true });
             }
 
-            fs.writeFileSync(path, JSON.stringify(users, null, 2));
+            fs.writeFileSync(path + '.tmp', JSON.stringify(users, null, 2), { mode: 0o600 }); fs.renameSync(path + '.tmp', path);
             console.log('Admin user created successfully');
         } catch (error) {
             console.error('Error:', error.message);
             process.exit(1);
         }
-    "
+    " && RC=0 || RC=$?
 
-    if [ $? -eq 0 ]; then
+    if [ $RC -eq 0 ]; then
         echo -e "${GREEN}✓ Admin user created: $USERNAME${NC}"
     else
         echo -e "${RED}✗ Failed to create admin user${NC}"
@@ -394,7 +402,7 @@ create_admin() {
 # Main loop
 while true; do
     show_menu
-    read -p "Select an option (1-8): " CHOICE
+    read -rp "Select an option (1-8): " CHOICE
 
     case $CHOICE in
         1) list_users ;;
