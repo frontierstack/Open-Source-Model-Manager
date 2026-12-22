@@ -3227,11 +3227,23 @@ async function loadAgents() {
     }
 }
 
+// Save a cached store. The saved value becomes the cached one BEFORE the write:
+// dropping the cache afterwards made a request that overlapped it start from
+// the file's older copy, and its own save then undid this one.
+async function saveCached(cacheKey, file, value) {
+    dataCache[cacheKey].data = value;
+    dataCache[cacheKey].timestamp = Date.now();
+    try {
+        await ensureDataDir();
+        await safeWriteFile(file, JSON.stringify(value, null, 2));
+    } catch (e) {
+        invalidateCache(cacheKey);
+        throw e;
+    }
+}
+
 async function saveAgents(agents) {
-    await ensureDataDir();
-    await safeWriteFile(AGENTS_FILE, JSON.stringify(agents, null, 2));
-    // Invalidate cache on write
-    invalidateCache('agents');
+    await saveCached('agents', AGENTS_FILE, agents);
 }
 
 async function loadSkills() {
@@ -3254,10 +3266,7 @@ async function loadSkills() {
 }
 
 async function saveSkills(skills) {
-    await ensureDataDir();
-    await safeWriteFile(SKILLS_FILE, JSON.stringify(skills, null, 2));
-    // Invalidate cache on write
-    invalidateCache('skills');
+    await saveCached('skills', SKILLS_FILE, skills);
 }
 
 // --- Automation workflows (definitions) — same flat-JSON + 5-min cache pattern as skills ---
@@ -3383,10 +3392,7 @@ async function loadTasks() {
 }
 
 async function saveTasks(tasks) {
-    await ensureDataDir();
-    await safeWriteFile(TASKS_FILE, JSON.stringify(tasks, null, 2));
-    // Invalidate cache on write
-    invalidateCache('tasks');
+    await saveCached('tasks', TASKS_FILE, tasks);
 }
 
 async function loadAgentPermissions() {
@@ -3423,10 +3429,7 @@ async function loadAgentPermissions() {
 }
 
 async function saveAgentPermissions(permissions) {
-    await ensureDataDir();
-    await safeWriteFile(AGENT_PERMISSIONS_FILE, JSON.stringify(permissions, null, 2));
-    // Invalidate cache on write
-    invalidateCache('agentPermissions');
+    await saveCached('agentPermissions', AGENT_PERMISSIONS_FILE, permissions);
 }
 
 // Remove any container (running, exited, dead) that holds the given name.
@@ -9318,6 +9321,13 @@ async function saveApiKeys(keys) {
     await safeWriteFile(API_KEYS_FILE, JSON.stringify(encryptedKeys, null, 2));
 }
 
+// Load, change and save the keys as one queued step, so that two admin requests
+// at once do not each write back their own copy (a key just created, and shown
+// with its secret, would silently stop existing).
+function changingApiKeys(fn) {
+    return withFileLock(`${API_KEYS_FILE}#change`, fn);
+}
+
 /**
  * Migrate unencrypted API keys to encrypted format
  * Called during server initialization
@@ -9767,7 +9777,6 @@ app.post('/api/api-keys', requireAdmin, async (req, res) => {
     }
 
     try {
-        const keys = await loadApiKeys();
         const newKey = {
             id: crypto.randomUUID(),
             name,
@@ -9784,8 +9793,11 @@ app.post('/api/api-keys', requireAdmin, async (req, res) => {
             active: true,
             createdAt: new Date().toISOString()
         };
-        keys.push(newKey);
-        await saveApiKeys(keys);
+        await changingApiKeys(async () => {
+            const keys = await loadApiKeys();
+            keys.push(newKey);
+            await saveApiKeys(keys);
+        });
         broadcast({ type: 'log', message: `API key created: ${name}${bearerOnly ? ' (Bearer Only)' : ''}` });
         res.json(newKey);
     } catch (error) {
@@ -9795,7 +9807,7 @@ app.post('/api/api-keys', requireAdmin, async (req, res) => {
 });
 
 // Update an API key - Admin only
-app.put('/api/api-keys/:id', requireAdmin, async (req, res) => {
+app.put('/api/api-keys/:id', requireAdmin, (req, res) => changingApiKeys(async () => {
     const { id } = req.params;
     const { name, permissions, rateLimitRequests, rateLimitTokens, active, allowedSkills, disabledSkills } = req.body;
 
@@ -9836,10 +9848,10 @@ app.put('/api/api-keys/:id', requireAdmin, async (req, res) => {
         console.error('Error updating API key:', error);
         res.status(500).json({ error: 'Failed to update API key' });
     }
-});
+}));
 
 // Revoke (deactivate) an API key - Admin only
-app.post('/api/api-keys/:id/revoke', requireAdmin, async (req, res) => {
+app.post('/api/api-keys/:id/revoke', requireAdmin, (req, res) => changingApiKeys(async () => {
     const { id } = req.params;
 
     try {
@@ -9857,10 +9869,10 @@ app.post('/api/api-keys/:id/revoke', requireAdmin, async (req, res) => {
         console.error('Error revoking API key:', error);
         res.status(500).json({ error: 'Failed to revoke API key' });
     }
-});
+}));
 
 // Delete an API key - Admin only
-app.delete('/api/api-keys/:id', requireAdmin, async (req, res) => {
+app.delete('/api/api-keys/:id', requireAdmin, (req, res) => changingApiKeys(async () => {
     const { id } = req.params;
 
     try {
@@ -9879,7 +9891,7 @@ app.delete('/api/api-keys/:id', requireAdmin, async (req, res) => {
         console.error('Error deleting API key:', error);
         res.status(500).json({ error: 'Failed to delete API key' });
     }
-});
+}));
 
 // Clear usage stats for an API key - Admin only
 app.post('/api/api-keys/:id/clear-usage', requireAdmin, async (req, res) => {
