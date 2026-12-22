@@ -416,7 +416,7 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                         Cancel
                     </Button>
                     <Button onClick={handleLoadHf} variant="contained" disabled={hfLoading}>
-                        {hfLoading ? <CircularProgress size={18} /> : 'Load with sglang'}
+                        {hfLoading ? <CircularProgress size={18} /> : { sglang: 'Load with SGLang', vllm: 'Load with vLLM' }[hfLoadConfig.engine] || 'Load'}
                     </Button>
                 </DialogActions>
             </Dialog>
