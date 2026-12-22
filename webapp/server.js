@@ -20722,7 +20722,7 @@ app.get('/api/chat/continuation/:conversationId', requireAuth, (req, res) => {
     const { conversationId } = req.params;
     const continuation = contentContinuationQueue.get(conversationId);
 
-    if (!continuation) {
+    if (!continuation || !mayAccessStreamingJob(req, continuation)) {
         return res.json({ hasMore: false });
     }
 
@@ -20743,7 +20743,9 @@ app.get('/api/chat/continuation/:conversationId', requireAuth, (req, res) => {
 // Clear continuation queue for a conversation
 app.delete('/api/chat/continuation/:conversationId', requireAuth, (req, res) => {
     const { conversationId } = req.params;
-    contentContinuationQueue.delete(conversationId);
+    // Same answer whether there was nothing queued or it is someone else's.
+    const continuation = contentContinuationQueue.get(conversationId);
+    if (continuation && mayAccessStreamingJob(req, continuation)) contentContinuationQueue.delete(conversationId);
     res.json({ success: true });
 });
 
@@ -31506,6 +31508,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // If there's remaining content, store it for continuation
             if (remainingContent && req.body.conversationId) {
                 contentContinuationQueue.set(req.body.conversationId, {
+                    userId,
+                    memoryUserId: chatMemId,
                     content: remainingContent,
                     processedChunks: truncationInfo?.currentChunk || 1,
                     totalChunks: truncationInfo?.totalChunks || 1,
