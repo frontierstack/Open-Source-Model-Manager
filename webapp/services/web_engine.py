@@ -37,6 +37,7 @@ exception (a wedged browser never poisons the next request).
 """
 
 import os
+import signal
 import sys
 import json
 import time
@@ -326,6 +327,23 @@ def fetch_impersonate(url, timeout_ms=12000, extract_links=False, profile=None, 
 _msre_detached = re.compile(r'frame was detached|target (page, context or browser )?(has been )?closed|execution context was destroyed', re.I)
 
 
+def _children():
+    """{parent pid: [child pids]} of this container."""
+    out = {}
+    for name in os.listdir('/proc'):
+        if name.isdigit():
+            try:
+                with open(f'/proc/{name}/stat') as f:
+                    ppid = int(f.read().rsplit(')', 1)[1].split()[1])
+                out.setdefault(ppid, []).append(int(name))
+            except (OSError, ValueError, IndexError):
+                pass
+    return out
+
+
+_open_lock = threading.Lock()
+
+
 class StealthWorker(threading.Thread):
     def __init__(self, idx, jobs):
         super().__init__(name=f'stealth-{idx}', daemon=True)
@@ -336,7 +354,26 @@ class StealthWorker(threading.Thread):
         self.last_used = 0
         self.ready = False
         self.busy = False
-        self.lock = threading.Lock()
+        self.job = None          # the job being worked on, and since when
+        self.job_since = 0
+        self.driver_pids = []    # this session's Playwright driver
+
+    def unwedge(self):
+        """A page that never yields (a script in a busy loop) keeps the browser
+        call from ever returning: end the browser from outside, the call then
+        fails and the worker opens a fresh session for the next job."""
+        tree = _children()
+        todo = [c for p in self.driver_pids for c in tree.get(p, [])]
+        killed = 0
+        while todo:
+            pid = todo.pop()
+            todo.extend(tree.get(pid, []))
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed += 1
+            except OSError:
+                pass
+        log(f'stealth worker {self.idx}: page never yielded ({str((self.job or {}).get("url"))[:120]}) - browser ended ({killed} processes)')
 
     def _open(self, timeout_ms):
         from scrapling.fetchers import StealthySession
@@ -350,7 +387,10 @@ class StealthWorker(threading.Thread):
             opts['extra_flags'] = ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
                                    '--webrtc-ip-handling-policy=disable_non_proxied_udp']
         s = StealthySession(**opts)
-        s.__enter__()
+        with _open_lock:
+            before = set(_children().get(os.getpid(), []))
+            s.__enter__()
+            self.driver_pids = [p for p in _children().get(os.getpid(), []) if p not in before]
         self.session = s
         self.uses = 0
         self.ready = True
@@ -376,6 +416,9 @@ class StealthWorker(threading.Thread):
             if job is None:
                 self._close('shutdown')
                 return
+            if job.get('abandoned'):                 # its caller has already given up
+                continue
+            self.job, self.job_since = job, time.time()
             self.busy = True
             try:
                 job['result'] = self._fetch(job)
@@ -384,6 +427,7 @@ class StealthWorker(threading.Thread):
                                  'error': f'stealth worker error: {str(e)[:300]}'}
             finally:
                 self.busy = False
+                self.job = None
                 self.last_used = time.time()
                 job['done'].set()
 
@@ -473,6 +517,21 @@ def start_stealth_workers():
         w = StealthWorker(i, _stealth_jobs)
         w.start()
         _stealth_workers.append(w)
+    if _stealth_workers:
+        threading.Thread(target=_watch_stealth_workers, name='stealth-watch', daemon=True).start()
+
+
+def _watch_stealth_workers():
+    while True:
+        time.sleep(5)
+        for w in _stealth_workers:
+            job = w.job
+            if job and job.get('abandoned') and time.time() - w.job_since > int(job.get('timeout') or 20000) / 1000 + 45:
+                try:
+                    w.unwedge()
+                except Exception as e:
+                    log(f'stealth worker {w.idx}: could not end its browser: {str(e)[:120]}')
+                w.job_since = time.time() - 30       # look again in a while if that did not help
 
 
 def fetch_stealth(url, timeout_ms=20000, extract_links=False, max_length=50000, network_idle=False):
@@ -483,6 +542,7 @@ def fetch_stealth(url, timeout_ms=20000, extract_links=False, max_length=50000, 
     _stealth_jobs.put(job)
     # Queue wait + fetch: bound at timeout + browser (re)launch headroom.
     if not job['done'].wait(timeout=(timeout_ms / 1000) + 45):
+        job['abandoned'] = True
         return {'success': False, 'url': url, 'layer': 'stealth', 'error': 'stealth fetch timed out in queue'}
     return job['result'] or {'success': False, 'url': url, 'layer': 'stealth', 'error': 'no result'}
 
