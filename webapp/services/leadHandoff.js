@@ -779,7 +779,7 @@ function askForFirstPass(userText, limit = 6000) {
         /===\s*FILE\s+(\d+)\s*:\s*([^=\n]+?)\s*===[\s\S]*?(?:===\s*END\s+FILE\s+\1\s*===|(?![\s\S]))/gi,
         (_m, _n, name) => `[the user attached a file: ${String(name).trim()}]`,
     );
-    t = t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    t = t.replace(/(?<![ \t])[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     if (t.length > limit) t = '…' + t.slice(-limit);
     return t;
 }
@@ -1368,7 +1368,7 @@ const REVISION_EDITS_PROMPT = [
 
 const REVISION_EDITS_RETRY = 'That reply was not in the required format, so nothing was applied. Reply again with ONLY one of: exactly NO CHANGES, or edit blocks (<<<<<<< SEARCH / exact text from your draft / ======= / replacement / >>>>>>> REPLACE). No other words.';
 
-const EDIT_BLOCK_RE = /<{5,}\s*SEARCH\s*\n([\s\S]*?)\n?={5,}\s*\n([\s\S]*?)\n?>{5,}\s*REPLACE/g;
+const EDIT_BLOCK_RE = /(?<!<)<{5,}\s*SEARCH\s*\n([\s\S]*?)\n?={5,}\s*\n([\s\S]*?)\n?>{5,}\s*REPLACE/g;
 
 function stripEditBlocks(text) {
     return String(text || '').replace(EDIT_BLOCK_RE, '').replace(/\n{3,}/g, '\n\n');

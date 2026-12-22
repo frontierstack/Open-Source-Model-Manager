@@ -1574,11 +1574,31 @@ function stripToolCallFragments(text) {
         .replace(/^[ \t]*<\/?(?:tool_call|function(?:=[\w.-]+)?|parameter(?:=[\w.-]+)?)>[ \t]*(?:\r?\n|$)/gm, '')
         .replace(/<\/?(?:tool_call|function(?:=[\w.-]+)?|parameter(?:=[\w.-]+)?)>/g, '');
 }
+// "Saved/created … a file | to disk | to <name>.<ext>" on one line. As a single
+// regex this retried every verb against every "to" of a long line.
+function claimsFileAction(text) {
+    const ext = /\.(?:txt|md|json|py|csv|xlsx|html)/i;
+    const lines = String(text || '').split(/[\n\r\u2028\u2029]/);
+    for (let i = 0; i < lines.length; i++) {
+        const m = /\b(?:saved|created|wrote|generated|exported)\b/i.exec(lines[i]);
+        if (!m) continue;
+        const rest = lines[i].slice(m.index + m[0].length);
+        if (/\b(?:file|to disk)/i.test(rest)) return true;
+        const to = rest.search(/\bto\s/i);
+        if (to >= 0 && ext.test(rest.slice(to + 3))) return true;
+        if (/\bto$/i.test(rest) && ext.test(lines[i + 1] || '')) return true;
+    }
+    return false;
+}
 function makeTextualToolCallExtractor() {
     let buf = '';          // pending content held back from the client
     let inBlock = false;   // currently between <tool_call> and </tool_call>
     function process(chunk) {
         if (!chunk) return { passthrough: '', blocks: [] };
+        // Inside a block only the new text can hold the closing tag; searching
+        // the whole call again for every token was quadratic on big files.
+        if (inBlock && !chunk.includes('>')) { buf += chunk; return { passthrough: '', blocks: [] }; }
+        let from = inBlock ? Math.max(0, buf.length - TEXTUAL_TOOL_CALL_CLOSE.length) : 0;
         buf += chunk;
         const blocks = [];
         let passthrough = '';
@@ -1597,7 +1617,8 @@ function makeTextualToolCallExtractor() {
                 buf = buf.slice(openIdx);
                 inBlock = true;
             } else {
-                const closeIdx = buf.indexOf(TEXTUAL_TOOL_CALL_CLOSE);
+                const closeIdx = buf.indexOf(TEXTUAL_TOOL_CALL_CLOSE, from);
+                from = 0;
                 if (closeIdx === -1) {
                     // Block not yet complete; wait for more chunks.
                     break;
@@ -30243,7 +30264,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // calling a file-write tool. Inject a corrective system
                 // message and re-stream once. Capped at one retry.
                 if (toolCallRound === 0 && !falseCompletionRetried) {
-                    const claimedAction = /\b(saved|created|wrote|generated|exported)\b.*\b(file|to disk|to[\s].*\.(?:txt|md|json|py|csv|xlsx|html))/i.test(fullResponse || '');
+                    const claimedAction = claimsFileAction(fullResponse);
                     if (claimedAction) {
                         falseCompletionRetried = true;
                         console.warn('[Chat Stream] False-completion detected — injecting corrective system message and retrying');
