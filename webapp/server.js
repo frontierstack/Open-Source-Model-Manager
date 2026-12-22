@@ -722,7 +722,10 @@ function isValidModelName(modelName) {
     if (modelName.includes('..') || modelName.startsWith('/') || modelName.startsWith('\\')) return false;
     // Ensure resolved path stays within /models
     const resolved = path.resolve('/models', modelName);
-    return resolved.startsWith('/models/');
+    if (!resolved.startsWith('/models/')) return false;
+    // Dot folders there are ours (.modelserver, .strata-data), never models:
+    // DELETE /api/models/.modelserver erased every account, key and chat.
+    return !resolved.split('/').some(part => part.startsWith('.'));
 }
 
 const engineRouter = require('./services/engineRouter');
@@ -4749,6 +4752,12 @@ app.post('/api/models/pull', requireAuth, async (req, res) => {
     if (!ggufRepo || !ggufFile) {
         return res.status(400).json({ error: 'ggufRepo and ggufFile are required (or modelName for a resume)' });
     }
+    if (!isValidHfRepoId(ggufRepo)) {
+        return res.status(400).json({ error: 'Invalid HuggingFace repo id (expected "owner/name")' });
+    }
+    if (typeof ggufFile !== 'string' || ggufFile.startsWith('/') || ggufFile.startsWith('-') || ggufFile.split(/[\\/]/).includes('..')) {
+        return res.status(400).json({ error: 'Invalid file name' });
+    }
 
     // A Strata build is several files. Asking for the pack fetches the set; a
     // repair ("Get missing files") of a folder that only has companions picks
@@ -6213,7 +6222,9 @@ async function createSglangInstance(modelName, modelPath, config) {
 function isValidHfRepoId(repoId) {
     if (!repoId || typeof repoId !== 'string') return false;
     if (repoId.length > 200) return false;
-    return /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repoId);
+    // Neither part may start with a dot or dash (the Hub's own rule): the name
+    // becomes a folder under /models and an argument of the download script.
+    return /^[A-Za-z0-9_][A-Za-z0-9._-]*\/[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(repoId);
 }
 
 // Sanitize a repo id into a docker-safe container name suffix.
