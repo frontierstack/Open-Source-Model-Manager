@@ -25741,7 +25741,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // name, and the dispatch-time refusal resolves `web` to its effective
             // inner op, so a ban on an inner name correctly blocks `web` too.
             const bannableNames = new Set(fullByName.keys());
-            try { for (const n of tools.toolRegistry.keys()) bannableNames.add(n); } catch (_) {}
+            try { for (const n of chatTools.toolRegistry.keys()) bannableNames.add(n); } catch (_) {}
             const prohibited = parseProhibitedToolNames(sysText, Array.from(bannableNames));
             if (prohibited.size) {
                 toolCtx._prohibitedTools = prohibited;
