@@ -34854,7 +34854,7 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                         // This request's own pool reservation is not load.
                         busyOf: poolReserved ? (n) => Math.max(0, (modelBusy.get(n) || 0) - (n === poolReserved ? 1 : 0)) : null });
                     if (routed && routed !== cur && modelInstances.has(routed)) {
-                        if (poolReserved === cur) {   // move the pool's reservation with it
+                        if (poolReserved === cur && !res.destroyed) {   // move the pool's reservation with it
                             modelBusyDec(cur); modelBusyInc(routed); poolReserved = routed;
                         }
                         firstInstance = modelInstances.get(routed);
