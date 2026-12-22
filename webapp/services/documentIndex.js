@@ -323,7 +323,8 @@ async function resolveIndex(userId, requestedId, activeDocumentId = null, conver
     if (attachmentStore.isValidId(requestedId)) {
         const index = await loadIndex(userId, requestedId);
         if (index) {
-            const owner = ((await listIndexes(userId)).find(d => d.id === requestedId) || {}).conversationId || null;
+            // Its own meta file: listing reads every index the account has.
+            const owner = ((await attachmentStore.loadMeta(userId, requestedId)) || {}).conversationId || null;
             if (!owner || !conversationId || sameConversation(owner, conversationId)) return { id: requestedId, index };
         }
     }
