@@ -390,7 +390,7 @@ const App = () => {
     // An image model that is downloading its components or loading: follow it.
     useEffect(() => {
         if (!imagePending) return undefined;
-        const t = setInterval(() => { fetchInstances(); fetchModels(); }, 4000);
+        const t = setInterval(() => { if (!document.hidden) { fetchInstances(); fetchModels(); } }, 4000);
         return () => clearInterval(t);
     }, [imagePending]); // eslint-disable-line react-hooks/exhaustive-deps
 

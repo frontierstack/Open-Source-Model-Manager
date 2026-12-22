@@ -1655,7 +1655,7 @@ export default function MemoryStats({ userId = null }) {
         };
         open();
         // Fallback: refresh every 30 s if the stream is down, and on return to the tab.
-        poll = setInterval(() => { if (!es || es.readyState !== 1) load(true); }, 30000);
+        poll = setInterval(() => { if (!document.hidden && (!es || es.readyState !== 1)) load(true); }, 30000);
         const onVis = () => { if (document.visibilityState === 'visible') load(true); };
         document.addEventListener('visibilitychange', onVis);
         return () => { closed = true; clearTimeout(pending); clearInterval(poll); document.removeEventListener('visibilitychange', onVis); if (es) es.close(); };
@@ -1765,7 +1765,7 @@ export default function MemoryStats({ userId = null }) {
                 <Tile label="Answers you corrected" value={pct(corrRate, 0)} num={corrRate} format={(v) => pct(v, 0)}
                     sub={corrTracked.length ? `${corrTracked.filter((t) => t.cor).length} of ${corrTracked.length} tracked tasks` : 'tracked from today on: a "that\'s wrong / I said…" reply counts against the answer'} />
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 ms-pair">
                 <Tile label={range === 'all' ? 'Tasks learned from' : 'Tasks in range'} value={L.tasks || 0} num={L.tasks || 0} format={(v) => String(Math.round(v))} lowerIsBetter={false}
                     sub={`across ${themes.length} theme${themes.length === 1 ? '' : 's'}${data.since ? ` since ${shortDate(data.since)}` : ''}`} />
                 <Tile label="Memory recalled" value={pct(L.recallRate)} num={L.recallRate} format={(v) => pct(v)} lowerIsBetter={false} sub={`${L.recalled || 0} tasks started from a theme memory`} />

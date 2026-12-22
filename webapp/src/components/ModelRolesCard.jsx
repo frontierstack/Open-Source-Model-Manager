@@ -134,10 +134,12 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
         try { return window.localStorage.getItem(ROLES_CARD_OPEN_KEY) === '1'; } catch (e) { return false; }
     });
     const alive = useRef(true);
+    const sectionOpen = useRef(false);
 
-    // Polls every 5 s while visible; on an error (a 429, a restart) it keeps
+    // Polls every 5 s while open and visible (every minute when folded); on an error (a 429, a restart) it keeps
     // the last good view, waits longer, and only shows an error when there
     // has never been any data.
+    const restart = useRef(null);
     const failures = useRef(0);
     const hasData = useRef(false);
     const load = () => Promise.all([
@@ -160,14 +162,21 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
     useEffect(() => {
         alive.current = true;
         let timer = null;
-        const tick = () => {
-            const wait = Math.min(60000, 5000 * 2 ** Math.min(failures.current, 4));
-            timer = setTimeout(() => { (document.hidden ? Promise.resolve() : load()).finally(() => alive.current && tick()); }, wait);
+        let chain = 0; // a restart replaces the running chain instead of adding one
+        const tick = (id) => {
+            if (!alive.current || id !== chain) return;
+            const wait = sectionOpen.current ? Math.min(60000, 5000 * 2 ** Math.min(failures.current, 4)) : 60000;
+            timer = setTimeout(() => { (document.hidden ? Promise.resolve() : load()).finally(() => tick(id)); }, wait);
         };
-        load().finally(() => alive.current && tick());
+        restart.current = () => { const id = ++chain; clearTimeout(timer); load().finally(() => tick(id)); };
+        restart.current();
         return () => { alive.current = false; clearTimeout(timer); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+    const onSectionOpen = (next) => {
+        sectionOpen.current = next;
+        if (next && hasData.current) restart.current?.();
+    };
     useEffect(() => { if (!loading) load(); /* eslint-disable-next-line */ }, [instances.length]);
 
     const choose = async (patch) => {
@@ -203,6 +212,7 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
     return (
         <ModelsSection
             id="roles"
+            onOpenChange={onSectionOpen}
             icon={Users}
             title="Agents & routing"
             summary={`${profileName} · ${running.length ? `${running.length} instance${running.length === 1 ? '' : 's'}, ${totalSlots} slots, smart routing` : 'no model loaded'}`}

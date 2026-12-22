@@ -4,6 +4,7 @@ import Tooltip from '@mui/material/Tooltip';
 import { useLiveFeed } from '../stores/liveFeed';
 import ModelsSection from './ModelsSection';
 import MobileMore from './shared/MobileMore';
+import pollVisible from './shared/pollVisible';
 
 // Running instances on the My Models page. Each card shows the model, its
 // engine and port, then every setting it was loaded with as a label/value
@@ -331,24 +332,25 @@ function ImageInstanceCard({ instance, onStop }) {
 
 export default function RunningInstancesPanel({ instances = [], imageInstances = [], onStop, isMobile = false }) {
     const gpus = useLiveFeed((s) => s.systemStats?.gpus);
-    // Live statistics, every 2 s while the page is visible.
+    // Live statistics, every 2 s while the section is open and the page visible.
     const [live, setLive] = useState(null);
+    const [sectionOpen, setSectionOpen] = useState(false); // told by ModelsSection
     useEffect(() => {
-        if (!instances.length) return undefined;
+        if (!instances.length || !sectionOpen) return undefined;
         let stop = false;
         const load = () => {
-            if (document.hidden) return;
             fetch('/api/instances/live-stats', { credentials: 'include' })
                 .then(r => (r.ok ? r.json() : null)).then((j) => { if (!stop && j) setLive(j.models || {}); }).catch(() => {});
         };
         load();
-        const t = setInterval(load, 2000);
-        return () => { stop = true; clearInterval(t); };
-    }, [instances.length]);
+        const stopPolling = pollVisible(load, 2000);
+        return () => { stop = true; stopPolling(); };
+    }, [instances.length, sectionOpen]);
     if (!instances.length && !imageInstances.length) return null;
     return (
         <ModelsSection
             id="running"
+            onOpenChange={setSectionOpen}
             icon={MemoryIcon}
             title="Running"
             count={instances.length + imageInstances.length}

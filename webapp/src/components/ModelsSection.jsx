@@ -11,7 +11,7 @@ function readStored() {
 // so the page reads as one structured list; each remembers its open state.
 // `count` shows a small badge next to the title; the section is reachable from
 // the page header's jump links via the element id `models-section-<id>`.
-export default function ModelsSection({ id, icon: Icon, title, summary, count, actions, defaultOpen = true, children }) {
+export default function ModelsSection({ id, icon: Icon, title, summary, count, actions, defaultOpen = true, onOpenChange, children }) {
     const [open, setOpen] = useState(() => {
         const stored = readStored();
         return typeof stored[id] === 'boolean' ? stored[id] : defaultOpen;
@@ -36,6 +36,8 @@ export default function ModelsSection({ id, icon: Icon, title, summary, count, a
         setShown(false);
         return undefined;
     }, [open]);
+    // Lets the owner stop polling for a section nobody is looking at.
+    React.useEffect(() => { onOpenChange?.(open); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => {
         // A jump link from the page header opens the section it points at.
         const onOpen = (e) => { if (e.detail === id) setOpen(true); };
