@@ -195,9 +195,10 @@ COPY --from=docker:29-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /u
 # model2vec 0.8 accepts any tokenizers release but fails with 1.x ("no attribute
 # 'get_vocab'"), which silently dropped the tool router and memory search to
 # lexical hashing. A late layer, so the unpinned packages above stay cached.
-RUN pip3 install --no-cache-dir --no-deps "tokenizers==0.22.*" \
-    && python3 -c "from model2vec import StaticModel; print('[embed] model ok', StaticModel.from_pretrained('minishlab/potion-retrieval-32M').encode(['x']).shape)" \
-    || echo "[embed] WARNING: the embedding model does not load; tool selection and memory search will use lexical hashing"
+RUN pip3 install --break-system-packages --no-cache-dir --no-deps "tokenizers==0.22.*" \
+    && python3 -c "import model2vec; from tokenizers import Tokenizer; assert hasattr(Tokenizer, 'get_vocab')"
+RUN python3 -c "from model2vec import StaticModel; print('[embed] model ok', StaticModel.from_pretrained('minishlab/potion-retrieval-32M').encode(['x']).shape)" \
+    || echo "[embed] embedding model prefetch deferred to runtime"
 
 COPY . .
 RUN npm run build
