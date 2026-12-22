@@ -195,7 +195,7 @@ function SandboxPanel({ showSnackbar, isMobile }) {
     <Box sx={{ p: { xs: 0.5, md: 3 } }}>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 2, gap: 2, flexWrap: 'wrap' }}>
             <Box>
-                {!isMobile && <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5 }}>Sandbox Workspaces</Typography>}
+                {!isMobile && <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5, fontSize: '1.2rem' }}>Sandbox Workspaces</Typography>}
                 <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 760 }}>
                     {isMobile ? 'Files the tools have written, per API key and per chat.' : 'Persistent sandbox workspaces produced by skill execution. Deleting one permanently wipes every file stored in it.'}
                     {agentWsIsAdmin

@@ -478,6 +478,13 @@ export default function LogsPanel({
     const [atBottom, setAtBottom] = React.useState(true);
     const [view, setView] = React.useState('logs'); // phones: logs | system
     const [menuAnchor, setMenuAnchor] = React.useState(null);
+    // The feed element is new after a layout or Logs/system switch: open it at
+    // the newest line again.
+    React.useLayoutEffect(() => {
+        const el = logsContainerRef && logsContainerRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+        setAtBottom(true);
+    }, [view, isMobile, logsContainerRef]);
 
     const clear = onClear;
 
