@@ -2,10 +2,8 @@ import React from 'react';
 import { GripVertical } from 'lucide-react';
 import { useAuthStore } from '../stores/useAuthStore';
 
-// Phase 1b shell: chat-style left rail. Replaces the desktop MUI Tabs
-// strip. Mobile flow (hamburger → MUI Drawer) is unaffected — this
-// component is `hidden md:flex` and the Drawer keeps owning small
-// breakpoints until Phase 5 rewrites it.
+// Chat-style left rail, from 900px up (the MUI `md` breakpoint App uses for
+// isMobile). Below that MobileNav takes over.
 //
 // Props:
 //   tabs            full tabDefinitions array  [{id, label, icon, adminOnly}]
@@ -32,7 +30,7 @@ export default function AppSidebar({
 
     return (
         <aside
-            className="hidden md:flex w-56 shrink-0 flex-col border-r"
+            className="hidden min-[900px]:flex w-56 shrink-0 flex-col border-r"
             style={{
                 backgroundColor: 'var(--bg-secondary)',
                 borderColor: 'var(--border-primary)',

@@ -6,12 +6,6 @@ import Chip from '@mui/material/Chip';
 import CircularProgress from '@mui/material/CircularProgress';
 import CssBaseline from '@mui/material/CssBaseline';
 import Divider from '@mui/material/Divider';
-import Drawer from '@mui/material/Drawer';
-import IconButton from '@mui/material/IconButton';
-import List from '@mui/material/List';
-import ListItemButton from '@mui/material/ListItemButton';
-import ListItemIcon from '@mui/material/ListItemIcon';
-import ListItemText from '@mui/material/ListItemText';
 import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import Snackbar from '@mui/material/Snackbar';
@@ -28,7 +22,7 @@ import {
     Boxes as LucideBoxes,
     BookMarked as LucideMemory,
 } from 'lucide-react';
-import { AccountCircleIcon, CheckCircleIcon, LogoutIcon, MemoryIcon, MenuIcon, WarningIcon } from './components/Icons';
+import { AccountCircleIcon, CheckCircleIcon, LogoutIcon, MemoryIcon, WarningIcon } from './components/Icons';
 import { useAuthStore } from './stores/useAuthStore';
 import { useAppStore } from './stores/useAppStore';
 import { usePreferencesStore } from './stores/usePreferencesStore';
@@ -38,6 +32,8 @@ import { createAppTheme } from './theme';
 import AppSidebar from './components/AppSidebar';
 import DiscoverPanel from './components/DiscoverPanel';
 import ThemePicker from './components/ThemePicker';
+import MobileNav from './components/MobileNav';
+import { isPhoneWidth } from './components/shared/useBackClose';
 import TabBoundary from './components/shared/TabBoundary';
 import lazyTab from './components/shared/lazyTab';
 import useEvent from './components/shared/useEvent';
@@ -116,10 +112,12 @@ const App = () => {
     // narrow — it leaves tablets and split-view layouts in the cramped
     // desktop layout.
     const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-    const [mobileNavOpen, setMobileNavOpen] = useState(false);
+    const wideMobile = useMediaQuery('(min-width: 600px)');
+    const shortLandscape = useMediaQuery('(orientation: landscape) and (max-height: 500px)');
 
     // UI state
     const [activeTab, setActiveTab] = useState(0);
+    const restoredTab = useRef(false);
     const [snackbarOpen, setSnackbarOpen] = useState(false);
     const [snackbarMessage, setSnackbarMessage] = useState('');
     const [snackbarSeverity, setSnackbarSeverity] = useState('success');
@@ -231,27 +229,30 @@ const App = () => {
 
         let reconnectTimeout = null;
         let reconnectAttempts = 0;
-        const maxReconnectAttempts = 20;
+        let lastFrameAt = Date.now();
         let intentionalClose = false;
 
         const connectWs = () => {
+            clearTimeout(reconnectTimeout);
             const client = new WebSocket(wsUrl);
             wsRef.current = client;
 
             client.onopen = () => {
                 setWsConnected(true);
+                lastFrameAt = Date.now();
                 if (reconnectAttempts > 0) {
-                    showSnackbar('Reconnected to backend', 'success');
+                    if (!isPhoneWidth()) showSnackbar('Reconnected to backend', 'success');
                     // A dropped socket is exactly when lines go missing —
                     // close the gap from the server-side history.
                     hydrateLogs();
-                } else {
+                } else if (!isPhoneWidth()) {
                     showSnackbar('Connected to backend', 'success');
                 }
                 reconnectAttempts = 0;
             };
 
             client.onmessage = (message) => {
+                lastFrameAt = Date.now();
                 try {
                     const data = JSON.parse(message.data);
                     if (data.type === 'log') {
@@ -334,8 +335,9 @@ const App = () => {
             };
 
             client.onclose = () => {
+                if (wsRef.current !== client) return; // replaced by a newer socket
                 setWsConnected(false);
-                if (!intentionalClose && reconnectAttempts < maxReconnectAttempts) {
+                if (!intentionalClose) {
                     const delay = Math.min(1000 * Math.pow(1.5, reconnectAttempts), 10000);
                     reconnectAttempts++;
                     reconnectTimeout = setTimeout(connectWs, delay);
@@ -349,10 +351,28 @@ const App = () => {
 
         connectWs();
 
+        // Coming back to a page that slept: do not wait for the back-off, and
+        // replace a socket that looks open but has gone quiet (the server sends
+        // system stats every few seconds).
+        const onReturn = () => {
+            if (document.visibilityState !== 'visible' || navigator.onLine === false) return;
+            const state = wsRef.current?.readyState;
+            if (state === WebSocket.CONNECTING) return;
+            if (state === WebSocket.OPEN && Date.now() - lastFrameAt < 20000) return;
+            const old = wsRef.current;
+            reconnectAttempts = Math.max(reconnectAttempts, 1);
+            connectWs();
+            old?.close();
+        };
+        document.addEventListener('visibilitychange', onReturn);
+        window.addEventListener('online', onReturn);
+
         return () => {
             intentionalClose = true;
+            document.removeEventListener('visibilitychange', onReturn);
+            window.removeEventListener('online', onReturn);
             if (reconnectTimeout) clearTimeout(reconnectTimeout);
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            if (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN) {
                 wsRef.current.close();
             }
         };
@@ -555,6 +575,16 @@ const App = () => {
         : tabOrder.filter(tabId => !tabDefinitions.find(t => t.id === tabId)?.adminOnly);
 
     const activeId = visibleTabOrder[activeTab];
+    useEffect(() => {
+        if (restoredTab.current) return;
+        restoredTab.current = true;
+        if (!isPhoneWidth()) return;
+        let saved = null;
+        try { saved = sessionStorage.getItem('modelserver_tab'); } catch (_) { /* storage off */ }
+        const index = saved == null ? -1 : visibleTabOrder.indexOf(Number(saved));
+        if (index > 0) setActiveTab(index);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     const activeLabel = tabDefinitions.find(t => t.id === activeId)?.label || '';
 
     // A download the server only sees on disk sends no progress frames: refresh
@@ -735,6 +765,18 @@ const App = () => {
         await performLogout();
     };
 
+    // Phones: open the tab at its top, and come back to it when the browser
+    // reloads a page it dropped from memory.
+    const selectTabId = (id) => {
+        const index = visibleTabOrder.indexOf(id);
+        if (index === -1) return;
+        setActiveTab(index);
+        window.scrollTo(0, 0);
+    };
+    useEffect(() => {
+        try { sessionStorage.setItem('modelserver_tab', String(activeId)); } catch (_) { /* storage off */ }
+    }, [activeId]);
+
     // Stable handlers for the memoised tabs.
     const refreshModels = useEvent(fetchModels);
     const refreshInstances = useEvent(fetchInstances);
@@ -755,10 +797,8 @@ const App = () => {
         <ThemeProvider theme={theme}>
             <CssBaseline />
             <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default' }}>
-                {/* Phase 1b sidebar (Tailwind, desktop only). Mobile uses
-                    the existing slide-in Drawer below. The sidebar reads
-                    from the same activeTab state the Drawer uses, so
-                    selecting in either path moves both in lock-step. */}
+                {/* Sidebar from 900px up; below that MobileNav. Both read the
+                    same activeTab state. */}
                 <AppSidebar
                     tabs={tabDefinitions}
                     visibleOrder={visibleTabOrder}
@@ -770,33 +810,40 @@ const App = () => {
                     draggedIndex={draggedTab}
                 />
 
+                {isMobile && (
+                    <MobileNav
+                        tabs={tabDefinitions}
+                        visibleOrder={visibleTabOrder}
+                        activeId={activeId}
+                        slots={shortLandscape ? 5 : (wideMobile ? 6 : 4)}
+                        user={user}
+                        wsConnected={wsConnected}
+                        activeModels={liveInstances.length}
+                        onSelect={selectTabId}
+                        onLogout={handleLogout}
+                    />
+                )}
+
                 {/* Main Content */}
                 <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                     {/* Header */}
-                    <Box sx={{
+                    <Box className="app-header" sx={{
                         px: { xs: 1.5, md: 3 },
                         py: { xs: 1, md: 3 },
-                        minHeight: { xs: '56px', md: '72px' },
+                        minHeight: { xs: '52px', md: '72px' },
                         display: { xs: 'flex', md: 'block' },
                         alignItems: 'center',
                         position: { xs: 'sticky', md: 'static' },
                         top: 0,
                         zIndex: { xs: 20, md: 'auto' },
-                        pt: { xs: 'calc(8px + env(safe-area-inset-top))', md: 3 },
+                        pt: { xs: 'calc(4px + env(safe-area-inset-top))', md: 3 },
+                        pb: { xs: '4px', md: 3 },
                         borderBottom: '1px solid',
                         borderColor: 'divider',
                         bgcolor: 'background.paper',
                     }}>
                         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, minWidth: 0, width: '100%' }}>
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flex: 1 }}>
-                                <IconButton
-                                    aria-label="open navigation"
-                                    onClick={() => setMobileNavOpen(true)}
-                                    sx={{ display: { xs: 'inline-flex', md: 'none' }, mr: 0.5 }}
-                                    size="small"
-                                >
-                                    <MenuIcon />
-                                </IconButton>
                                 <Typography variant="h1" sx={{
                                     background: 'linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-secondary) 100%)',
                                     WebkitBackgroundClip: 'text',
@@ -807,22 +854,13 @@ const App = () => {
                                     textOverflow: { xs: 'ellipsis', md: 'clip' },
                                     minWidth: 0,
                                 }}>
-                                    {/* On mobile show the active tab name (more useful nav context
-                                        than the static product title); on desktop the product title
-                                        sits above the tab strip as before. */}
-                                    <Box component="span" sx={{ display: { xs: 'inline', md: 'none' } }}>
-                                        {activeLabel}
-                                    </Box>
-                                    {/* Desktop slot: show the active tab's label so the header is
-                                        contextual, not a static brand string. The brand "Model
-                                        Server" lives in the sidebar; repeating it here was
-                                        redundant. */}
-                                    <Box component="span" sx={{ display: { xs: 'none', md: 'inline' } }}>
-                                        {activeLabel}
-                                    </Box>
+                                    {activeLabel}
                                 </Typography>
                             </Box>
                             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexShrink: 0 }}>
+                                {isMobile && !wsConnected && (
+                                    <span className="app-offline" role="status">Reconnecting…</span>
+                                )}
                                 {/* Tailwind-based theme picker. Reads/writes
                                     /api/me/preferences and applies the same
                                     CSS variables chat:3002 uses, so theme
@@ -855,6 +893,7 @@ const App = () => {
                                     label={user?.username || 'User'}
                                     size="medium"
                                     variant="outlined"
+                                    className="app-account"
                                     onClick={handleUserMenuOpen}
                                     aria-label={`Account menu — ${user?.username || 'User'}`}
                                     sx={{
@@ -874,96 +913,8 @@ const App = () => {
                         </Box>
                     </Box>
 
-                    {/* Mobile navigation drawer — slides in from the left when
-                        the hamburger button is tapped. Lists the same tabs as
-                        the desktop tab strip, in vertical form with icon +
-                        label, for thumb-friendly navigation. Drag-reorder is
-                        intentionally not exposed here; that's a desktop power
-                        feature. */}
-                    <Drawer
-                        anchor="left"
-                        open={mobileNavOpen}
-                        onClose={() => setMobileNavOpen(false)}
-                        sx={{ display: { xs: 'block', md: 'none' } }}
-                        PaperProps={{ sx: { width: 280, bgcolor: 'background.paper' } }}
-                    >
-                        <Box sx={{ p: 2, borderBottom: '1px solid', borderColor: 'divider' }}>
-                            <Typography variant="h6" sx={{
-                                background: 'linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-secondary) 100%)',
-                                WebkitBackgroundClip: 'text',
-                                WebkitTextFillColor: 'transparent',
-                                fontWeight: 700,
-                                fontSize: '1rem',
-                            }}>
-                                Model Server
-                            </Typography>
-                        </Box>
-                        <List sx={{ pt: 1 }}>
-                            {visibleTabOrder.map((tabId, index) => {
-                                const tab = tabDefinitions.find(t => t.id === tabId);
-                                if (!tab) return null;
-                                const selected = activeTab === index;
-                                return (
-                                    <ListItemButton
-                                        key={tabId}
-                                        selected={selected}
-                                        onClick={() => {
-                                            setActiveTab(index);
-                                            setMobileNavOpen(false);
-                                        }}
-                                        sx={{
-                                            mx: 1, mb: 0.5, borderRadius: 1,
-                                            '&.Mui-selected': {
-                                                bgcolor: 'rgba(99, 102, 241, 0.18)',
-                                                '&:hover': { bgcolor: 'rgba(99, 102, 241, 0.24)' },
-                                            },
-                                        }}
-                                    >
-                                        <ListItemIcon sx={{ minWidth: 36, color: selected ? 'secondary.main' : 'text.secondary' }}>
-                                            {tab.icon}
-                                        </ListItemIcon>
-                                        <ListItemText
-                                            primary={tab.label}
-                                            primaryTypographyProps={{
-                                                fontWeight: selected ? 600 : 500,
-                                                color: selected ? 'text.primary' : 'text.secondary',
-                                            }}
-                                        />
-                                    </ListItemButton>
-                                );
-                            })}
-                        </List>
-                        <Divider sx={{ mt: 1 }} />
-                        <Box sx={{ p: 2 }}>
-                            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 0.5 }}>
-                                Signed in as
-                            </Typography>
-                            <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                                {user?.username || 'User'}
-                            </Typography>
-                            <Box sx={{ mt: 1, display: 'flex', gap: 1, alignItems: 'center' }}>
-                                <Chip
-                                    icon={wsConnected ? <CheckCircleIcon sx={{ fontSize: 16 }} /> : <WarningIcon sx={{ fontSize: 16 }} />}
-                                    label={wsConnected ? 'Connected' : 'Disconnected'}
-                                    size="small"
-                                    color={wsConnected ? 'success' : 'error'}
-                                    variant="outlined"
-                                />
-                                {liveInstances.length > 0 && (
-                                    <Chip
-                                        icon={<MemoryIcon sx={{ fontSize: 16 }} />}
-                                        label={`${liveInstances.length} active`}
-                                        size="small"
-                                        color="secondary"
-                                        variant="outlined"
-                                    />
-                                )}
-                            </Box>
-                        </Box>
-                    </Drawer>
-
                     {/* Tab Panels */}
-                    <Box sx={{ flex: 1, overflow: 'auto', p: { xs: 1.5, md: 3 }, minWidth: 0 }}>
+                    <Box component="main" className="app-main" sx={{ flex: 1, overflow: { xs: 'visible', md: 'auto' }, p: { xs: 1.5, md: 3 }, minWidth: 0 }}>
                         <TabBoundary key={activeId}>
                             <Suspense fallback={<TabLoading />}>
                                 {activeId === 0 && (
@@ -1079,7 +1030,8 @@ const App = () => {
                 open={snackbarOpen}
                 autoHideDuration={4000}
                 onClose={() => setSnackbarOpen(false)}
-                anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                className="app-toast"
+                anchorOrigin={isMobile ? { vertical: 'top', horizontal: 'center' } : { vertical: 'bottom', horizontal: 'right' }}
             >
                 <Alert
                     onClose={() => setSnackbarOpen(false)}
