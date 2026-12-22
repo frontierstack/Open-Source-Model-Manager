@@ -34,6 +34,7 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 // node_modules of its own (and no Node/npm on the user's machine).
 import { Type } from "typebox";
 import * as fs from "fs";
+import { StringDecoder } from "string_decoder";
 import * as os from "os";
 import { spawn, type ChildProcess } from "child_process";
 import { basename, dirname, join, resolve as resolvePath } from "path";
@@ -1847,7 +1848,7 @@ function cleanTerminalOutput(s: string): string {
         .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")       // OSC (title etc.)
         .replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "")               // CSI
         .replace(/\x1b[@-Z\\-_]/g, "")                            // 2-byte escapes
-        .replace(/\r\n/g, "\n")
+        .replace(/\r+\n/g, "\n")
         .replace(/[\x00\x0b\x0c\x0e-\x1a\x1c-\x1f]/g, "");
     // Progress bars redraw lines with bare \r — keep only the final draw.
     out = out.split("\n").map((line) => {
@@ -1855,6 +1856,24 @@ function cleanTerminalOutput(s: string): string {
         return i >= 0 ? line.slice(i + 1) : line;
     }).join("\n");
     return out;
+}
+
+// Output arrives in arbitrary slices. A slice that ends inside a multi-byte
+// character, an escape sequence or a "\r\n" is held back until the rest comes:
+// a pty line cut between \r and \n used to lose its whole text.
+export function terminalReader(append: (text: string, overwrite: boolean) => void) {
+    const dec = new StringDecoder("utf8");
+    let held = "";
+    const feed = (raw: string, end: boolean) => {
+        let text = held + raw;
+        const cut = end ? null : /(?:\r+|\x1b(?:\[[0-9;?]*[ -\/]*|\][^\x07\x1b]{0,2000}\x1b?)?)$/.exec(text);
+        held = cut ? cut[0] : "";
+        if (cut) text = text.slice(0, cut.index);
+        // A bare \r in its first line redraws the line that is already there.
+        const overwrite = /^[^\n]*\r(?![\r\n])/.test(text);
+        if (text) append(cleanTerminalOutput(text), overwrite);
+    };
+    return { data: (chunk: Buffer) => feed(dec.write(chunk), false), end: () => feed(dec.end(), true) };
 }
 
 // Spawn `command` under a pty when the platform allows it.
@@ -1895,16 +1914,19 @@ function openShellSession(command: string, cwd?: string): ShellSession | { error
         pending: "", lastDataAt: Date.now(), lastUsedAt: Date.now(),
         alive: true, exit: null, truncated: false,
     };
-    const onData = (chunk: Buffer) => {
-        sess.pending += cleanTerminalOutput(chunk.toString("utf8"));
-        sess.lastDataAt = Date.now();
+    const append = (text: string, overwrite: boolean) => {
+        if (overwrite) sess.pending = sess.pending.slice(0, sess.pending.lastIndexOf("\n") + 1);
+        sess.pending += text;
         if (sess.pending.length > SHELL_PENDING_CAP) {
             sess.pending = sess.pending.slice(-SHELL_PENDING_CAP);
             sess.truncated = true;
         }
     };
-    proc.stdout?.on("data", onData);
-    proc.stderr?.on("data", onData);
+    for (const stream of [proc.stdout, proc.stderr]) {
+        const reader = terminalReader(append);
+        stream?.on("data", (chunk: Buffer) => { sess.lastDataAt = Date.now(); reader.data(chunk); });
+        stream?.on("end", () => reader.end());
+    }
     proc.on("error", (e) => {
         sess.pending += `\n[spawn error: ${e.message}]`;
         sess.alive = false;
@@ -2050,9 +2072,9 @@ function runPowerShell(script: string, timeoutMs: number, cwd?: string): Promise
             resolveP({ out: `failed to start powershell.exe: ${(e as Error).message}`, code: -1, timedOut: false });
             return;
         }
-        const add = (b: Buffer) => { out += b.toString("utf8"); if (out.length > 400_000) out = out.slice(-300_000); };
-        child.stdout?.on("data", add);
-        child.stderr?.on("data", add);
+        const add = (b: string) => { out += b; if (out.length > 400_000) out = out.slice(-300_000); };
+        child.stdout?.setEncoding("utf8").on("data", add);
+        child.stderr?.setEncoding("utf8").on("data", add);
         const t = setTimeout(() => { timedOut = true; try { child.kill("SIGKILL"); } catch { /* gone */ } }, timeoutMs);
         child.on("error", (e) => { out += `\n[powershell.exe: ${e.message}]`; });
         child.on("close", (code) => { clearTimeout(t); resolveP({ out, code, timedOut }); });

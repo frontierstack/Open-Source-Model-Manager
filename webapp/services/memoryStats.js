@@ -951,11 +951,11 @@ function correctionReadiness(shard, themes = []) {
  */
 function repeatTasks(archived, rows, label = new Map(), minSimilarity = 0.7) {
     const byTheme = new Map();
-    for (const r of rows) { if (!byTheme.has(r.th)) byTheme.set(r.th, []); byTheme.get(r.th).push(r); }
+    for (const r of rows) { if (!byTheme.has(r.th)) byTheme.set(r.th, []); byTheme.get(r.th).push([Date.parse(r.t), r]); }
     const rowAt = (th, at) => {
         const t = Date.parse(at);
         let best = null, bd = 10000;
-        for (const r of (byTheme.get(th) || [])) { const d = Math.abs(Date.parse(r.t) - t); if (d < bd) { bd = d; best = r; } }
+        for (const [rt, r] of (byTheme.get(th) || [])) { const d = Math.abs(rt - t); if (d < bd) { bd = d; best = r; } }
         return best;
     };
     const pairs = [];

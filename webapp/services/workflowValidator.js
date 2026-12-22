@@ -25,7 +25,7 @@
  * guessing), and the test report.
  */
 
-const { BUILTIN_NODE_TYPES } = require('./automationEngine');
+const { BUILTIN_NODE_TYPES, cronProblem } = require('./automationEngine');
 
 const GATE_TYPES = new Set(['gate.if', 'gate.filter', 'gate.switch']);
 
@@ -176,6 +176,19 @@ function reachableFromTriggers(nodes, edges) {
         }
     }
     return seen;
+}
+
+// Can `to` be reached by following edges out of `from`?
+function reaches(outgoing, from, to) {
+    const seen = new Set(), stack = [from];
+    while (stack.length) {
+        for (const e of (outgoing.get(stack.pop()) || [])) {
+            const t = String(e.target);
+            if (t === to) return true;
+            if (!seen.has(t)) { seen.add(t); stack.push(t); }
+        }
+    }
+    return false;
 }
 
 /**
@@ -398,6 +411,19 @@ function validateWorkflow(wf) {
         // ── Reachability ──
         if (!reachable.has(id) && triggers.length) {
             push('high', id, 'unreachable', `no path from the trigger reaches "${id}" — this step never runs`);
+        }
+
+        // ── A loop in the wiring: every step on it waits for itself ──
+        if (reaches(outgoing, id, id)) {
+            push('high', id, 'loop', `"${id}" is wired in a loop (following its connections leads back to it), so it waits for its own result and never runs — remove the edge that goes back`);
+        }
+
+        // ── A schedule that can never fire ──
+        if (n.type === 'trigger.schedule') {
+            for (const c of [].concat(d.crons || [], d.cron || []).filter(c => typeof c === 'string' && c.trim())) {
+                const why = cronProblem(c);
+                if (why) push('high', id, 'bad_cron', `the schedule "${c}" never fires: ${why}`);
+            }
         }
 
         // ── Gates must actually branch ──

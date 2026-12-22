@@ -137,7 +137,7 @@ function buildEditUserMessage(wf, prompt) {
 
 function setPath(obj, path, value) {
     const parts = String(path).split('.').filter(Boolean);
-    if (!parts.length) return;
+    if (!parts.length || parts.includes('__proto__')) return;
     let cur = obj;
     for (let i = 0; i < parts.length - 1; i++) {
         if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object' || Array.isArray(cur[parts[i]])) cur[parts[i]] = {};
@@ -420,7 +420,7 @@ function applyEditOps(wf, ops, { prompt = '', now = Date.now() } = {}) {
                     // whitespace-tolerant match
                     const esc = find.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
                     const re = new RegExp(esc);
-                    if (esc && re.test(cur)) next = cur.replace(re, rep);
+                    if (esc && re.test(cur)) next = cur.replace(re, () => rep);
                 } else if (op.append) next = cur + String(op.append);
                 if (next == null) throw new Error(`could not find the text to replace in ${field}`);
                 setPath(n.data, field, next);
