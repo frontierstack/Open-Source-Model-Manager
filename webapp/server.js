@@ -11606,7 +11606,7 @@ async function executeWorkflowRun(wf, { userId = null, apiKeyData = null, trigge
             finishedAt: new Date().toISOString(),
             error: outcome.error,
             nodes: outcome.timeline,
-            result: outcome.result,
+            result: automationEngine.storableResult(outcome.result),
             health,
         });
     } catch (_) {}

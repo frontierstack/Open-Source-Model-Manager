@@ -1608,6 +1608,14 @@ function summarizeOutput(output) {
     }
 }
 
+// The final result as kept in the run history. It was stored whole while every
+// step's output is capped: a 10 MB page or map result, 200 runs over.
+const STORED_RESULT_MAX = 256 * 1024;
+function storableResult(result) {
+    try { return (JSON.stringify(result) || '').length > STORED_RESULT_MAX ? summarizeOutput(result) : result; }
+    catch { return summarizeOutput(result); }
+}
+
 // ---------------------------------------------------------------------------
 // Run-health assessment — the core of result-aware "Test & improve".
 //
@@ -2610,6 +2618,7 @@ module.exports = {
     recoverResidualFromOriginal,
     diffWorkflows,
     assessRunHealth,
+    storableResult,
     shouldRepair,
     summarizeIssues,
     findStatefulNodes,
