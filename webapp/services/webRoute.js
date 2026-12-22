@@ -123,6 +123,15 @@ function siteOf(host) {
     return String(host || '').toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
 }
 
+/** The IPv4 address inside an IPv4-mapped IPv6 one (::ffff:10.0.0.1 or ::ffff:a00:1), or ''. */
+function mappedV4(ip) {
+    const m = /^(?:0{1,4}:){0,5}:{0,2}ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/i.exec(String(ip || ''));
+    if (!m) return '';
+    if (m[1]) return net.isIPv4(m[1]) ? m[1] : '';
+    const hi = parseInt(m[2], 16), lo = parseInt(m[3], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
 function isPrivateIp(ip) {
     if (net.isIPv4(ip)) {
         const [a, b] = ip.split('.').map(Number);
@@ -132,7 +141,7 @@ function isPrivateIp(ip) {
     if (net.isIPv6(ip)) {
         const v = ip.toLowerCase();
         return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80')
-            || v.startsWith('::ffff:') && isPrivateIp(v.slice(7));
+            || !!mappedV4(v) && isPrivateIp(mappedV4(v));
     }
     return false;
 }
@@ -232,7 +241,7 @@ function setNoFallback(list) {
 
 function ipOnNoFallback(ip) {
     if (!ip) return false;
-    const v = String(ip).toLowerCase().replace(/^::ffff:/, '');
+    const v = mappedV4(ip) || String(ip).toLowerCase();
     if (noFallback.ips.has(v)) return true;
     if (net.isIPv4(v) && noFallback.cidrs.length) {
         const n = ipv4ToInt(v);
@@ -292,6 +301,8 @@ function record(host, route, via, note) {
     const e = { at: Date.now(), host: siteOf(host), route, via: via || '', note: note || '' };
     recent.push(e);
     if (recent.length > RECENT_MAX) recent.splice(0, recent.length - RECENT_MAX);
+    if (torRefused.size > 1000) for (const [k, r] of torRefused) if (r.until <= e.at) torRefused.delete(k);
+    if (failCounts.size > 1000) failCounts.clear();
     if (route === 'tor') stats.tor++; else if (route === 'proton') stats.proton++; else if (route === 'direct') stats.direct++;
 }
 
@@ -428,6 +439,9 @@ function summarize(hosts, sinceMs) {
 // ---------------------------------------------------------------------------
 
 function socksConnect(host, port, timeoutMs = TOR_CONNECT_TIMEOUT_MS, route = 'tor') {
+    // SOCKS carries the name's length in one byte: a longer name would be cut
+    // into another name, port and payload.
+    if (Buffer.byteLength(String(host)) > 255) return Promise.reject(new Error('host name too long'));
     if (route === 'proton') return protonVpn.socksConnect(host, port, timeoutMs);
     return new Promise((resolve, reject) => {
         const sock = net.connect(SOCKS_PORT, '127.0.0.1');
@@ -812,6 +826,25 @@ function writeTorrc() {
     return rc;
 }
 
+// While its relays are unreachable Tor repeats the same few warnings with other
+// counts and relay names, hundreds of lines an hour. Each kind is logged once,
+// then counted and summed up once per window.
+const TOR_WARN_WINDOW_MS = parseInt(process.env.TOR_WARN_WINDOW_MS || String(30 * 60 * 1000), 10);
+const torWarnings = new Map();    // kind -> { n, last }
+function logTorWarning(text) {
+    if (/\d+ connections have failed:\s*$/.test(text)) return;        // heading of the "died in state" lines
+    const kind = text.replace(/\(.*$/, '').replace(/\d+/g, 'N').trim();
+    const seen = torWarnings.get(kind);
+    if (seen) { seen.n++; seen.last = text; return; }
+    log(`tor: ${text}`);
+    const e = { n: 0, last: text };
+    torWarnings.set(kind, e);
+    setTimeout(() => {
+        torWarnings.delete(kind);
+        if (e.n) log(`tor: repeated ${e.n} more time${e.n === 1 ? '' : 's'} in ${Math.round(TOR_WARN_WINDOW_MS / 60000)} min, last: ${e.last}`);
+    }, TOR_WARN_WINDOW_MS).unref();
+}
+
 function startTor() {
     if (torProc || !torWanted) return;
     const bin = torBinary();
@@ -837,12 +870,18 @@ function startTor() {
             }
         }
         // Port checks and reads of IP-address URLs hand Tor a bare address on purpose.
-        if (/\[(warn|err)\]/.test(line) && !/running Tor as root|giving Tor only an IP address/.test(line)) log(`tor: ${torLastLine}`);
+        if (/\[(warn|err)\]/.test(line) && !/running Tor as root|giving Tor only an IP address/.test(line)) logTorWarning(torLastLine);
     };
     let pending = '';
     const feed = d => { pending += d.toString(); const parts = pending.split('\n'); pending = parts.pop(); parts.forEach(onLine); };
     proc.stdout.on('data', feed);
     proc.stderr.on('data', feed);
+    proc.on('error', e => {                                           // could not be started ('exit' does not follow)
+        if (torProc !== proc) return;
+        torProc = null;
+        torLastLine = `tor: ${e.message}`; log(torLastLine);
+        if (torWanted) setTimeout(startTor, 60000).unref();
+    });
     proc.on('exit', (code, sig) => {
         if (torProc === proc) torProc = null;
         torReady = false;
@@ -967,7 +1006,7 @@ function clearRefused(site) {
 
 module.exports = {
     init, setMode, getMode, configure, withRouteContext, ROUTE_ERROR_HEADER, settings, status, clearRefused, checkExitIp, isPrivateRoute, ROUTE_LABEL, protonVpn,
-    routeFor, routesFor: plan, connectVia, noteSlow, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
+    routeFor, routesFor: plan, connectVia, noteSlow, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, mappedV4, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
     get directFallback() { return directFallback; },
     _internals: { plan, setTorReadyForTest: (v) => { torReady = !!v; }, setSwitchesForTest: (t, p, f) => { torOn = !!t; protonOn = !!p; directFallback = !!f; mode = computeMode(); } },
