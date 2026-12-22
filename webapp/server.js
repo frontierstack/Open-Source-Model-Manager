@@ -8407,6 +8407,7 @@ app.get('/api/system/tools-catalog', requireAuth, async (req, res) => {
         res.json({
             count: names.length,
             staticCount: t.toolRegistry.size,
+            embeddingEngine: embeddingEngine.status(),
             tools: names,
         });
     } catch (e) {
@@ -42110,6 +42111,7 @@ server.listen(PORT, async () => {
     // Warm up the embedding engine in the background so the model is resident
     // before the first memory/tool-router query. Fire-and-forget — boot must
     // not block on the model load, and callers lazily spawn it anyway.
+    embeddingEngine.setWarnHook((message) => broadcast({ type: 'log', level: 'warning', message }));
     embeddingEngine.ensureEngine()
         .then(() => embeddingEngine.health())
         .then((h) => console.log(`[embed] engine ready (${h.model}, dim=${h.dim})`))

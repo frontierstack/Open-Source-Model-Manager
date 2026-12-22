@@ -47,10 +47,11 @@ _model = None
 _hashing = None
 _mode = None
 _dim = None
+_fallback_reason = ''
 
 
 def _init_backend():
-    global _model, _hashing, _mode, _dim
+    global _model, _hashing, _mode, _dim, _fallback_reason
     try:
         from model2vec import StaticModel
         _model = StaticModel.from_pretrained(MODEL_NAME)
@@ -59,6 +60,8 @@ def _init_backend():
         print(f'[embedding_engine] embedding backend: {_mode} (dim={_dim})', flush=True)
         return
     except Exception as e:  # pragma: no cover - environment dependent
+        _model = None
+        _fallback_reason = str(e)[:300]
         print(f'[embedding_engine] model2vec unavailable ({e}); falling back to lexical hashing', flush=True)
     # Lexical fallback — fixed-dim, stateless, no model download required.
     from sklearn.feature_extraction.text import HashingVectorizer
@@ -92,7 +95,7 @@ def _hashing_embed(texts):
 # Per-index SQLite + in-memory matrix cache
 # ---------------------------------------------------------------------------
 
-_write_lock = threading.Lock()
+_write_lock = threading.RLock()
 _cache_lock = threading.Lock()
 _cache = {}  # indexDir -> {'mtime': float, 'mat': ndarray, 'rows': [(doc_id, filename, ord, text)]}
 
@@ -111,7 +114,47 @@ def _connect(index_dir):
         'doc_id TEXT, filename TEXT, ord INTEGER, text TEXT, emb BLOB)'
     )
     conn.execute('CREATE INDEX IF NOT EXISTS idx_chunks_doc ON chunks(doc_id)')
+    conn.execute('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)')
+    if _stored_embedder(conn) != _embedder():
+        _reembed(conn, index_dir)
     return conn
+
+
+def _embedder():
+    return f'{_mode}|{_dim}'
+
+
+def _stored_embedder(conn):
+    row = conn.execute("SELECT value FROM meta WHERE key = 'embedder'").fetchone()
+    return row[0] if row else None
+
+
+def _reembed(conn, index_dir):
+    """Vectors made by another backend mean nothing to this one, and both
+    backends are 512-d, so nothing would fail: every similarity would simply be
+    noise. The text is stored next to them, so embed it again in place."""
+    with _write_lock:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            was = _stored_embedder(conn)
+            if was == _embedder():
+                conn.rollback()
+                return
+            rows = conn.execute('SELECT id, text FROM chunks ORDER BY id').fetchall()
+            for i in range(0, len(rows), 512):
+                part = rows[i:i + 512]
+                embs = _embed([t for _id, t in part])
+                conn.executemany('UPDATE chunks SET emb = ? WHERE id = ?',
+                                 [(embs[j].tobytes(), part[j][0]) for j in range(len(part))])
+            conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('embedder', ?)", (_embedder(),))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            conn.close()
+            raise
+    _invalidate(index_dir)
+    if rows:
+        print(f'[embedding_engine] re-embedded {len(rows)} chunk(s) in {index_dir} ({was or "backend not recorded"} -> {_embedder()})', flush=True)
 
 
 def _invalidate(index_dir):
@@ -143,7 +186,10 @@ def _load_matrix(index_dir):
     finally:
         conn.close()
     with _cache_lock:
+        _cache.pop(key, None)
         _cache[key] = {'mtime': mtime, 'mat': mat, 'rows': rows}
+        while len(_cache) > 32:                      # superseded tool indexes, idle accounts
+            _cache.pop(next(iter(_cache)))
     return mat, rows
 
 
@@ -336,7 +382,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/health':
-            return self._send(200, {'ok': True, 'model': _mode, 'mode': _mode, 'dim': _dim})
+            return self._send(200, {'ok': True, 'model': _mode, 'mode': _mode, 'dim': _dim,
+                                    'degraded': _model is None, 'reason': _fallback_reason})
         self._send(404, {'ok': False, 'error': 'not found'})
 
     def do_POST(self):

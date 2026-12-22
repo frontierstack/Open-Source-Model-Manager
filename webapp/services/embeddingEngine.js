@@ -22,6 +22,23 @@ let engineProc = null;
 let engineBaseHost = '127.0.0.1';
 let enginePort = null;
 let startPromise = null;
+let current = { mode: null, degraded: false, reason: '' };   // the running engine's backend
+let warnHook = null;
+
+/** Where a degraded start is reported besides the console (the Logs tab). */
+function setWarnHook(fn) { warnHook = fn; }
+
+/** { running, mode, degraded, reason }: degraded = word matching instead of meaning. */
+function status() { return { running: !!(engineProc && enginePort), ...current }; }
+
+async function noteBackend() {
+    const h = await engineRequest('/health', null, { method: 'GET' });
+    current = { mode: h.mode, degraded: !!h.degraded, reason: h.reason || '' };
+    if (!current.degraded) return;
+    const msg = `[Embedding engine] The semantic model could not be loaded (${current.reason || 'unknown reason'}); tool selection and past-task recall use plain word matching until this is fixed.`;
+    if (warnHook) { try { warnHook(msg); } catch (_) {} }
+    console.warn(msg);
+}
 
 function log(...a) { console.log('[embed]', ...a); }
 
@@ -41,6 +58,7 @@ function spawnEngine() {
                 enginePort = parseInt(m[1], 10);
                 log(`engine listening on ${engineBaseHost}:${enginePort}`);
                 resolve();
+                noteBackend().catch(() => {});
             }
         };
 
@@ -59,7 +77,7 @@ function spawnEngine() {
         });
         proc.on('exit', (code, sig) => {
             log(`engine exited (code=${code} sig=${sig})`);
-            if (engineProc === proc) { engineProc = null; enginePort = null; }
+            if (engineProc === proc) { engineProc = null; enginePort = null; startPromise = null; }
             if (!settled) { settled = true; reject(new Error(`embedding engine exited before listening (code=${code})`)); }
         });
         proc.on('error', (err) => {
@@ -68,8 +86,8 @@ function spawnEngine() {
 
         // Model load can take a few seconds; give it generous headroom.
         setTimeout(() => {
-            if (!settled) { settled = true; reject(new Error('embedding engine startup timed out')); }
-        }, 90000);
+            if (!settled) { settled = true; try { proc.kill('SIGKILL'); } catch (_) {} reject(new Error('embedding engine startup timed out')); }
+        }, 90000).unref();
     });
 }
 
@@ -101,7 +119,7 @@ function engineRequest(pathName, bodyObj, { method = 'POST' } = {}) {
                 try {
                     const json = JSON.parse(data || '{}');
                     if (res.statusCode >= 400 || json.ok === false) {
-                        return reject(new Error(json.error || `engine ${res.statusCode}`));
+                        return reject(Object.assign(new Error(json.error || `engine ${res.statusCode}`), { answered: true }));
                     }
                     resolve(json);
                 } catch (e) { reject(new Error('engine bad response: ' + e.message)); }
@@ -116,12 +134,18 @@ function engineRequest(pathName, bodyObj, { method = 'POST' } = {}) {
 
 async function call(pathName, body, opts) {
     await ensureEngine();
+    const proc = engineProc;
     try {
         return await engineRequest(pathName, body, opts);
     } catch (e) {
+        if (e.answered) throw e;                     // it runs; it could not do this one
         // One transparent retry after a respawn — covers a crashed engine.
-        log(`request ${pathName} failed (${e.message}); respawning engine`);
-        engineProc = null; enginePort = null; startPromise = null;
+        // Several calls can fail with it: only the first replaces the process.
+        if (proc && engineProc === proc) {
+            log(`request ${pathName} failed (${e.message}); respawning engine`);
+            engineProc = null; enginePort = null; startPromise = null;
+            try { proc.kill('SIGKILL'); } catch (_) {}
+        }
         await ensureEngine();
         return engineRequest(pathName, body, opts);
     }
@@ -133,4 +157,4 @@ async function health() {
 }
 
 
-module.exports = { ensureEngine, health, call, engineCall: call };
+module.exports = { ensureEngine, health, call, engineCall: call, status, setWarnHook };
