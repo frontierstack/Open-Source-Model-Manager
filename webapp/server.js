@@ -27111,8 +27111,12 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // 64 (server.js floor) and sglang rejects the whole request with
             // "exceeds maximum context length". Always preserves: system,
             // original user message, and the most recent tool-call round.
+            // A message's size as sent: a call's arguments count too (a file
+            // written with create_file lives only there).
+            const messageTokens = (m) => estimateTokens(m.content) + (Array.isArray(m.tool_calls) && m.tool_calls.length
+                ? estimateTokensFromLength(m.tool_calls.reduce((s, c) => s + String(c?.function?.arguments || '').length + 80, 0)) : 0);
             const trimToolHistoryToFit = (messages, budget) => {
-                const total = (msgs) => msgs.reduce((s, m) => s + estimateTokens(m.content), 0);
+                const total = (msgs) => msgs.reduce((s, m) => s + messageTokens(m), 0);
                 let dropped = 0, truncated = 0;
                 // Phase 1 — drop oldest COMPLETE tool-call rounds (cleanest: keeps
                 // message coherence). Always keeps the most recent round.
@@ -27607,7 +27611,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // streamOneRequest's accurate pre-clamp so the model always gets
                 // at least MIN_OUTPUT_BUDGET to emit a complete tool call.
                 const roundInputTokens = currentMessages.reduce(
-                    (sum, m) => sum + estimateTokens(m.content), 0
+                    (sum, m) => sum + messageTokens(m), 0
                 );
                 const roundHeadroom = contextSize - roundInputTokens - toolCatalogTokens - 200;
                 // Tool-emitting rounds need a BIGGER output budget than a prose
