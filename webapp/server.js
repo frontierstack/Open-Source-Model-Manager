@@ -8288,6 +8288,21 @@ app.get('/api/browser-agent/shots/:runId/:file', requireAuth, async (req, res) =
     } catch (_) { res.status(404).end(); }
 });
 
+// Header values are Latin-1: a CJK, emoji or em-dash file name in the plain
+// form makes setHeader throw and the download fail. It gets an ASCII stand-in
+// and the real name travels in filename*, which every browser prefers.
+function contentDisposition(type, name) {
+    const ascii = String(name).replace(/[^\x20-\x7e]/g, '_').replace(/["\\%]/g, '');
+    const star = encodeURIComponent(String(name).replace(/\p{Surrogate}/gu, '_')).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    return `${type}; filename="${ascii}"; filename*=UTF-8''${star}`;
+}
+
+// Stream a file to a response. pipeline (unlike pipe) also closes the file when
+// the client goes away half way, instead of leaking its descriptor.
+function streamFileTo(res, filePath) {
+    require('stream').pipeline(fsSync.createReadStream(filePath), res, () => {});
+}
+
 app.get('/api/tool-artifacts/:runId/:filename', requireAuth, async (req, res) => {
     const path_ = require('path');
     const { runId, filename } = req.params;
@@ -8356,42 +8371,36 @@ app.get('/api/tool-artifacts/:runId/:filename', requireAuth, async (req, res) =>
             req.query.download === 'true' ||
             req.query.disposition === 'attachment';
         const dispType = (forceDownload || !INLINE_RENDERABLE.has(ext)) ? 'attachment' : 'inline';
-        const safeForHeader = safeName.replace(/"/g, '');
-        const utf8FilenameStar = encodeURIComponent(safeName).replace(/['()]/g, escape);
         res.setHeader('Content-Type', ARTIFACT_MIME[ext] || 'application/octet-stream');
-        res.setHeader(
-            'Content-Disposition',
-            `${dispType}; filename="${safeForHeader}"; filename*=UTF-8''${utf8FilenameStar}`,
-        );
+        res.setHeader('Content-Disposition', contentDisposition(dispType, safeName));
         // CSP override for HTML artifacts. The global Helmet CSP is nonce-based
         // (`script-src 'self' 'nonce-…'`, no unsafe-inline) — correct for the
         // app shell, but it BLOCKS the inline <script> in a model-generated
         // page (e.g. a calculator's button handlers) when that page is loaded
         // in the ArtifactsPanel preview iframe, so the page renders but nothing
-        // works. These artifacts are always shown in a SANDBOXED iframe with an
-        // opaque origin (no allow-same-origin), which is the real security
-        // boundary — the framed code cannot reach the parent app, its cookies,
-        // or its storage regardless of this permissive CSP. So relax it here so
-        // generated pages actually run.
+        // works. The panel shows them in a SANDBOXED iframe with an opaque origin
+        // (no allow-same-origin), which is the real security boundary. The same
+        // link opened in its own tab has no iframe, so the header carries the same
+        // sandbox: otherwise a hostile page runs on this origin with the user's
+        // session. So relax the rest here so generated pages actually run.
         // An SVG opened on its own runs its scripts on this origin; a
         // model-written or analysed SVG can be hostile (cookie stealers), so
         // it gets no scripts, no network and a sandbox. <img> use is unaffected.
-        if (ext === 'svg') {
+        if (ext === 'svg' || ext === 'xml') {
             res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox");
         }
         if (ext === 'html') {
             res.setHeader(
                 'Content-Security-Policy',
                 "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; " +
-                "img-src * data: blob:; font-src * data: blob:; media-src * data: blob:;",
+                "img-src * data: blob:; font-src * data: blob:; media-src * data: blob:; " +
+                "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
             );
         }
         // Match same-origin already, but X-Content-Type-Options is set globally
         // by helmet so the declared Content-Type is honored without sniffing.
         res.setHeader('Content-Length', String(st.size));
-        const stream = require('fs').createReadStream(filePath);
-        stream.on('error', () => res.end());
-        stream.pipe(res);
+        streamFileTo(res, filePath);
     } catch (e) {
         if (e.code === 'ENOENT') return res.status(404).json({ error: 'artifact not found' });
         res.status(500).json({ error: e.message });
@@ -11792,9 +11801,9 @@ app.get('/api/automations/runs/:runId/artifacts/:name', requireAuth, async (req,
         const ext = (safe.split('.').pop() || '').toLowerCase();
         const mime = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', csv: 'text/csv', txt: 'text/plain', json: 'application/json', html: 'text/html', md: 'text/markdown', zip: 'application/zip' }[ext] || 'application/octet-stream';
         res.setHeader('Content-Type', mime);
-        if (req.query.download) res.setHeader('Content-Disposition', `attachment; filename="${safe}"`);
+        if (req.query.download) res.setHeader('Content-Disposition', contentDisposition('attachment', safe));
         res.setHeader('Content-Length', st.size);
-        require('fs').createReadStream(file).pipe(res);
+        streamFileTo(res, file);
     } catch (e) {
         res.status(404).json({ error: 'not found' });
     }
@@ -13032,13 +13041,7 @@ app.get('/api/agent-workspaces/file', requireAuth, async (req, res) => {
         // Stream rather than fs.readFile — a single-buffer read throws
         // ERR_FS_FILE_TOO_LARGE past ~2 GiB, so multi-GB downloads (e.g. a
         // full video pulled by download_video) would otherwise 500.
-        const stream = fsSync.createReadStream(target);
-        stream.on('error', (err) => {
-            console.error('Agent workspace download stream failed:', err);
-            if (!res.headersSent) res.status(500).json({ error: 'Download failed' });
-            else res.destroy();
-        });
-        stream.pipe(res);
+        streamFileTo(res, target);
     } catch (e) {
         if (e.httpStatus) return res.status(e.httpStatus).json({ error: e.message });
         console.error('Agent workspace download failed:', e);
@@ -20332,7 +20335,7 @@ app.get('/api/attachments/:id', requireAuth, async (req, res) => {
     // Allow inline rendering (the chat UI reads this as a Blob via fetch).
     res.setHeader('Cache-Control', 'private, max-age=300');
     if (loaded.meta.filename) {
-        res.setHeader('Content-Disposition', `inline; filename="${loaded.meta.filename.replace(/"/g, '')}"`);
+        res.setHeader('Content-Disposition', contentDisposition('inline', loaded.meta.filename));
     }
     res.end(loaded.bytes);
 });
