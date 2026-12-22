@@ -3,10 +3,8 @@ const https = require('https');
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
-const session = require('express-session');
-const FileStore = require('session-file-store')(session);
 const { createProxyMiddleware } = require('http-proxy-middleware');
+const { compressedAssets } = require('./staticAssets');
 
 const app = express();
 
@@ -17,54 +15,41 @@ const PORT = process.env.PORT || 3002;
 // host-gateway mapping being intact (which gets corrupted when dockerd is
 // reloaded, e.g. during the gVisor runtime install).
 const WEBAPP_URL = process.env.WEBAPP_URL || 'https://webapp:3001';
-// Use the same session secret as main webapp for shared authentication
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
-// Session directory - matches main webapp location
-const SESSION_DIR = process.env.SESSION_DIR || '/models/.modelserver/sessions';
-
-// Ensure session directory exists
-if (!fs.existsSync(SESSION_DIR)) {
-    fs.mkdirSync(SESSION_DIR, { recursive: true });
-}
-
-// Session configuration - MUST match main webapp for shared authentication
-const sessionConfig = {
-    store: new FileStore({
-        path: SESSION_DIR,
-        ttl: 86400 * 7,
-        retries: 3,
-        secret: SESSION_SECRET,
-        reapInterval: -1, // Disable automatic cleanup (matches main webapp)
-    }),
-    secret: SESSION_SECRET,
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-        secure: true,
-        httpOnly: true,
-        maxAge: 86400 * 7 * 1000,
-        sameSite: 'lax',
-    },
-    name: 'modelserver.sid', // Use same cookie name as main webapp
-};
-
-app.use(session(sessionConfig));
+// Sign-in lives in the webapp alone: the session cookie passes through with every
+// proxied request. (This server used to open the same session files as well,
+// for nothing it read, and one unreadable file took the whole process down.)
 
 // Note: We intentionally DO NOT use express.json() or express.urlencoded() here
 // because it would consume the request body before the proxy can forward it.
 // All API requests are proxied to the main webapp which handles body parsing.
 
-// Serve static files (no-cache on JS/CSS so rebuilds are picked up immediately).
+// Build stamp from the bundle's mtime: the page asks for its assets with ?v=<stamp>,
+// so browsers refetch after each rebuild, regardless of any aggressive HTTP caching.
+const INDEX_HTML_PATH = path.join(__dirname, 'public', 'index.html');
+const BUNDLE_PATH = path.join(__dirname, 'public', 'bundle.js');
+const STYLES_PATH = path.join(__dirname, 'public', 'styles.css');
+function assetVersion() {
+    try {
+        const b = fs.statSync(BUNDLE_PATH).mtimeMs;
+        const s = fs.existsSync(STYLES_PATH) ? fs.statSync(STYLES_PATH).mtimeMs : 0;
+        return String(Math.floor(Math.max(b, s)));
+    } catch { return String(Date.now()); }
+}
+// With the current stamp (or a content hash in its name) a file can be kept for
+// good; asked for in any other way it is checked on every load.
+const assetCacheControl = (req, filePath) => (req.query.v === assetVersion() || /\.[0-9a-f]{16,}\.(js|mjs|css)$/.test(filePath)
+    ? 'public, max-age=31536000, immutable' : 'no-cache, must-revalidate');
+
+// Serve static files (no-cache on unstamped JS/CSS so rebuilds are picked up immediately).
 // `index: false` disables express.static's default behavior of serving
 // public/index.html for `/`, so our custom handler below (which rewrites
 // bundle/styles URLs with a cache-bust stamp) always runs for HTML requests.
+app.use(compressedAssets(path.join(__dirname, 'public'), assetCacheControl));
 app.use(express.static(path.join(__dirname, 'public'), {
     index: false,
     setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.js') || filePath.endsWith('.css')) {
-            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-        }
+        if (/\.(js|mjs|css)$/.test(filePath)) res.setHeader('Cache-Control', assetCacheControl(res.req, filePath));
     },
 }));
 
@@ -112,19 +97,6 @@ app.use('/api', apiProxy);
 app.get('/health', (req, res) => {
     res.json({ status: 'ok', service: 'chat-webapp' });
 });
-
-// Build an asset version stamp from bundle mtime so browsers are forced to
-// refetch after each rebuild, regardless of any aggressive HTTP caching.
-const INDEX_HTML_PATH = path.join(__dirname, 'public', 'index.html');
-const BUNDLE_PATH = path.join(__dirname, 'public', 'bundle.js');
-const STYLES_PATH = path.join(__dirname, 'public', 'styles.css');
-function assetVersion() {
-    try {
-        const b = fs.statSync(BUNDLE_PATH).mtimeMs;
-        const s = fs.existsSync(STYLES_PATH) ? fs.statSync(STYLES_PATH).mtimeMs : 0;
-        return String(Math.floor(Math.max(b, s)));
-    } catch { return String(Date.now()); }
-}
 
 // Serve React app for all other routes — rewrite bundle/styles URLs with a
 // version query string so the browser is forced to pull the latest build.

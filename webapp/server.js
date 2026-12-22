@@ -3745,12 +3745,15 @@ app.get(['/', '/index.html'], async (req, res) => {
     }
 });
 
+// A build names its bundle after its content, so that URL never changes meaning
+// and a browser may keep it; anything else is checked on every load.
+const assetCacheControl = (req, filePath) => (/\.[0-9a-f]{16,}\.(js|mjs|css)$/.test(filePath)
+    ? 'public, max-age=31536000, immutable' : 'no-cache, must-revalidate');
+app.use(require('./services/staticAssets').compressedAssets(path.join(__dirname, 'public'), assetCacheControl));
 app.use(express.static(path.join(__dirname, 'public'), {
     index: false,  // index.html is served by the nonce-injecting route above
     setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.js') || filePath.endsWith('.css')) {
-            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-        }
+        if (/\.(js|mjs|css)$/.test(filePath)) res.setHeader('Cache-Control', assetCacheControl(res.req, filePath));
     },
 }));
 
