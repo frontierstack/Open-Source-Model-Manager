@@ -13559,6 +13559,14 @@ app.get('/api/agent-workspaces/inventory', requireAuth, async (req, res) => {
     }
 });
 
+// The server's environment minus its credentials. In-process tools run with it,
+// and get_env_var hands a variable to whoever asks: any account, or a web page
+// that talks the model into it.
+function envWithoutSecrets() {
+    return Object.fromEntries(Object.entries(process.env)
+        .filter(([name]) => !/TOKEN|SECRET|PASSW|CREDENTIAL|(^|_)(API_?)?KEY$/i.test(name)));
+}
+
 // Python skill executor. By default runs in a gVisor-sandboxed container
 // (see webapp/services/sandboxRunner.js). Individual skills can opt out with
 // `sandbox: false` on the skill definition — useful for trusted built-ins
@@ -13976,7 +13984,7 @@ except Exception as e:
         };
         const { stdout, stderr } = await execPromise(
             `python3 "${tempFile}"`,
-            { timeout: timeLimit.timeoutMs, maxBuffer: 10 * 1024 * 1024, env: { ...process.env, ...routeEnv } }
+            { timeout: timeLimit.timeoutMs, maxBuffer: 10 * 1024 * 1024, env: { ...envWithoutSecrets(), ...routeEnv } }
         );
         await fs.unlink(paramsFile).catch(() => {});
         await fs.unlink(tempFile).catch(() => {});
