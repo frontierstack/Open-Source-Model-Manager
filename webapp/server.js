@@ -498,6 +498,29 @@ const authRateLimiter = rateLimit({
     skipSuccessfulRequests: false, // Count all requests
 });
 
+// Password guesses (sign-in and self-service reset). Only failures count, and per
+// account name + IP: everyone using the chat app arrives from the chat server's
+// one IP, so a shared count let one person's typos lock all of them out. The
+// per-IP cap stops trying many names; it runs second, so a name that is already
+// blocked does not use it up.
+const failedLoginLimit = (max, keyGenerator) => rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max,
+    keyGenerator,
+    validate: false,
+    message: { error: 'Too many login attempts, please try again later' },
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipSuccessfulRequests: true,
+});
+const loginRateLimiter = [
+    failedLoginLimit(10, (req) => {
+        const name = typeof req.body?.username === 'string' ? req.body.username.toLowerCase() : '';
+        return `${req.ip}|${crypto.createHash('sha256').update(name).digest('hex')}`;
+    }),
+    failedLoginLimit(100, (req) => req.ip),
+];
+
 // Security: General API rate limiting. Mounted on /api/* (see the global gate
 // after the CSRF middleware). Real-time endpoints are exempted so the limit
 // never breaks live updates: the chat background-streaming status poll fires
@@ -4175,7 +4198,7 @@ app.post('/api/auth/register', authRateLimiter, async (req, res) => {
 });
 
 // Self-service password reset (requires username, email, and current password)
-app.post('/api/auth/reset-password', authRateLimiter, async (req, res) => {
+app.post('/api/auth/reset-password', loginRateLimiter, async (req, res) => {
     try {
         const { username, email, currentPassword, newPassword } = req.body;
 
@@ -4199,7 +4222,7 @@ app.post('/api/auth/reset-password', authRateLimiter, async (req, res) => {
 });
 
 // Login user (rate limited to prevent brute force)
-app.post('/api/auth/login', authRateLimiter, (req, res, next) => {
+app.post('/api/auth/login', loginRateLimiter, (req, res, next) => {
     passport.authenticate('local', async (err, user, info) => {
         if (err) {
             return res.status(500).json({ error: 'Authentication error' });
