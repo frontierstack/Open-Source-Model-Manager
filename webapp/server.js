@@ -748,6 +748,17 @@ const contentContinuationQueue = new Map();
 // Active streaming jobs - allows background processing when client disconnects
 // Map structure: conversationId -> { userId, content, startTime, model, clientConnected, abortController }
 const activeStreamingJobs = new Map();
+// One turn's view of the table above: it only ever reads, updates or removes
+// the job IT registered. After Stop + a new message the old turn can still be
+// waiting on a tool; it used to write into, then delete, the new turn's job.
+function turnStreamingJobs(req) {
+    const own = (id) => (req._streamingJob && activeStreamingJobs.get(id) === req._streamingJob ? req._streamingJob : undefined);
+    return {
+        get: own,
+        set: (id, job) => { req._streamingJob = job; activeStreamingJobs.set(id, job); },
+        delete: (id) => (own(id) ? activeStreamingJobs.delete(id) : false),
+    };
+}
 
 // ============================================================================
 // MAP-REDUCE CHUNKING CONFIGURATION
@@ -18666,7 +18677,7 @@ async function injectPersonaForV1(req, instance) {
     }
 
     // Room-check: never push an already-large Pi context past the model window.
-    const ctx = instance?.config?.contextSize || instance?.config?.maxModelLen || 131072;
+    const ctx = v1ContextGuard.effectiveContextSize(instance) || 131072;
     // Pi budget scales with the window too, but capped leaner than chat (Pi
     // contexts run hot): clamped 300-1600, falling back to the old fixed 800.
     const piBudget = memoryBudgetForCtx(ctx, { base: PI_MEMORY_BUDGET, min: 300, max: 1600 });
@@ -19101,13 +19112,20 @@ app.post('/api/conversations/:id/messages', requireAuth, async (req, res) => {
 // ACCOUNT-scoped; memory is now the per-theme CORE MEMORY managed at
 // /api/memories/* (see below) and the webapp Memory tab.
 
+// A running turn may be read or stopped by its owner (session, API key, or the
+// account the key belongs to) and by admins.
+function mayAccessStreamingJob(req, job) {
+    const me = req.user?.id || req.apiKeyData?.id || 'default';
+    return job.userId === me || (!!req.userId && (job.userId === req.userId || job.memoryUserId === req.userId)) || callerIsAdmin(req);
+}
+
 // Check streaming status for a conversation
 app.get('/api/conversations/:id/streaming', requireAuth, async (req, res) => {
     try {
         const { id } = req.params;
         const job = activeStreamingJobs.get(id);
 
-        if (!job) {
+        if (!job || !mayAccessStreamingJob(req, job)) {
             return res.json({ streaming: false });
         }
 
@@ -19152,7 +19170,7 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
         const { id } = req.params;
         const job = activeStreamingJobs.get(id);
 
-        if (!job) {
+        if (!job || !mayAccessStreamingJob(req, job)) {
             return res.json({ cancelled: false, reason: 'No active stream found' });
         }
 
@@ -19182,8 +19200,8 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
             }
         }
 
-        // Clean up the job
-        activeStreamingJobs.delete(id);
+        // Clean up the job (a new turn may have started during the save above)
+        if (activeStreamingJobs.get(id) === job) activeStreamingJobs.delete(id);
 
         res.json({ cancelled: true, hadContent: !!job.content });
     } catch (error) {
@@ -20482,7 +20500,8 @@ app.post('/api/chat', requireAuth, async (req, res) => {
         const targetPort = targetInstance.internalPort || targetInstance.port;
 
         // Get context size configuration
-        const contextSize = targetInstance.config?.contextSize || targetInstance.config?.maxModelLen || 4096;
+        // Per request: llama.cpp divides its window between parallel slots.
+        const contextSize = v1ContextGuard.effectiveContextSize(targetInstance) || 4096;
         const contextShift = targetInstance.config?.contextShift || false;
         const disableThinking = targetInstance.config?.disableThinking || false;
         // Per-request reasoning effort (see services/reasoningEffort.js).
@@ -21422,8 +21441,23 @@ const chatStreamHandler = async (req, res) => {
         return await chatStreamHandlerInner(req, res);
     } finally {
         modelBusyDec(busy.key);
+        closeTurnTeam(req._turnJobs);
     }
 };
+
+// The turn is over on every path (answered, stopped, failed): its jobs stop,
+// and it leaves the conversation's team board. That board outlives the turn,
+// so a listener left on it kept the whole turn in memory and started agents
+// for a finished turn when a later one added a goal.
+function closeTurnTeam(jobs) {
+    if (!jobs) return;
+    jobs._closed = true;
+    try { if (jobs._boardUnsub) jobs._boardUnsub(); } catch (_) { /* already off the board */ }
+    if (jobs._goalFrameTimer) { clearTimeout(jobs._goalFrameTimer); jobs._goalFrameTimer = null; }
+    if ([...jobs.values()].some(assistantQueue.isPending) && jobs._queue) {
+        try { jobs._queue.cancelPending('the turn ended'); } catch (_) { /* nothing left to cancel */ }
+    }
+}
 
 // The latest user message as the REQUEST carried it. The handler computes a
 // richer `latestUserText` later, but the hand-off decision has to be made
@@ -21897,6 +21931,7 @@ const chatStreamHandlerInner = async (req, res) => {
         const streamingConversationId = conversationId || req.body.conversationId;
         const streamStartTime = Date.now();
         const streamAbortController = new AbortController();
+        const activeStreamingJobs = turnStreamingJobs(req);
         // A delegated worker turn (see runDelegatedTurn) has no conversation
         // job to abort through — the parent hands it a signal instead, so a
         // user Stop on the parent (or the delegate timeout) ends the worker.
@@ -21936,6 +21971,20 @@ const chatStreamHandlerInner = async (req, res) => {
                 events: [seedEvent],
                 abortController: streamAbortController
             });
+        }
+        // The client left (refresh, closed tab, dropped API call). A turn in a
+        // saved conversation goes on in the background and is saved; without a
+        // conversation nobody can ever read the answer, so it stops.
+        if (!inProcessReq) {
+            const onClientGone = () => {
+                if (res.writableFinished) return;
+                if (!streamingConversationId) { streamAbortController.abort(); return; }
+                const job = activeStreamingJobs.get(streamingConversationId);
+                if (!job) return;
+                job.clientConnected = false;
+                console.log(`[Chat Stream] Client disconnected for conversation ${streamingConversationId}, continuing in background...`);
+            };
+            if (res.destroyed) onClientGone(); else res.on('close', onClientGone);
         }
         const updateJobPhase = (phase, extra) => {
             if (!streamingConversationId) return;
@@ -22032,7 +22081,8 @@ const chatStreamHandlerInner = async (req, res) => {
         }
 
         // Get context size configuration
-        const contextSize = targetInstance.config?.contextSize || targetInstance.config?.maxModelLen || 4096;
+        // Per request: llama.cpp divides its window between parallel slots.
+        const contextSize = v1ContextGuard.effectiveContextSize(targetInstance) || 4096;
         const contextShift = targetInstance.config?.contextShift || false;
         const disableThinking = targetInstance.config?.disableThinking || false;
         // Reasoning-effort directives, computed once per turn and merged into
@@ -23407,7 +23457,9 @@ const chatStreamHandlerInner = async (req, res) => {
         // legitimately working. SSE comment lines start with ':' and are
         // ignored by EventSource parsers, but they still count as bytes on
         // the wire, resetting any inactivity timer.
-        const heartbeatInterval = setInterval(() => {
+        // An in-process turn (agent, job, parallel message) has no socket to keep
+        // open, and its stand-in response never emits 'close' to stop the timer.
+        const heartbeatInterval = inProcessReq ? null : setInterval(() => {
             try {
                 if (!res.writableEnded) res.write(': heartbeat\n\n');
             } catch (e) { /* socket closing */ }
@@ -23973,6 +24025,7 @@ const chatStreamHandlerInner = async (req, res) => {
         // Team board: a job posts to its turn's board (req.delegate.board);
         // the lead owns the board of its job Map, created on first use so its
         // own reads before any job starts are on it too.
+        req._turnJobs = toolCtx._assistantJobs;
         const swarmAgentName = req.delegate ? String(req.delegate.label || 'agent') : 'lead';
         const swarmOf = (create = true) => {
             if (process.env.SWARM_BOARD === '0') return null;
@@ -25831,7 +25884,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // name, and the dispatch-time refusal resolves `web` to its effective
             // inner op, so a ban on an inner name correctly blocks `web` too.
             const bannableNames = new Set(fullByName.keys());
-            try { for (const n of tools.toolRegistry.keys()) bannableNames.add(n); } catch (_) {}
+            try { for (const n of chatTools.toolRegistry.keys()) bannableNames.add(n); } catch (_) {}
             const prohibited = parseProhibitedToolNames(sysText, Array.from(bannableNames));
             if (prohibited.size) {
                 toolCtx._prohibitedTools = prohibited;
@@ -27150,8 +27203,12 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // 64 (server.js floor) and sglang rejects the whole request with
             // "exceeds maximum context length". Always preserves: system,
             // original user message, and the most recent tool-call round.
+            // A message's size as sent: a call's arguments count too (a file
+            // written with create_file lives only there).
+            const messageTokens = (m) => estimateTokens(m.content) + (Array.isArray(m.tool_calls) && m.tool_calls.length
+                ? estimateTokensFromLength(m.tool_calls.reduce((s, c) => s + String(c?.function?.arguments || '').length + 80, 0)) : 0);
             const trimToolHistoryToFit = (messages, budget) => {
-                const total = (msgs) => msgs.reduce((s, m) => s + estimateTokens(m.content), 0);
+                const total = (msgs) => msgs.reduce((s, m) => s + messageTokens(m), 0);
                 let dropped = 0, truncated = 0;
                 // Phase 1 — drop oldest COMPLETE tool-call rounds (cleanest: keeps
                 // message coherence). Always keeps the most recent round.
@@ -27646,7 +27703,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // streamOneRequest's accurate pre-clamp so the model always gets
                 // at least MIN_OUTPUT_BUDGET to emit a complete tool call.
                 const roundInputTokens = currentMessages.reduce(
-                    (sum, m) => sum + estimateTokens(m.content), 0
+                    (sum, m) => sum + messageTokens(m), 0
                 );
                 const roundHeadroom = contextSize - roundInputTokens - toolCatalogTokens - 200;
                 // Tool-emitting rounds need a BIGGER output budget than a prose
@@ -31497,19 +31554,6 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             } catch (endErr) { /* client disconnected */ }
         }
 
-        // Handle client disconnect - DON'T destroy stream, let it continue in background
-        req.on('close', () => {
-            clientConnected = false;
-            // Update the job to mark client as disconnected
-            if (streamingConversationId) {
-                const job = activeStreamingJobs.get(streamingConversationId);
-                if (job) {
-                    job.clientConnected = false;
-                    console.log(`[Chat Stream] Client disconnected for conversation ${streamingConversationId}, continuing in background...`);
-                }
-            }
-        });
-
     } catch (error) {
         // Build detailed error message for debugging and user feedback
         let errorMessage = 'Failed to get response from model';
@@ -31600,9 +31644,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
         // streamingConversationId is scoped to the try block above, so pull
         // it from req.body directly here.
         const failedConvId = req.body.conversationId;
-        if (failedConvId) {
-            activeStreamingJobs.delete(failedConvId);
-        }
+        if (failedConvId) turnStreamingJobs(req).delete(failedConvId);
     }
 };
 app.post('/api/chat/stream', requireAuth, chatStreamHandler);
@@ -32456,7 +32498,7 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
             if (onEvent) onEvent({ kind: 'tool_end', id: ev.tool_call_id, name: ev.name, ok: !failed, ms });
             return;
         }
-        if (ev.error && ev.done) { error = String(ev.error); finish(); return; }
+        if (ev.error && ev.done) { error = String(ev.error.message || ev.error); finish(); return; }
         const delta = ev.choices && ev.choices[0] && ev.choices[0].delta;
         if (delta && typeof delta.content === 'string') { content += delta.content; emitText(); }
         if (ev.done) finish();
@@ -32674,12 +32716,17 @@ async function runSidecarTurn(job, parentReq) {
                 chartSummary: (result && typeof result.summary === 'string') ? result.summary : undefined,
                 imageSpec: (result && result.imageSpec) || undefined,
                 videoSpec: (result && result.videoSpec) || undefined,
+                artifacts: (result && Array.isArray(result._artifacts) && result._artifacts.length)
+                    ? result._artifacts.filter(a => a && typeof a.url === 'string' && typeof a.name === 'string').map(a => ({ name: a.name, size: a.size, url: a.url, runId: a.runId }))
+                    : undefined,
+                sources: (!failed && ev.sources) || undefined,
+                webRoute: ev.webRoute || undefined,
                 startedAt: r ? r.startedAt : undefined,
                 durationMs: r ? Date.now() - r.startedAt : undefined,
             });
             return;
         }
-        if (ev.error && ev.done) { job.error = String(ev.error); finish(); return; }
+        if (ev.error && ev.done) { job.error = String(ev.error.message || ev.error); finish(); return; }
         const delta = ev.choices && ev.choices[0] && ev.choices[0].delta;
         if (delta) {
             if (typeof delta.content === 'string') job.content += delta.content;
@@ -32944,7 +32991,7 @@ async function requestModelCompletion({ messages, model, temperature, maxTokens,
     const targetHost = instanceHost(targetInstance);
     const targetPort = targetInstance.internalPort || targetInstance.port;
 
-    const contextSize = (targetInstance.config && (targetInstance.config.contextSize || targetInstance.config.maxModelLen)) || 4096;
+    const contextSize = v1ContextGuard.effectiveContextSize(targetInstance) || 4096;
     const safetyMargin = 200;
     const minResponse = Math.min(512, Math.max(64, Math.floor(contextSize * 0.1)));
 
@@ -33072,7 +33119,7 @@ app.post('/api/complete', requireAuth, async (req, res) => {
         // Compute a safe max_tokens value. sglang rejects the request if
         // input_tokens + max_tokens > contextSize, so we always clamp to the
         // space actually available for generation.
-        const contextSize = (targetInstance.config && (targetInstance.config.contextSize || targetInstance.config.maxModelLen)) || 4096;
+        const contextSize = v1ContextGuard.effectiveContextSize(targetInstance) || 4096;
         const estimatedInputTokens = Math.ceil(finalPrompt.length / 4);
         const safetyMargin = 200;
         const minResponse = Math.min(512, Math.max(64, Math.floor(contextSize * 0.1)));
@@ -34908,7 +34955,7 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                         // This request's own pool reservation is not load.
                         busyOf: poolReserved ? (n) => Math.max(0, (modelBusy.get(n) || 0) - (n === poolReserved ? 1 : 0)) : null });
                     if (routed && routed !== cur && modelInstances.has(routed)) {
-                        if (poolReserved === cur) {   // move the pool's reservation with it
+                        if (poolReserved === cur && !res.destroyed) {   // move the pool's reservation with it
                             modelBusyDec(cur); modelBusyInc(routed); poolReserved = routed;
                         }
                         firstInstance = modelInstances.get(routed);
@@ -35092,6 +35139,9 @@ app.all('/v1/*', requireAuth, async (req, res) => {
         // (it used to report that model free while Pi was generating on it).
         req._v1Instance = piInstanceName(firstInstance);
         if (req.method === 'POST' && req.path === '/v1/chat/completions') {
+            // Gone while the task was being planned: 'close' has already fired,
+            // so a count taken now would never be given back.
+            if (res.destroyed) return;
             const busyName = piInstanceName(firstInstance);
             if (busyName && busyName !== poolReserved) {
                 modelBusyInc(busyName);
@@ -35099,6 +35149,17 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 res.on('close', () => { if (!released) { released = true; modelBusyDec(busyName); } });
             }
         }
+
+        // Abort the upstream generation if the client (Pi, OpenAI SDK, etc.)
+        // disconnects at any point. Without this the backend keeps decoding to
+        // max_tokens for a dead connection; on a single-slot llama.cpp that
+        // abandoned generation BLOCKS the next request, so the client's next
+        // turn sits "processing" while the model burns cycles on work nobody
+        // will read. Registered before the request goes out: most
+        // disconnects happen while a long prompt is still being read, before
+        // the backend has sent any header.
+        const upstreamAbort = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) upstreamAbort.abort(); });
 
         if (isStreaming) {
             // Handle streaming response
@@ -35117,14 +35178,6 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 };
             }
 
-            // Abort the upstream generation if the client (Pi, OpenAI SDK,
-            // etc.) disconnects mid-stream. Without this the backend keeps
-            // decoding to max_tokens for a dead connection; on a single-slot
-            // llama.cpp that abandoned generation BLOCKS the next request,
-            // so the client's next turn sits "processing" while the model
-            // burns cycles on work nobody will read. Destroying the upstream
-            // socket makes llama.cpp/sglang cancel the slot immediately.
-            const upstreamAbort = new AbortController();
             const response = await axios({
                 method: req.method,
                 url: targetUrl,
@@ -35346,10 +35399,11 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 }
             };
 
-            const onUpstreamData = (stream) => (chunk) => {
+            const onUpstreamData = (stream, utf8 = new StringDecoder('utf8')) => (chunk) => {
                 if (stream !== currentStream || switching) return;
                 try {
-                    lineBuffer += chunk.toString('utf8');
+                    // A character can be split across two network chunks.
+                    lineBuffer += utf8.write(chunk);
                     let nlIdx;
                     while ((nlIdx = lineBuffer.indexOf('\n')) >= 0) {
                         const rawLine = lineBuffer.slice(0, nlIdx + 1);
@@ -35481,7 +35535,8 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 data: req.body,
                 headers: {
                     'Content-Type': req.headers['content-type'] || 'application/json',
-                }
+                },
+                signal: upstreamAbort.signal,
             });
 
             // Track token usage
@@ -35536,6 +35591,12 @@ app.all('/v1/*', requireAuth, async (req, res) => {
             res.status(response.status).json(response.data);
         }
     } catch (error) {
+        // The client left and we cancelled: nobody to answer, and no fault of
+        // the model (the router would count it as one).
+        if (axios.isCancel(error)) {
+            console.log('[Proxy] Client disconnected before the reply — upstream cancelled');
+            return;
+        }
         console.error('[Proxy] Error:', error.message);
         try {
             const st = error.response && error.response.status;
@@ -41424,17 +41485,22 @@ app.use((req, res) => {
             try {
                 const refs = new Set();
                 for (const t of taken) {
-                    for (const m of String(t.task).matchAll(/\/workspace\/[A-Za-z0-9._\/-]+/g)) refs.add(m[0]);
-                }
-                if (refs.size) {
-                    const ws = await sandboxRunner.describeWorkspaceBucket(ctx.userId, ctx.workspaceBucket).catch(() => null);
-                    const present = new Set();
-                    if (ws) {
-                        for (const f of (ws.files || [])) present.add(`/workspace/${f.rel}`);
-                        for (const d of (ws.dirs || [])) present.add(`/workspace/${d.rel}`);
-                        for (const r of (ws.repos || [])) present.add(`/workspace/${r.rel}`);
+                    for (const m of String(t.task).matchAll(/\/workspace\/[A-Za-z0-9._\/-]+/g)) {
+                        // "save it to /workspace/x" names the job's own output.
+                        if (/\b(?:sav|writ|stor|put|creat|output|export|download)\w*\b[^.\n]{0,80}\b(?:to|as|in|into|at|under)\s+[`"']?$/i.test(String(t.task).slice(0, m.index))) continue;
+                        const ref = m[0].replace(/[.\/-]+$/, '');
+                        if (ref !== '/workspace') refs.add(ref);
                     }
-                    const missing = [...refs].filter(r => ![...present].some(p => p === r || p.startsWith(r + '/') || r.startsWith(p + '/')));
+                }
+                const bucketDir = refs.size ? require('./services/sandboxRunner').workspaceBucketDir(ctx.userId, ctx.workspaceBucket) : null;
+                if (bucketDir) {
+                    // Present = the path itself, or a folder it would sit in.
+                    const exists = async (r) => {
+                        const parts = path.posix.normalize(r).split('/').slice(2);
+                        return !parts.length || !!(await fs.stat(path.join(bucketDir, parts[0])).catch(() => null));
+                    };
+                    const missing = [];
+                    for (const r of refs) if (!(await exists(r))) missing.push(r);
                     if (missing.length && missing.length === refs.size) {
                         return {
                             error: 'not_written_yet',

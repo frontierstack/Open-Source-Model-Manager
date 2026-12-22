@@ -366,12 +366,20 @@ function priorAnswerRepeat(text, priorNorms, opts = {}) {
     const windows = [];
     for (let i = 0; i + window <= norm.length; i += window) windows.push(norm.slice(i, i + window));
     if (windows.length < 2) return null;
+    // Which earlier messages hold a window never changes, so a streamed reply
+    // (checked every PRIOR_ANSWER_STEP chars) searches each window once.
+    const cache = opts.windowCache || new Map();
+    const held = windows.map((w) => {
+        let h = cache.get(w);
+        if (!h) { h = (priorNorms || []).map(p => !!p && p.includes(w)); cache.set(w, h); }
+        return h;
+    });
     let best = null;
     (priorNorms || []).forEach((p, idx) => {
         if (!p || p.length < window * 2) return;
         let hits = 0, trailing = 0;
-        for (const w of windows) {
-            if (p.includes(w)) { hits++; trailing++; } else trailing = 0;
+        for (const h of held) {
+            if (h[idx]) { hits++; trailing++; } else trailing = 0;
         }
         const cov = hits / windows.length;
         // The opener usually varies ("I have the full CSV…" vs "I have the full
@@ -391,8 +399,8 @@ function priorAnswerRepeat(text, priorNorms, opts = {}) {
         const pool = (priorNorms || []).filter(p => p && p.length >= window);
         if (pool.length > 1) {
             let hits = 0, trailing = 0;
-            for (const w of windows) {
-                if (pool.some(p => p.includes(w))) { hits++; trailing++; } else trailing = 0;
+            for (const h of held) {
+                if (h.some(Boolean)) { hits++; trailing++; } else trailing = 0;
             }
             const cov = hits / windows.length;
             if (cov >= coverage && trailing >= 2) best = { priorIndex: -1, coverage: cov, windows: windows.length, hits, stitched: true };
@@ -410,6 +418,7 @@ function makePriorAnswerDetector(priorTexts, opts = {}) {
     const priorNorms = (priorTexts || []).map(t => normalizeNarration(t)).filter(Boolean);
     const step = opts.step ?? PRIOR_ANSWER_STEP;
     const exempt = !!opts.exempt;
+    const windowCache = new Map();
     let lastCheckedLen = 0;
     return {
         get enabled() { return !exempt && priorNorms.length > 0; },
@@ -419,7 +428,7 @@ function makePriorAnswerDetector(priorTexts, opts = {}) {
             const len = String(text || '').length;
             if (!final && len - lastCheckedLen < step) return null;
             lastCheckedLen = len;
-            return priorAnswerRepeat(text, priorNorms, opts);
+            return priorAnswerRepeat(text, priorNorms, { ...opts, windowCache });
         },
         reset() { lastCheckedLen = 0; },
     };
