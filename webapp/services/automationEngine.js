@@ -125,7 +125,8 @@ function resolveParts(cur, parts) {
             // flatten one level when the remainder itself produced arrays (nested *)
             return mapped.some(Array.isArray) ? [].concat(...mapped) : mapped;
         }
-        cur = cur[p];
+        // Own fields only: {{input.constructor}} is a missing field, not a function.
+        cur = Object.hasOwn(cur, p) ? cur[p] : undefined;
     }
     return cur;
 }
