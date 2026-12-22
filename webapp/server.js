@@ -1577,11 +1577,31 @@ function stripToolCallFragments(text) {
         .replace(/^[ \t]*<\/?(?:tool_call|function(?:=[\w.-]+)?|parameter(?:=[\w.-]+)?)>[ \t]*(?:\r?\n|$)/gm, '')
         .replace(/<\/?(?:tool_call|function(?:=[\w.-]+)?|parameter(?:=[\w.-]+)?)>/g, '');
 }
+// "Saved/created … a file | to disk | to <name>.<ext>" on one line. As a single
+// regex this retried every verb against every "to" of a long line.
+function claimsFileAction(text) {
+    const ext = /\.(?:txt|md|json|py|csv|xlsx|html)/i;
+    const lines = String(text || '').split(/[\n\r\u2028\u2029]/);
+    for (let i = 0; i < lines.length; i++) {
+        const m = /\b(?:saved|created|wrote|generated|exported)\b/i.exec(lines[i]);
+        if (!m) continue;
+        const rest = lines[i].slice(m.index + m[0].length);
+        if (/\b(?:file|to disk)/i.test(rest)) return true;
+        const to = rest.search(/\bto\s/i);
+        if (to >= 0 && ext.test(rest.slice(to + 3))) return true;
+        if (/\bto$/i.test(rest) && ext.test(lines[i + 1] || '')) return true;
+    }
+    return false;
+}
 function makeTextualToolCallExtractor() {
     let buf = '';          // pending content held back from the client
     let inBlock = false;   // currently between <tool_call> and </tool_call>
     function process(chunk) {
         if (!chunk) return { passthrough: '', blocks: [] };
+        // Inside a block only the new text can hold the closing tag; searching
+        // the whole call again for every token was quadratic on big files.
+        if (inBlock && !chunk.includes('>')) { buf += chunk; return { passthrough: '', blocks: [] }; }
+        let from = inBlock ? Math.max(0, buf.length - TEXTUAL_TOOL_CALL_CLOSE.length) : 0;
         buf += chunk;
         const blocks = [];
         let passthrough = '';
@@ -1600,7 +1620,8 @@ function makeTextualToolCallExtractor() {
                 buf = buf.slice(openIdx);
                 inBlock = true;
             } else {
-                const closeIdx = buf.indexOf(TEXTUAL_TOOL_CALL_CLOSE);
+                const closeIdx = buf.indexOf(TEXTUAL_TOOL_CALL_CLOSE, from);
+                from = 0;
                 if (closeIdx === -1) {
                     // Block not yet complete; wait for more chunks.
                     break;
@@ -18547,13 +18568,10 @@ function piFollowUpLegwork(entry) {
         const pq = jobs._queue;
         if (all.length >= ASSISTANT_MAX_JOBS || (pq ? (pq.freeSlots() <= 0 || all.some(j => j.status === 'queued')) : all.filter(j => j.status === 'running').length >= effectiveAssistantParallel(entry.assistant))) return;
         entry.followUpInFlight = true;
-        Promise.race([
-            requestModelCompletion({
-                messages: [{ role: 'user', content: leadHandoff.buildFollowUpLegworkTask({ userText: entry.userText, leadModel: entry.lead, jobs: all.map(j => ({ name: j.name, task: j.task, status: j.status, answer: j.result && j.result.answer })), leadSteps: [], plan: (entry.ctx._handoffGoal && entry.ctx._handoffGoal.plan) || [], maxJobs: HANDOFF_FOLLOWUP_JOBS, context: (entry.ctx._handoffGoal && entry.ctx._handoffGoal.context) || '' }) }],
-                model: entry.assistant, temperature: 0.3, maxTokens: 450, disableThinking: true,
-            }),
-            new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_LEGWORK_RETRY_MS)),
-        ]).then((r) => {
+        requestModelCompletionWithin(HANDOFF_LEGWORK_RETRY_MS, entry.ctx.abortSignal, {
+            messages: [{ role: 'user', content: leadHandoff.buildFollowUpLegworkTask({ userText: entry.userText, leadModel: entry.lead, jobs: all.map(j => ({ name: j.name, task: j.task, status: j.status, answer: j.result && j.result.answer })), leadSteps: [], plan: (entry.ctx._handoffGoal && entry.ctx._handoffGoal.plan) || [], maxJobs: HANDOFF_FOLLOWUP_JOBS, context: (entry.ctx._handoffGoal && entry.ctx._handoffGoal.context) || '' }) }],
+            model: entry.assistant, temperature: 0.3, maxTokens: 450, disableThinking: true,
+        }).then((r) => {
             entry.followUpInFlight = false;
             if (piAssistantByKey.get(entry.keyId) !== entry) return;
             const proposed = leadHandoff.parseLegwork(r && r.content).filter(j => !leadHandoff.isHostFileJob(j.task) && !leadHandoff.isDuplicateJob(j, [...jobs.values()])).slice(0, HANDOFF_FOLLOWUP_JOBS);
@@ -18726,13 +18744,10 @@ async function buildPiPairPlan(req, requestedInstance, { taskKey, latestUserText
             : !leadHandoff.needsLookup(latestUserText) ? 'nothing to look up' : null;
         if (!piFirstPassSkip) {
             try {
-                const r = await Promise.race([
-                    requestModelCompletion({
-                        messages: [{ role: 'user', content: leadHandoff.buildLegworkTask({ userText: latestUserText, leadModel: out.lead, context: piContext, hostNote: 'The main model is a terminal agent working on the USER\'S OWN MACHINE: files and commands there are NOT reachable by your background jobs — a job can only search the web or read web pages.' }) }],
-                        model: out.assistant, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
-                    }),
-                    new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_QUICK_BRIEF_MS)),
-                ]);
+                const r = await requestModelCompletionWithin(HANDOFF_QUICK_BRIEF_MS, null, {
+                    messages: [{ role: 'user', content: leadHandoff.buildLegworkTask({ userText: latestUserText, leadModel: out.lead, context: piContext, hostNote: 'The main model is a terminal agent working on the USER\'S OWN MACHINE: files and commands there are NOT reachable by your background jobs — a job can only search the web or read web pages.' }) }],
+                    model: out.assistant, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
+                });
                 brief = r && typeof r.content === 'string' ? r.content.trim() : '';
             } catch (e) { console.warn('[omp/Pair] brief failed:', e.message); }
         }
@@ -20921,7 +20936,7 @@ app.get('/api/chat/continuation/:conversationId', requireAuth, (req, res) => {
     const { conversationId } = req.params;
     const continuation = contentContinuationQueue.get(conversationId);
 
-    if (!continuation) {
+    if (!continuation || !mayAccessStreamingJob(req, continuation)) {
         return res.json({ hasMore: false });
     }
 
@@ -20942,7 +20957,9 @@ app.get('/api/chat/continuation/:conversationId', requireAuth, (req, res) => {
 // Clear continuation queue for a conversation
 app.delete('/api/chat/continuation/:conversationId', requireAuth, (req, res) => {
     const { conversationId } = req.params;
-    contentContinuationQueue.delete(conversationId);
+    // Same answer whether there was nothing queued or it is someone else's.
+    const continuation = contentContinuationQueue.get(conversationId);
+    if (continuation && mayAccessStreamingJob(req, continuation)) contentContinuationQueue.delete(conversationId);
     res.json({ success: true });
 });
 
@@ -25314,13 +25331,10 @@ const chatStreamHandlerInner = async (req, res) => {
                         .map(c => `${c.label}${c.purpose ? `: ${c.purpose}` : ''}`);
                 const jobsForPrompt = all.map(j => ({ name: j.name, task: j.task, status: j.status, answer: j.result && j.result.answer }));
                 const t0 = Date.now();
-                Promise.race([
-                    requestModelCompletion({
-                        messages: [{ role: 'user', content: leadHandoff.buildFollowUpLegworkTask({ userText: latestUserText, leadModel: lead, jobs: jobsForPrompt, leadSteps, plan: (toolCtx._handoffGoal && toolCtx._handoffGoal.plan) || [], maxJobs: followUpJobs, context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '', discoveries: pendingDiscoveries.filter(d => d.important && !d.rallied).slice(-3), swarm: !!(modelRoles && modelRoles.mode === 'always'), finished: ((String(reason).match(/^"(.+)" finished$/) || [])[1]) || '' }) }],
-                        model: assistant, temperature: 0.3, maxTokens: 520, disableThinking: true,
-                    }),
-                    new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_LEGWORK_RETRY_MS)),
-                ]).then((r) => {
+                requestModelCompletionWithin(HANDOFF_LEGWORK_RETRY_MS, streamAbortController.signal, {
+                    messages: [{ role: 'user', content: leadHandoff.buildFollowUpLegworkTask({ userText: latestUserText, leadModel: lead, jobs: jobsForPrompt, leadSteps, plan: (toolCtx._handoffGoal && toolCtx._handoffGoal.plan) || [], maxJobs: followUpJobs, context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '', discoveries: pendingDiscoveries.filter(d => d.important && !d.rallied).slice(-3), swarm: !!(modelRoles && modelRoles.mode === 'always'), finished: ((String(reason).match(/^"(.+)" finished$/) || [])[1]) || '' }) }],
+                    model: assistant, temperature: 0.3, maxTokens: 520, disableThinking: true,
+                }).then((r) => {
                     followUpInFlight = false;
                     if (turnEnded || streamAbortController.signal.aborted || assistantRevising || assistantDraining) return;
                     // The proposer names the one new lead the latest report
@@ -25499,19 +25513,16 @@ const chatStreamHandlerInner = async (req, res) => {
                     .filter(c => c && c.label && !['first_pass', 'ask_assistant', 'await_assistant'].includes(c.label))
                     .map(c => `${c.label}${c.purpose ? `: ${c.purpose}` : ''}`);
                 const t0 = Date.now();
-                const r = await Promise.race([
-                    requestModelCompletion({
-                        messages: [{ role: 'user', content: leadHandoff.buildArtifactLegworkTask({
-                            userText: latestUserText, leadModel: lead, inventory, leadSteps,
-                            jobs: all.map(j => ({ name: j.name, task: j.task, status: j.status })),
-                            maxJobs: Math.min(HANDOFF_FOLLOWUP_JOBS, Math.max(1, effectiveAssistantParallel(assistant, undefined, toolCtx))),
-                            context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '',
-                            instructions: handoff.userInstructions || '',
-                        }) }],
-                        model: assistant, temperature: 0.2, maxTokens: 500, disableThinking: true,
-                    }),
-                    new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_LEGWORK_RETRY_MS)),
-                ]).catch((e) => { console.warn('[Chat Stream] analysis legwork proposal failed:', e.message); return null; });
+                const r = await requestModelCompletionWithin(HANDOFF_LEGWORK_RETRY_MS, streamAbortController.signal, {
+                    messages: [{ role: 'user', content: leadHandoff.buildArtifactLegworkTask({
+                        userText: latestUserText, leadModel: lead, inventory, leadSteps,
+                        jobs: all.map(j => ({ name: j.name, task: j.task, status: j.status })),
+                        maxJobs: Math.min(HANDOFF_FOLLOWUP_JOBS, Math.max(1, effectiveAssistantParallel(assistant, undefined, toolCtx))),
+                        context: (toolCtx._handoffGoal && toolCtx._handoffGoal.context) || '',
+                        instructions: handoff.userInstructions || '',
+                    }) }],
+                    model: assistant, temperature: 0.2, maxTokens: 500, disableThinking: true,
+                }).catch((e) => { console.warn('[Chat Stream] analysis legwork proposal failed:', e.message); return null; });
                 artifactInFlight = false;
                 const secs = Math.round((Date.now() - t0) / 100) / 10;
                 if (turnEnded || streamAbortController.signal.aborted || assistantRevising || assistantDraining) return false;
@@ -25677,13 +25688,10 @@ const chatStreamHandlerInner = async (req, res) => {
                     if (!swarmSplit) {
                         const urls = [...new Set(urlRecovery.extractUrls(latestUserText))];
                         if (urls.length === 1) {
-                            const r = await Promise.race([
-                                requestModelCompletion({
-                                    messages: [{ role: 'user', content: swarmBoard.buildSplitTask({ ask, target: urls[0], lanes, context: handoffContext, instructions: userInstructionText }) }],
-                                    model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
-                                }),
-                                new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_QUICK_BRIEF_MS)),
-                            ]);
+                            const r = await requestModelCompletionWithin(HANDOFF_QUICK_BRIEF_MS, streamAbortController.signal, {
+                                messages: [{ role: 'user', content: swarmBoard.buildSplitTask({ ask, target: urls[0], lanes, context: handoffContext, instructions: userInstructionText }) }],
+                                model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
+                            });
                             const items = leadHandoff.parseLegwork(r && r.content ? `${r.content}` : '').slice(0, lanes);
                             if (items.length < 2) console.log(`[Swarm] page split: proposer gave ${items.length} part(s)${r ? '' : ' (no reply in time)'} for ${urls[0]}: ${String((r && r.content) || '').replace(/\s+/g, ' ').slice(0, 160)}`);
                             if (items.length >= 2) swarmSplit = { kind: 'page', target: urls[0], items: items.map(i => ({ ...i, effort: 'low', task: `${i.task} — the thing to work on: ${urls[0]} (teammates take the other parts; a read of it is shared, so read it freely).` })) };
@@ -25756,14 +25764,10 @@ const chatStreamHandlerInner = async (req, res) => {
                     fp = { status: 'ok', answer: `PLAN\n1. Agents each take one part of ${swarmSplit.target}; ${handoff.secondary} combines their findings into the answer.`, toolCalls: 0 };
                 } else if (quickBrief) {
                     try {
-                        const plan = (scouted = null) => Promise.race([
-                            requestModelCompletion({
-                                messages: [{ role: 'user', content: leadHandoff.buildLegworkTask({ userText: redoInfo ? `${redoInfo.original}\n\nThe user says the previous attempt was wrong or unfinished: ${leadHandoff.cleanAsk(latestUserText)}` : latestUserText, leadModel: handoff.secondary, context: handoffContext , instructions: userInstructionText, maxJobs: handoff.placement === 'pool' ? Math.max(3, Math.min(COLLAB_AUTO_JOBS, effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }))) : 3, team: teamPlan, document: docPlan, scouted }) }],
-                                model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
-                            }),
-                            new Promise(resolve => setTimeout(() => resolve(null), HANDOFF_QUICK_BRIEF_MS)),
-                            new Promise(resolve => streamAbortController.signal.addEventListener('abort', () => resolve(null), { once: true })),
-                        ]);
+                        const plan = (scouted = null) => requestModelCompletionWithin(HANDOFF_QUICK_BRIEF_MS, streamAbortController.signal, {
+                            messages: [{ role: 'user', content: leadHandoff.buildLegworkTask({ userText: redoInfo ? `${redoInfo.original}\n\nThe user says the previous attempt was wrong or unfinished: ${leadHandoff.cleanAsk(latestUserText)}` : latestUserText, leadModel: handoff.secondary, context: handoffContext , instructions: userInstructionText, maxJobs: handoff.placement === 'pool' ? Math.max(3, Math.min(COLLAB_AUTO_JOBS, effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }))) : 3, team: teamPlan, document: docPlan, scouted }) }],
+                            model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
+                        });
                         let r = await plan();
                         // "The three most popular …": the planner asks for one
                         // search first, so agents get real, current items
@@ -29891,9 +29895,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 // imageSpec/videoSpec payloads are what the UI
                                 // renders from — exempt them from the size cap
                                 // like charts (a captured/screenshot thumbnail
-                                // is a data URL well past 32k by nature).
+                                // is a data URL well past 32k by nature). An
+                                // agent's frames stay in this process, and its
+                                // report is rescued from them when it wrote none.
                                 const isSpecPayload = !!(parsedResult && (parsedResult.imageSpec || parsedResult.videoSpec || parsedResult.browserAgent));
-                                const resultPayload = parsedResult && (isChartTool || isSpecPayload || Buffer.byteLength(resultMsg.content) < RESULT_SIZE_CAP)
+                                const resultPayload = parsedResult && (isChartTool || isSpecPayload || req.delegate || Buffer.byteLength(resultMsg.content) < RESULT_SIZE_CAP)
                                     ? parsedResult
                                     : undefined;
                                 // A big result is not sent, so send the pages it
@@ -30454,7 +30460,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // calling a file-write tool. Inject a corrective system
                 // message and re-stream once. Capped at one retry.
                 if (toolCallRound === 0 && !falseCompletionRetried) {
-                    const claimedAction = /\b(saved|created|wrote|generated|exported)\b.*\b(file|to disk|to[\s].*\.(?:txt|md|json|py|csv|xlsx|html))/i.test(fullResponse || '');
+                    const claimedAction = claimsFileAction(fullResponse);
                     if (claimedAction) {
                         falseCompletionRetried = true;
                         console.warn('[Chat Stream] False-completion detected — injecting corrective system message and retrying');
@@ -31409,10 +31415,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     toolSummary: evidence,
                     mode: modelRoles.review,
                 });
-                const r = await Promise.race([
-                    requestModelCompletion({ messages: msgs, model: modelRoles.secondary, temperature: 0.2, maxTokens: modelRoles.review === 'edit' ? Math.max(1500, Math.ceil(fullResponse.length / 2.5) + 800) : 1500, disableThinking: true }),
-                    new Promise((_, rej) => setTimeout(() => rej(new Error('checker timed out')), CHECKER_TIMEOUT_MS)),
-                ]);
+                const r = await requestModelCompletionWithin(CHECKER_TIMEOUT_MS, streamAbortController.signal, { messages: msgs, model: modelRoles.secondary, temperature: 0.2, maxTokens: modelRoles.review === 'edit' ? Math.max(1500, Math.ceil(fullResponse.length / 2.5) + 800) : 1500, disableThinking: true });
+                if (!r) throw new Error('checker timed out');
                 review = modelRolesSvc.parseReview(r && r.content);
             } catch (e) {
                 review = { verdict: 'unknown', summary: '', issues: [], confidence: null, raw: e && e.message ? e.message : String(e) };
@@ -31708,6 +31712,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // If there's remaining content, store it for continuation
             if (remainingContent && req.body.conversationId) {
                 contentContinuationQueue.set(req.body.conversationId, {
+                    userId,
+                    memoryUserId: chatMemId,
                     content: remainingContent,
                     processedChunks: truncationInfo?.currentChunk || 1,
                     totalChunks: truncationInfo?.totalChunks || 1,
@@ -32130,13 +32136,10 @@ async function screenDuplicateJob(jobs, job, model, ctx = null) {
             .sort((a, b) => b.s - a.s).slice(0, 4);
         if (!near.length) return null;
         const t0 = Date.now();
-        const verdict = await Promise.race([
-            requestModelCompletion({
-                messages: [{ role: 'user', content: leadHandoff.buildDuplicateJudgeTask({ job, existing: near.map(x => ({ name: x.j.name, task: x.j.task, leadStep: !!x.j.leadStep, report: x.j.status === 'done' && x.j.result ? x.j.result.answer : '' })) }) }],
-                model, temperature: 0, maxTokens: 24, disableThinking: true,
-            }),
-            new Promise(resolve => setTimeout(() => resolve(null), JOB_DUP_JUDGE_MS)),
-        ]);
+        const verdict = await requestModelCompletionWithin(JOB_DUP_JUDGE_MS, ctx && ctx.abortSignal, {
+            messages: [{ role: 'user', content: leadHandoff.buildDuplicateJudgeTask({ job, existing: near.map(x => ({ name: x.j.name, task: x.j.task, leadStep: !!x.j.leadStep, report: x.j.status === 'done' && x.j.result ? x.j.result.answer : '' })) }) }],
+            model, temperature: 0, maxTokens: 24, disableThinking: true,
+        });
         const dup = leadHandoff.parseDuplicateVerdict(verdict && verdict.content, near.map(x => x.j));
         console.log(`[Assistant] duplicate screen "${job.name}": nearest ${near.map(x => `"${x.j.name}" ${x.s.toFixed(2)}`).join(', ')} → ${dup ? `DUPLICATE of "${dup.name}"` : (verdict ? 'new' : 'no verdict')} (${Date.now() - t0}ms)`);
         return dup;
@@ -32272,13 +32275,10 @@ function reviewReportWithTeam(ctx, { state }, { request }) {
         let done = 'no corrections needed';
         try {
             const model = pickPoolModel(assistantPoolFor(ctx.assistantModel, ctx.model, true, 'pool'), jobs, ctx.model, null, 'pool') || ctx.assistantModel;
-            const r = await Promise.race([
-                requestModelCompletion({
-                    model, temperature: 0, maxTokens: 1100, disableThinking: true,
-                    messages: [{ role: 'user', content: leadHandoff.buildReportReviewTask({ request, report: state.markdown, findings: [...found.map(j => ({ name: j.name, text: j.result.answer })), ...(own ? [{ name: 'the writer\'s own lookups', text: own }] : [])] }) }],
-                }),
-                new Promise(resolve => setTimeout(() => resolve(null), SWARM_REVIEW_MS)),
-            ]);
+            const r = await requestModelCompletionWithin(SWARM_REVIEW_MS, ctx.abortSignal, {
+                model, temperature: 0, maxTokens: 1100, disableThinking: true,
+                messages: [{ role: 'user', content: leadHandoff.buildReportReviewTask({ request, report: state.markdown, findings: [...found.map(j => ({ name: j.name, text: j.result.answer })), ...(own ? [{ name: 'the writer\'s own lookups', text: own }] : [])] }) }],
+            });
             const out = String((r && r.content) || '');
             if (!r) done = 'not finished in time';
             else if (/<{5,}\s*SEARCH/.test(out)) {
@@ -32748,14 +32748,11 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
     let salvaged = false;
     if (kind === 'legwork' && answer.length < 200 && evidence.length && !(signal && signal.aborted) && !httpError) {
         try {
-            const r = await Promise.race([
-                requestModelCompletion({
-                    model,
-                    messages: [{ role: 'user', content: leadHandoff.buildReportSalvageTask({ task, evidence: evidence.join('\n\n'), partial: answer }) }],
-                    temperature: 0.2, maxTokens: JOB_REPORT_MAX_TOKENS, disableThinking: true,
-                }),
-                new Promise(resolve => setTimeout(() => resolve(null), 30000)),
-            ]);
+            const r = await requestModelCompletionWithin(30000, signal, {
+                model,
+                messages: [{ role: 'user', content: leadHandoff.buildReportSalvageTask({ task, evidence: evidence.join('\n\n'), partial: answer }) }],
+                temperature: 0.2, maxTokens: JOB_REPORT_MAX_TOKENS, disableThinking: true,
+            });
             const text = r && typeof r.content === 'string' ? r.content.trim() : '';
             if (text.length > answer.length) { answer = text; salvaged = true; }
             console.log(`[Assistant] "${label}": empty report salvaged from ${evidence.length} tool result(s) — ${text.length} chars`);
@@ -33255,6 +33252,19 @@ async function requestModelCompletion({ messages, model, temperature, maxTokens,
     };
 }
 
+// A helper call that must not outlive its time limit or its turn: the request
+// itself is cancelled, so the model stops generating and its slot is free.
+// Resolves null when cut short.
+function requestModelCompletionWithin(ms, turnSignal, opts) {
+    const ac = new AbortController();
+    const stop = () => ac.abort();
+    const timer = setTimeout(stop, ms);
+    if (turnSignal) { if (turnSignal.aborted) stop(); else turnSignal.addEventListener('abort', stop, { once: true }); }
+    return requestModelCompletion({ ...opts, signal: ac.signal })
+        .catch((e) => { if (ac.signal.aborted) return null; throw e; })
+        .finally(() => { clearTimeout(timer); if (turnSignal) turnSignal.removeEventListener('abort', stop); });
+}
+
 // String-returning wrapper — back-compat for every existing caller. Falls back to
 // the reasoning trace only when there is no content (some models put the whole
 // answer there); structured callers that must NOT accept reasoning prose use
@@ -33331,7 +33341,18 @@ app.post('/api/complete', requireAuth, async (req, res) => {
             max_tokens: safeMaxTokens
         };
 
-        const response = await axios.post(`http://${targetHost}:${targetPort}/v1/completions`, requestBody);
+        // Counted busy, and cancelled when the caller leaves, like /v1.
+        if (res.destroyed) return;
+        const upstreamAbort = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) upstreamAbort.abort(); });
+        const busyName = targetInstance.modelName || targetModel;
+        modelBusyInc(busyName);
+        let response;
+        try {
+            response = await axios.post(`http://${targetHost}:${targetPort}/v1/completions`, requestBody, { signal: upstreamAbort.signal });
+        } finally {
+            modelBusyDec(busyName);
+        }
 
         // Simplify response
         const choice = response.data.choices[0];
@@ -33364,6 +33385,8 @@ app.post('/api/complete', requireAuth, async (req, res) => {
             tokens: response.data.usage
         });
     } catch (error) {
+        // The caller left and we cancelled: nobody to answer.
+        if (axios.isCancel(error)) return;
         console.error('Completion error:', error.message);
 
         // Check for specific error types
@@ -41541,10 +41564,8 @@ app.use((req, res) => {
             const t0 = Date.now();
             try {
                 const msgs = modelRolesSvc.buildConsultMessages({ question, context: args && args.context, attempt: args && args.attempt, primaryModel: ctx.model });
-                const r = await Promise.race([
-                    requestModelCompletion({ messages: msgs, model, temperature: 0.3, maxTokens: 3000 }),
-                    new Promise((_, rej) => setTimeout(() => rej(new Error('expert model timed out')), CHECKER_TIMEOUT_MS)),
-                ]);
+                const r = await requestModelCompletionWithin(CHECKER_TIMEOUT_MS, ctx.abortSignal, { messages: msgs, model, temperature: 0.3, maxTokens: 3000 });
+                if (!r) throw new Error('expert model timed out');
                 const answer = String((r && (r.content || r.reasoningContent)) || '').trim();
                 const secs = Math.round((Date.now() - t0) / 100) / 10;
                 logUserActivity(ctx.userId, `Consult: ${ctx.model || 'primary'} asked ${model} — "${question.slice(0, 90)}" (${secs}s)`);
@@ -42185,10 +42206,8 @@ app.use((req, res) => {
                     const reviewBudget = editMode
                         ? Math.max(1500, Math.ceil(String(r.answer || '').length / 2.5) + 800)
                         : 1500;
-                    const out = await Promise.race([
-                        requestModelCompletion({ messages: msgs, model: reviewer, temperature: 0.2, maxTokens: reviewBudget, disableThinking: true }),
-                        new Promise((_, rej) => setTimeout(() => rej(new Error('checker timed out')), CHECKER_TIMEOUT_MS)),
-                    ]);
+                    const out = await requestModelCompletionWithin(CHECKER_TIMEOUT_MS, ctx.abortSignal, { messages: msgs, model: reviewer, temperature: 0.2, maxTokens: reviewBudget, disableThinking: true });
+                    if (!out) throw new Error('checker timed out');
                     return modelRolesSvc.parseReview(out && out.content);
                 } catch (e) {
                     return { verdict: 'unknown', summary: '', issues: [], confidence: null, raw: e && e.message ? e.message : String(e) };

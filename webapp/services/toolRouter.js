@@ -331,6 +331,7 @@ function recordConversationToolUse(convId, name) {
     if (!convId || !name) return;
     let e = sticky.get(convId);
     if (!e) { e = { names: new Set(), at: 0 }; sticky.set(convId, e); }
+    e.names.delete(name);   // re-used = most recent again
     e.names.add(name);
     e.at = Date.now();
     // keep the most recent STICKY_CAP
