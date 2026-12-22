@@ -3067,7 +3067,7 @@ async function pruneMissingRoleModels(reason) {
 
 async function saveSystemSettings() {
     const settings = { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, ...webRouteSettingsJson() };
-    await fs.writeFile(SYSTEM_SETTINGS_FILE, JSON.stringify(settings, null, 2));
+    await safeWriteFile(SYSTEM_SETTINGS_FILE, JSON.stringify(settings, null, 2));
     return settings;
 }
 const AGENTS_FILE = path.join(DATA_DIR, 'agents.json');
@@ -3183,7 +3183,7 @@ async function loadModelConfigs() {
 
 async function saveModelConfigs(configs) {
     await ensureDataDir();
-    await fs.writeFile(MODEL_CONFIGS_FILE, JSON.stringify(configs, null, 2));
+    await safeWriteFile(MODEL_CONFIGS_FILE, JSON.stringify(configs, null, 2));
 }
 
 // ============================================================================
@@ -3211,7 +3211,7 @@ async function loadAgents() {
 
 async function saveAgents(agents) {
     await ensureDataDir();
-    await fs.writeFile(AGENTS_FILE, JSON.stringify(agents, null, 2));
+    await safeWriteFile(AGENTS_FILE, JSON.stringify(agents, null, 2));
     // Invalidate cache on write
     invalidateCache('agents');
 }
@@ -3237,7 +3237,7 @@ async function loadSkills() {
 
 async function saveSkills(skills) {
     await ensureDataDir();
-    await fs.writeFile(SKILLS_FILE, JSON.stringify(skills, null, 2));
+    await safeWriteFile(SKILLS_FILE, JSON.stringify(skills, null, 2));
     // Invalidate cache on write
     invalidateCache('skills');
 }
@@ -3366,7 +3366,7 @@ async function loadTasks() {
 
 async function saveTasks(tasks) {
     await ensureDataDir();
-    await fs.writeFile(TASKS_FILE, JSON.stringify(tasks, null, 2));
+    await safeWriteFile(TASKS_FILE, JSON.stringify(tasks, null, 2));
     // Invalidate cache on write
     invalidateCache('tasks');
 }
@@ -3406,7 +3406,7 @@ async function loadAgentPermissions() {
 
 async function saveAgentPermissions(permissions) {
     await ensureDataDir();
-    await fs.writeFile(AGENT_PERMISSIONS_FILE, JSON.stringify(permissions, null, 2));
+    await safeWriteFile(AGENT_PERMISSIONS_FILE, JSON.stringify(permissions, null, 2));
     // Invalidate cache on write
     invalidateCache('agentPermissions');
 }
@@ -9255,12 +9255,14 @@ setInterval(async () => {
 // Save stats on process termination
 process.on('SIGTERM', async () => {
     console.log('SIGTERM received, saving usage stats...');
+    logHistory.flush(); // its own timer is up to 15 s behind
     await saveApiKeyUsageStats();
     process.exit(0);
 });
 
 process.on('SIGINT', async () => {
     console.log('SIGINT received, saving usage stats...');
+    logHistory.flush(); // its own timer is up to 15 s behind
     await saveApiKeyUsageStats();
     process.exit(0);
 });
@@ -9283,7 +9285,7 @@ async function saveApiKeys(keys) {
     await ensureDataDir();
     // Encrypt sensitive fields before saving
     const encryptedKeys = encryptApiKeys(keys);
-    await fs.writeFile(API_KEYS_FILE, JSON.stringify(encryptedKeys, null, 2));
+    await safeWriteFile(API_KEYS_FILE, JSON.stringify(encryptedKeys, null, 2));
 }
 
 /**
@@ -9337,12 +9339,15 @@ async function loadApiKeyUsageStats() {
     }
 }
 
+let lastSavedUsageStats = null;
 async function saveApiKeyUsageStats() {
     try {
         await ensureDataDir();
         // Convert Map to array for JSON serialization
-        const statsArray = Array.from(apiKeyUsageStats.entries());
-        await fs.writeFile(API_KEY_USAGE_STATS_FILE, JSON.stringify(statsArray, null, 2));
+        const json = JSON.stringify(Array.from(apiKeyUsageStats.entries()));
+        if (json === lastSavedUsageStats) return; // runs every 30 s, mostly with nothing new
+        await safeWriteFile(API_KEY_USAGE_STATS_FILE, json);
+        lastSavedUsageStats = json;
     } catch (err) {
         console.error('Error saving API key usage stats:', err);
     }
@@ -17238,9 +17243,11 @@ function withFileLock(key, fn) {
     return next;
 }
 async function atomicWriteFile(filePath, data) {
+    // The rename replaces the file, so carry its permissions over (0600 stores).
+    const mode = await fs.stat(filePath).then(s => s.mode & 0o777, () => undefined);
     const tmp = `${filePath}.${process.pid}.${Date.now().toString(36)}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
-        await fs.writeFile(tmp, data);
+        await fs.writeFile(tmp, data, { mode });
         await fs.rename(tmp, filePath);
     } catch (err) {
         try { await fs.unlink(tmp); } catch {}
