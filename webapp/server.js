@@ -748,6 +748,17 @@ const contentContinuationQueue = new Map();
 // Active streaming jobs - allows background processing when client disconnects
 // Map structure: conversationId -> { userId, content, startTime, model, clientConnected, abortController }
 const activeStreamingJobs = new Map();
+// One turn's view of the table above: it only ever reads, updates or removes
+// the job IT registered. After Stop + a new message the old turn can still be
+// waiting on a tool; it used to write into, then delete, the new turn's job.
+function turnStreamingJobs(req) {
+    const own = (id) => (req._streamingJob && activeStreamingJobs.get(id) === req._streamingJob ? req._streamingJob : undefined);
+    return {
+        get: own,
+        set: (id, job) => { req._streamingJob = job; activeStreamingJobs.set(id, job); },
+        delete: (id) => (own(id) ? activeStreamingJobs.delete(id) : false),
+    };
+}
 
 // ============================================================================
 // MAP-REDUCE CHUNKING CONFIGURATION
@@ -19092,8 +19103,8 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
             }
         }
 
-        // Clean up the job
-        activeStreamingJobs.delete(id);
+        // Clean up the job (a new turn may have started during the save above)
+        if (activeStreamingJobs.get(id) === job) activeStreamingJobs.delete(id);
 
         res.json({ cancelled: true, hadContent: !!job.content });
     } catch (error) {
@@ -21822,6 +21833,7 @@ const chatStreamHandlerInner = async (req, res) => {
         const streamingConversationId = conversationId || req.body.conversationId;
         const streamStartTime = Date.now();
         const streamAbortController = new AbortController();
+        const activeStreamingJobs = turnStreamingJobs(req);
         // A delegated worker turn (see runDelegatedTurn) has no conversation
         // job to abort through — the parent hands it a signal instead, so a
         // user Stop on the parent (or the delegate timeout) ends the worker.
@@ -21861,6 +21873,20 @@ const chatStreamHandlerInner = async (req, res) => {
                 events: [seedEvent],
                 abortController: streamAbortController
             });
+        }
+        // The client left (refresh, closed tab, dropped API call). A turn in a
+        // saved conversation goes on in the background and is saved; without a
+        // conversation nobody can ever read the answer, so it stops.
+        if (!inProcessReq) {
+            const onClientGone = () => {
+                if (res.writableFinished) return;
+                if (!streamingConversationId) { streamAbortController.abort(); return; }
+                const job = activeStreamingJobs.get(streamingConversationId);
+                if (!job) return;
+                job.clientConnected = false;
+                console.log(`[Chat Stream] Client disconnected for conversation ${streamingConversationId}, continuing in background...`);
+            };
+            if (res.destroyed) onClientGone(); else res.on('close', onClientGone);
         }
         const updateJobPhase = (phase, extra) => {
             if (!streamingConversationId) return;
@@ -31425,19 +31451,6 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             } catch (endErr) { /* client disconnected */ }
         }
 
-        // Handle client disconnect - DON'T destroy stream, let it continue in background
-        req.on('close', () => {
-            clientConnected = false;
-            // Update the job to mark client as disconnected
-            if (streamingConversationId) {
-                const job = activeStreamingJobs.get(streamingConversationId);
-                if (job) {
-                    job.clientConnected = false;
-                    console.log(`[Chat Stream] Client disconnected for conversation ${streamingConversationId}, continuing in background...`);
-                }
-            }
-        });
-
     } catch (error) {
         // Build detailed error message for debugging and user feedback
         let errorMessage = 'Failed to get response from model';
@@ -31528,9 +31541,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
         // streamingConversationId is scoped to the try block above, so pull
         // it from req.body directly here.
         const failedConvId = req.body.conversationId;
-        if (failedConvId) {
-            activeStreamingJobs.delete(failedConvId);
-        }
+        if (failedConvId) turnStreamingJobs(req).delete(failedConvId);
     }
 };
 app.post('/api/chat/stream', requireAuth, chatStreamHandler);
