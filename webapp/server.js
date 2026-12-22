@@ -3598,6 +3598,9 @@ app.use(passport.session());
 // anonymous clients from forcing the server to parse 50 MB of JSON before
 // auth runs. Mounted before the global 50 MB parser so it wins for /api/auth/*.
 app.use('/api/auth', express.json({ limit: '16kb' }));
+// Likewise the public webhook: anyone can post to it, and its body becomes the
+// run input, never a file upload.
+app.use('/api/automations/webhook', express.json({ limit: '10mb' }));
 // Global JSON parser sized from the admin-configurable upload limit with 4/3
 // headroom: uploads ride as base64 inside JSON (~4/3 inflation), so a file at
 // the limit produces a body ~33% larger. Without the headroom the parser 413s
@@ -12278,15 +12281,28 @@ async function fireAutomationEvent(eventName, payload = {}) {
 // Per-trigger scheduler state (in-memory; recomputed from "now" on restart).
 const automationScheduleState = new Map(); // `${wfId}:${nodeId}` -> { lastFiredPeriod?, lastFiredMinute? }
 const AUTOMATION_MIN_INTERVAL_MS = 5000; // floor for interval schedules (matches the tick)
+const automationScheduleInFlight = new Map(); // same key -> { at, skipped } of the run that is going
+const AUTOMATION_STUCK_RUN_MS = 6 * 3600 * 1000; // a run older than this no longer holds its schedule back
+let automationSchedulerTickRunning = false;
 
-// Coarse scheduler tick (called every 60s). Fires due trigger.schedule nodes.
-// cron → fire once per matching minute; intervalMs → fire every N ms (min 60s).
+// The previous server process may have fired this minute's schedule already:
+// true when the run history holds a finished one since `sinceMs`.
+async function scheduleFiredBeforeRestart(wf, sinceMs) {
+    if (process.uptime() > 90) return false;
+    const runs = await workflowRunStore.listRuns(wf.userId || null, { workflowId: wf.id, limit: 20 }).catch(() => []);
+    return runs.some(r => r.trigger === 'schedule' && r.status !== 'running' && r.error !== workflowRunStore.INTERRUPTED && Date.parse(r.startedAt) >= sinceMs);
+}
+
+// Scheduler tick (called every 5s). Fires due trigger.schedule nodes.
+// cron → fire once per matching minute; intervalMs → fire every N ms (min 5s).
 async function automationSchedulerTick() {
+    if (automationSchedulerTickRunning) return;
+    automationSchedulerTickRunning = true;
     try {
         const workflows = await loadWorkflows();
         const now = new Date();
         const nowMs = now.getTime();
-        const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
+        const minuteKey = Math.floor(nowMs / 60000); // absolute: 1:00 comes twice when the clocks go back
         const liveKeys = new Set();
         for (const wf of workflows) {
             if (!wf.enabled || wf.archived) continue;
@@ -12300,6 +12316,8 @@ async function automationSchedulerTick() {
                 liveKeys.add(key);
                 const d = node.data || {};
                 let due = false;
+                let runAtDue = false;
+                let dueSince = null; // start of the calendar slot that is due
                 // Calendar mode (multi-rule): d.crons[] is a list of 5-field cron
                 // expressions (each one weekday-group@time). Fire if ANY matches,
                 // once per minute. Coexists with the legacy single d.cron.
@@ -12317,6 +12335,7 @@ async function automationSchedulerTick() {
                         const st = automationScheduleState.get(key) || {};
                         if (st.lastFiredMinute !== minuteKey) {
                             due = true;
+                            dueSince = minuteKey * 60000;
                             automationScheduleState.set(key, { ...st, lastFiredMinute: minuteKey });
                         }
                     }
@@ -12339,7 +12358,8 @@ async function automationSchedulerTick() {
                         // (and within the last 60s, so we don't replay long-past
                         // entries if state was lost). Never fire EARLY.
                         if (nowMs >= ts && nowMs - ts <= 60000) {
-                            due = true;
+                            due = runAtDue = true;
+                            dueSince = Math.min(dueSince ?? ts, ts);
                             fired.add(iso);
                         } else if (ts < nowMs - 60000) {
                             // Past entry; mark fired so it doesn't replay if it
@@ -12375,19 +12395,33 @@ async function automationSchedulerTick() {
                     // edited schedule like a fresh one: seed to the current period so it
                     // next fires one full interval later, matching the editor countdown.
                     let st = automationScheduleState.get(key);
-                    if (!st || st.interval !== interval || st.base !== base) {
+                    // A clock set back does the same until it catches up again.
+                    if (!st || st.interval !== interval || st.base !== base || period < st.lastFiredPeriod) {
                         st = { interval, base, lastFiredPeriod: period };
                     }
                     if (period > st.lastFiredPeriod) { due = true; st.lastFiredPeriod = period; }
                     automationScheduleState.set(key, st);
                 }
+                if (due && dueSince != null && await scheduleFiredBeforeRestart(wf, dueSince)) due = false;
+                // One run of a schedule at a time: they share a workspace, a
+                // database and the change snapshots, and a step slower than its
+                // interval otherwise piles up runs without limit. A specific
+                // date is never skipped — it does not come round again.
+                const going = automationScheduleInFlight.get(key);
+                if (due && !runAtDue && going && nowMs - going.at < AUTOMATION_STUCK_RUN_MS) {
+                    if (!going.skipped++) logUserActivity(wf.userId || null, `Automation "${wf.name}": the previous scheduled run is still going, so this one was skipped`);
+                    due = false;
+                }
                 if (due) {
+                    const flight = { at: nowMs, skipped: 0 };
+                    automationScheduleInFlight.set(key, flight);
                     executeWorkflowRun(wf, {
                         userId: wf.userId || null,
                         trigger: 'schedule',
                         input: { firedAt: now.toISOString(), node: node.id },
                         onEvent: (evt) => { mirrorAutomationEvent(wf.userId, evt); }
-                    }).catch(e => console.error('[automation] scheduled run failed:', e.message));
+                    }).catch(e => console.error('[automation] scheduled run failed:', e.message))
+                        .finally(() => { if (automationScheduleInFlight.get(key) === flight) automationScheduleInFlight.delete(key); });
                 }
             }
         }
@@ -12395,6 +12429,8 @@ async function automationSchedulerTick() {
         for (const k of automationScheduleState.keys()) if (!liveKeys.has(k)) automationScheduleState.delete(k);
     } catch (e) {
         console.error('[automation] scheduler tick failed:', e.message);
+    } finally {
+        automationSchedulerTickRunning = false;
     }
 }
 
@@ -12454,6 +12490,9 @@ async function automationTelegramTick() {
             try {
                 const params = { timeout: 0, allowed_updates: ['message'] };
                 if (st.offset) params.offset = st.offset;
+                // First poll: -1 = only the newest update, dropping the rest. A plain
+                // call answers the OLDEST 100, so a longer backlog ran as new messages.
+                else if (!st.initialized) params.offset = -1;
                 const resp = await axios.get(`https://api.telegram.org/bot${token}/getUpdates`, { params, timeout: 10000 });
                 const updates = (resp.data && resp.data.ok && Array.isArray(resp.data.result)) ? resp.data.result : [];
                 if (updates.length) st.offset = updates[updates.length - 1].update_id + 1;
@@ -12531,18 +12570,26 @@ async function automationSlackTick() {
         for (const [key, { token, channel, subs }] of byKey.entries()) {
             const st = automationSlackState.get(key) || { oldest: '0', initialized: false };
             try {
-                const resp = await axios.get('https://slack.com/api/conversations.history', {
-                    headers: { Authorization: `Bearer ${token}` },
-                    params: { channel, limit: 50, ...(st.oldest && st.oldest !== '0' ? { oldest: st.oldest } : {}) },
-                    timeout: 10000,
-                });
+                // Newest first, one page at a time: without the older pages a burst
+                // longer than a page lost its first messages for good.
+                const messages = [];
+                let resp, pageCursor = '', pages = 0;
+                do {
+                    resp = await axios.get('https://slack.com/api/conversations.history', {
+                        headers: { Authorization: `Bearer ${token}` },
+                        params: { channel, limit: 50, ...(st.oldest && st.oldest !== '0' ? { oldest: st.oldest } : {}), ...(pageCursor ? { cursor: pageCursor } : {}) },
+                        timeout: 10000,
+                    });
+                    if (!resp.data || !resp.data.ok) break;
+                    if (Array.isArray(resp.data.messages)) messages.push(...resp.data.messages);
+                    pageCursor = (st.initialized && resp.data.has_more && resp.data.response_metadata && resp.data.response_metadata.next_cursor) || '';
+                } while (pageCursor && ++pages < 10);
                 if (!resp.data || !resp.data.ok) {
                     // invalid_auth, not_in_channel, missing_scope, channel_not_found, etc.
                     console.error(`[automation] slack poll failed for a channel: ${(resp.data && resp.data.error) || 'unknown_error'}`);
                     automationSlackState.set(key, st);
                     continue;
                 }
-                const messages = Array.isArray(resp.data.messages) ? resp.data.messages : [];
                 const newestTs = messages.length ? messages[0].ts : null; // Slack returns newest-first
 
                 if (!st.initialized) {
@@ -42274,6 +42321,10 @@ server.listen(PORT, async () => {
     // fires once per matching minute; intervals are epoch-aligned and honored to
     // ~5s). Single timer for all workflows; .unref()'d so it never holds the process.
     const AUTOMATION_TICK_MS = 5 * 1000;
+    try {
+        const cut = await workflowRunStore.reconcileInterrupted({ before: Date.now() - process.uptime() * 1000 });
+        if (cut) console.log(`[automation] ${cut} run(s) were cut off by the last restart; marked as failed`);
+    } catch (e) { console.warn('[automation] could not close interrupted runs:', e.message); }
     setInterval(automationSchedulerTick, AUTOMATION_TICK_MS).unref();
 
     // Telegram trigger poller — getUpdates per bot every ~15s (no public webhook

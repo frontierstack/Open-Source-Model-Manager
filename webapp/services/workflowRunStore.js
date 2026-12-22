@@ -230,18 +230,20 @@ async function deleteRunsForWorkflow(userId, workflowId) {
 
 // At boot nothing is running: a record still marked 'running' belongs to a run
 // the previous process never finished, and would show as running forever.
-async function reconcileInterrupted() {
+// `before` leaves out runs this process started while it was still booting.
+const INTERRUPTED = 'Interrupted by a server restart';
+async function reconcileInterrupted({ before = Date.now() } = {}) {
     let fixed = 0;
     let dirs = [];
     try { dirs = await fs.readdir(ROOT, { withFileTypes: true }); } catch (_) { return 0; }
     for (const d of dirs) {
         if (!d.isDirectory()) continue;
-        const stuck = (await readIndex(d.name)).filter(r => r && r.status === 'running');
+        const stuck = (await readIndex(d.name)).filter(r => r && r.status === 'running' && !(Date.parse(r.startedAt) >= before));
         for (const r of stuck) {
             await updateRun(d.name, r.id, {
                 status: 'failed',
                 finishedAt: new Date().toISOString(),
-                error: 'Interrupted by a server restart',
+                error: INTERRUPTED,
             });
             fixed++;
         }
@@ -256,6 +258,7 @@ module.exports = {
     listRuns,
     deleteRunsForWorkflow,
     reconcileInterrupted,
+    INTERRUPTED,
     userIdSafe,
     isValidId,
 };
