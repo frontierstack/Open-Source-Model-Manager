@@ -17675,13 +17675,16 @@ async function loadConversationMessages(userId, conversationId) {
 }
 
 // Save messages for a conversation
-async function saveConversationMessages(userId, conversationId, messages, { memoryUserId = userId } = {}) {
+// `turn` is the running reply this save belongs to: once its chat was deleted
+// (turn.chatDeleted) nothing is saved, whichever of the two finishes first.
+async function saveConversationMessages(userId, conversationId, messages, { memoryUserId = userId, turn = null } = {}) {
     // Validate conversationId format to prevent path traversal
     if (!/^[a-zA-Z0-9_-]+$/.test(conversationId)) {
         throw new Error('Invalid conversation ID format');
     }
     const userDir = await ensureUserConversationsDir(userId);
     const messagesPath = path.join(userDir, `${conversationId}.json`);
+    if (turn && turn.chatDeleted) return;
     await safeWriteFile(messagesPath, encodeConversationData(messages));
 
     // Update messageCount in conversations index — and CREATE the entry when
@@ -17693,6 +17696,7 @@ async function saveConversationMessages(userId, conversationId, messages, { memo
     // response would be invisible / show as an empty "New Conversation".
     try {
         await updateConversationsIndex(userId, (conversations) => {
+            if (turn && turn.chatDeleted) return false;
             const conv = conversations.find(c => c.id === conversationId);
             if (conv) {
                 conv.messageCount = messages.length;
@@ -17719,6 +17723,7 @@ async function saveConversationMessages(userId, conversationId, messages, { memo
     } catch (e) {
         // Non-critical - don't fail message save if index update fails
     }
+    if (turn && turn.chatDeleted) await fs.unlink(messagesPath).catch(() => {});
 
     // Memory no longer extracts facts from saved turns. The model's memory is
     // the per-theme CORE MEMORY (services/coreMemory.js), fed by
@@ -19245,6 +19250,19 @@ app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
             return res.status(400).json({ error: 'Invalid conversation ID' });
         }
 
+        // Stop the replies still being written for it, and keep them from being saved.
+        const running = activeStreamingJobs.get(id);
+        if (running && running.userId === userId) {
+            running.chatDeleted = true;
+            running.abortController.abort();
+            activeStreamingJobs.delete(id);
+        }
+        for (const [jobId, job] of sidecarTurns) {
+            if (job.conversationId !== id || job.userId !== userId) continue;
+            job.abortController.abort();
+            sidecarTurns.delete(jobId);
+        }
+
         const removed = await updateConversationsIndex(userId, (conversations) => {
             const index = conversations.findIndex(c => c.id === id);
             if (index === -1) return false;
@@ -19461,7 +19479,7 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
                     stoppedByUser: true
                 };
                 conversationMsgs.push(assistantMessage);
-                await saveConversationMessages(job.userId, id, conversationMsgs, { memoryUserId: job.memoryUserId || job.userId });
+                await saveConversationMessages(job.userId, id, conversationMsgs, { memoryUserId: job.memoryUserId || job.userId, turn: job });
                 console.log(`[Chat Stream] Cancelled stream for conversation ${id}, partial response saved (${job.content.length} chars)`);
             } catch (saveErr) {
                 console.error(`[Chat Stream] Failed to save partial response on cancel:`, saveErr);
@@ -23934,7 +23952,7 @@ const chatStreamHandlerInner = async (req, res) => {
                                 responseTime: Date.now() - streamStartTime,
                                 backgroundCompleted: true,
                             });
-                            await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId });
+                            await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId, turn: req._streamingJob });
                             console.log(`[Chat Stream] Map-reduce background response saved to conversation ${streamingConversationId}`);
                         } catch (saveErr) {
                             console.error(`[Chat Stream] Failed to save map-reduce background response:`, saveErr);
@@ -31610,12 +31628,12 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         answerRepeated: priorAnswerHits ? priorAnswerHits : undefined,
                     };
                     conversationMsgs.push(assistantMessage);
-                    await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId });
+                    await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId, turn: req._streamingJob });
                     console.log(`[Chat Stream] Response saved to ${streamingConversationId} (clientConnected=${clientConnected})`);
                     try { if (toolCtx && toolCtx._assistantJobs) toolCtx._assistantJobs._closed = true; } catch (_) { /* */ }
                     try {
                         const b = toolCtx && toolCtx._convBoard;
-                        if (b && !req.delegate) {
+                        if (b && !req.delegate && !req._streamingJob?.chatDeleted) {
                             const entries = b.since(toolCtx._turnStartSeq || 0);
                             if (entries.length) workLog.recordTurn(workLogOwner(req), streamingConversationId, { ask: leadHandoff.cleanAsk(latestUserText || ''), entries }).catch(() => {});
                         }
