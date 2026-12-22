@@ -150,7 +150,7 @@ fi
 if command -v nvidia-smi >/dev/null 2>&1; then
     GPU_APPS=""
     for _ in 1 2 3; do
-        GPU_APPS=$(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>/dev/null)
+        GPU_APPS=$(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>/dev/null || true)
         [ -z "$GPU_APPS" ] && break
         sleep 1
     done
