@@ -47,7 +47,32 @@ function execFileP(bin, args, opts = {}) {
         );
         // Never leave a prompt-capable extractor with a readable stdin.
         if (child.stdin) child.stdin.end();
+        if (opts.onChild) opts.onChild(child);
     });
+}
+
+// Run an extractor and stop it while it is still writing once `dir` passes the
+// extraction ceiling or the disk is nearly full: a 24 MB zip can hold 6 GB,
+// and checking only afterwards lets it fill the disk first.
+async function execExtractor(bin, args, dir, opts = {}) {
+    let child = null, over = null, timer = null, done = false;
+    const check = async () => {
+        const t0 = Date.now();
+        const du = await execFileP('du', ['-s', '-B1', '--apparent-size', dir], { timeout: 60_000 }).catch((e) => e);
+        const bytes = parseInt(String((du && du.stdout) || ''), 10) || 0;
+        const free = await freeBytesAt(dir);
+        if (done) return;
+        if (bytes > MAX_EXTRACTED_BYTES) over = `expanded past the ${MAX_EXTRACTED_BYTES}-byte extraction ceiling (ARCHIVE_MAX_EXTRACTED_BYTES)`;
+        else if (free != null && free < 256 * 1024 * 1024) over = 'filled the server\'s disk while it was being extracted';
+        if (over) child.kill('SIGKILL');
+        else timer = setTimeout(check, Math.max(1000, 5 * (Date.now() - t0)));
+    };
+    try {
+        return await execFileP(bin, args, { ...opts, onChild: (c) => { child = c; timer = setTimeout(check, 1000); } });
+    } catch (e) {
+        if (!over) throw e;
+        const err = new Error(over); err.sizeExceeded = true; throw err;
+    } finally { done = true; clearTimeout(timer); }
 }
 
 const EXEC_TIMEOUT_MS = 60_000;
@@ -277,7 +302,7 @@ async function rpm2cpioStep(file, dir, { timeout, maxBytes }) {
     const payload = path.join(path.dirname(file), `${path.basename(file)}.cpio`);
     await decompressToFile('rpm2cpio', [file], payload, { timeout, maxBytes });
     try {
-        await execFileP('cpio', ['-idmu', '--no-absolute-filenames', '--quiet', '-F', payload], { cwd: dir, timeout });
+        await execExtractor('cpio', ['-idmu', '--no-absolute-filenames', '--quiet', '-F', payload], dir, { cwd: dir, timeout });
     } finally { await rmrf(payload); }
 }
 
@@ -665,20 +690,22 @@ async function walkDir(root, { pruneEscapingSymlinks = true } = {}) {
     let capped = false;
     const rootReal = await fs.promises.realpath(root).catch(() => path.resolve(root));
     async function walk(dir, relBase) {
-        if (capped) return;
         let entries;
         try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
         catch (_) { return; }
         for (const ent of entries) {
-            if (out.length >= MAX_WALK_ENTRIES) { capped = true; return; }
             const full = path.join(dir, ent.name);
             const rel = relBase ? `${relBase}/${ent.name}` : ent.name;
             if (ent.isSymbolicLink()) {
                 if (!pruneEscapingSymlinks) continue;
                 try {
                     const target = await fs.promises.readlink(full);
-                    const resolved = path.resolve(path.dirname(full), target);
-                    if (resolved !== rootReal && !resolved.startsWith(rootReal + path.sep)) {
+                    const inside = (p) => p === rootReal || p.startsWith(rootReal + path.sep);
+                    // Where it really leads, through any other link on the way
+                    // ("a/up -> ../.." makes "a/up/../x" leave the tree though
+                    // its text does not); the text alone when it leads nowhere.
+                    const real = await fs.promises.realpath(full).catch(() => null);
+                    if (!inside(path.resolve(await fs.promises.realpath(dir), target)) || (real && !inside(real))) {
                         await fs.promises.unlink(full).catch(() => {});
                         if (droppedSymlinks.length < 20) droppedSymlinks.push(`${rel} -> ${target}`);
                     }
@@ -688,6 +715,8 @@ async function walkDir(root, { pruneEscapingSymlinks = true } = {}) {
             if (ent.isDirectory()) {
                 await walk(full, rel);
             } else if (ent.isFile()) {
+                // Past the cap only folders and links are still looked at.
+                if (out.length >= MAX_WALK_ENTRIES) { capped = true; continue; }
                 try {
                     const stat = await fs.promises.stat(full);
                     out.push({ path: rel, size: stat.size, fullPath: full });
@@ -935,7 +964,10 @@ async function extractArchive(buffer, filename, opts = {}) {
     if (sourcePath) {
         // Hardlink when possible (same filesystem, zero copy); copy otherwise.
         try { await fs.promises.link(sourcePath, archivePath); }
-        catch (_) { await fs.promises.copyFile(sourcePath, archivePath); }
+        catch (_) {
+            try { await fs.promises.copyFile(sourcePath, archivePath); }
+            catch (e) { await rmrf(persistMode ? archiveStageDir : workRoot); throw e; }
+        }
         // Multi-volume sets (x.part2.rar, x.r00, x.7z.002, x.z01, chained
         // cabinets) only open with every part beside the first one.
         volumeInfo = await stageVolumeSiblings(sourcePath, archivePath, head).catch(() => volumeInfo);
@@ -999,12 +1031,12 @@ async function extractArchive(buffer, filename, opts = {}) {
                     try { await fd.read(innerHead, 0, 263, 0); } finally { await fd.close(); }
                     const inner = sniffStrong(innerHead);
                     if (innerHead.subarray(257, 262).toString('ascii') === 'ustar') {
-                        await execFileP('tar', ['-xf', stripped, '-C', extractDir], { timeout: execTimeout });
+                        await execExtractor('tar', ['-xf', stripped, '-C', extractDir], extractDir, { timeout: execTimeout });
                         attempt.inner = 'tar';
                     } else if (inner === 'cpio' && (hasBin('bsdtar') || hasBin('cpio'))) {
                         // bsdtar refuses absolute and ../ member names by default.
-                        if (hasBin('bsdtar')) await execFileP('bsdtar', ['-x', '-f', stripped, '-C', extractDir], { timeout: execTimeout });
-                        else await execFileP('cpio', ['-idmu', '--no-absolute-filenames', '--quiet', '-F', stripped], { cwd: extractDir, timeout: execTimeout });
+                        if (hasBin('bsdtar')) await execExtractor('bsdtar', ['-x', '-f', stripped, '-C', extractDir], extractDir, { timeout: execTimeout });
+                        else await execExtractor('cpio', ['-idmu', '--no-absolute-filenames', '--quiet', '-F', stripped], extractDir, { cwd: extractDir, timeout: execTimeout });
                         attempt.inner = 'cpio';
                     } else {
                         // Not a tar — drop any leftover archive-ish suffix so
@@ -1019,13 +1051,13 @@ async function extractArchive(buffer, filename, opts = {}) {
                 } else {
                     const s = attempt.strategy;
                     const args = s.args.map(a => a
-                        .replace('__FILE__', archivePath)
-                        .replace('__DIR__', extractDir));
+                        .replace('__FILE__', () => archivePath)   // a function: "$$" in a name is not a pattern
+                        .replace('__DIR__', () => extractDir));
                     // Password switches go at index 1 — after the subcommand
                     // (`7z x`) but before the archive name (unzip/unrar treat
                     // anything after the archive as a file selector).
                     if (s.pw) args.splice(1, 0, ...s.pw(password));
-                    await execFileP(s.bin, args, { timeout: execTimeout, maxBuffer: 10 * 1024 * 1024, ...(s.cwd ? { cwd: extractDir } : {}) });
+                    await execExtractor(s.bin, args, extractDir, { timeout: execTimeout, maxBuffer: 10 * 1024 * 1024, ...(s.cwd ? { cwd: extractDir } : {}) });
                 }
                 // An extractor that exits 0 but produces nothing (tar can on
                 // some non-tar streams) is a failure — let the next attempt run.
@@ -1091,7 +1123,10 @@ async function extractArchive(buffer, filename, opts = {}) {
             const preview = head.slice(0, 16).toString('hex');
             const kind = describeNonArchive(head);
             const timedOut = err && (err.killed || /ETIMEDOUT|timed? ?out/i.test(String(err.message || '')));
-            if (err?.sizeExceeded) throw new Error(`"${filename}" ${err.message}. The output was discarded.`);
+            if (err?.sizeExceeded) {
+                for (const name of await fs.promises.readdir(extractDir).catch(() => [])) await rmrf(path.join(extractDir, name));
+                throw new Error(`"${filename}" ${err.message}. The output was discarded.`);
+            }
             throw new Error(
                 (kind && !sniffed ? `"${filename}" does not contain archive data — it looks like ${kind}. ` : '') +
                 (handler.nonArchiveHint ? `"${filename}" is ${handler.nonArchiveHint} that is not a self-extracting archive or a supported installer (7z/RAR/zip SFX, NSIS, Inno Setup, cab). ` : '') +
@@ -1109,7 +1144,11 @@ async function extractArchive(buffer, filename, opts = {}) {
         // Package formats whose members are themselves archives: a .deb is an
         // ar of control.tar.* + data.tar.*, an rpm/xar opened by 7z yields a
         // compressed cpio "payload". Unpack those so the model sees files.
-        const unwrapped = (used.handler?.unwrap && (opts._depth || 0) < 2)
+        // Links that leave the tree go first: a member unpacks into a folder
+        // named after it, which the archive may have made such a link.
+        const unwrapping = used.handler?.unwrap && (opts._depth || 0) < 2;
+        const early = unwrapping ? (await walkDir(extractDir)).droppedSymlinks : [];
+        const unwrapped = unwrapping
             ? await unwrapContainer(used.handler.unwrap, extractDir, opts).catch(() => [])
             : [];
 
@@ -1119,6 +1158,7 @@ async function extractArchive(buffer, filename, opts = {}) {
         // (the webapp reads everything itself, as root).
         // Walk BEFORE the chmod/chown so an escaping symlink is pruned first.
         const walked = await walkDir(extractDir);
+        walked.droppedSymlinks.unshift(...early);
         const files = walked.files;
         const extractedBytes = await totalBytesOf(files);
         if (extractedBytes > MAX_EXTRACTED_BYTES) {
