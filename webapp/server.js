@@ -4541,6 +4541,15 @@ app.put('/api/users/:id', requireAuth, async (req, res) => {
 
         // Whitelist allowed fields to prevent mass assignment
         const { email, disabled, role, allowedSkills } = req.body;
+        if (email !== undefined && (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+            return res.status(400).json({ error: 'Invalid email format' });
+        }
+        if (role !== undefined && role !== 'admin' && role !== 'user') {
+            return res.status(400).json({ error: 'role must be "admin" or "user"' });
+        }
+        if (disabled !== undefined && typeof disabled !== 'boolean') {
+            return res.status(400).json({ error: 'disabled must be true or false' });
+        }
         const updates = {};
         if (email !== undefined) updates.email = email;
         if (disabled !== undefined) updates.disabled = disabled;

@@ -291,6 +291,16 @@ async function createUser({ username, email, password, role = 'user' }) {
     return userWithoutPassword;
 }
 
+// Without an admin who can sign in, nobody can manage users, keys or settings.
+function hasActiveAdmin(users) {
+    return users.some(u => u.role === 'admin' && u.disabled !== true && u.status !== 'disabled' && u.status !== 'pending');
+}
+function assertAdminLeft(before, after) {
+    if (hasActiveAdmin(before) && !hasActiveAdmin(after)) {
+        throw new Error('This is the only active admin account. Make another user an admin first.');
+    }
+}
+
 /**
  * Update user
  * @param {string} id - User ID
@@ -310,6 +320,11 @@ async function updateUser(id, updates) {
     // Don't allow changing id or createdAt
     delete updates.id;
     delete updates.createdAt;
+
+    if (updates.email !== undefined && users.some((u, i) => i !== index && u.email && u.email.toLowerCase() === updates.email.toLowerCase())) {
+        throw new Error('Email already exists');
+    }
+    assertAdminLeft(users, users.map((u, i) => (i === index ? { ...u, ...updates } : u)));
 
     // If updating password, hash it
     if (updates.password) {
@@ -344,6 +359,7 @@ async function deleteUser(id) {
     if (filtered.length === users.length) {
         throw new Error('User not found');
     }
+    assertAdminLeft(users, filtered);
 
     await saveUsers(filtered);
     return true;
@@ -489,13 +505,7 @@ async function disableUser(id) {
         throw new Error('User not found');
     }
 
-    // Can't disable the last admin
-    if (users[index].role === 'admin') {
-        const activeAdmins = users.filter(u => u.role === 'admin' && u.status === 'active');
-        if (activeAdmins.length <= 1) {
-            throw new Error('Cannot disable the only admin account');
-        }
-    }
+    assertAdminLeft(users, users.filter((u, i) => i !== index));
 
     users[index].status = 'disabled';
     users[index].updatedAt = new Date().toISOString();
@@ -533,6 +543,7 @@ async function enableUser(id) {
 
 module.exports = {
     getUserById,
+    isAccountActive,
     getUserByUsername,
     getUserByEmail,
     createUser: serialized(createUser),
@@ -543,7 +554,6 @@ module.exports = {
     disableUser: serialized(disableUser),
     enableUser: serialized(enableUser),
     getAllUsers,
-    isAccountActive,
     hasAnyUsers,
     changePassword: serialized(changePassword),
     adminResetPassword: serialized(adminResetPassword),
