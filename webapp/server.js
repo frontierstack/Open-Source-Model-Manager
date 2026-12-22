@@ -29691,9 +29691,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 // imageSpec/videoSpec payloads are what the UI
                                 // renders from — exempt them from the size cap
                                 // like charts (a captured/screenshot thumbnail
-                                // is a data URL well past 32k by nature).
+                                // is a data URL well past 32k by nature). An
+                                // agent's frames stay in this process, and its
+                                // report is rescued from them when it wrote none.
                                 const isSpecPayload = !!(parsedResult && (parsedResult.imageSpec || parsedResult.videoSpec || parsedResult.browserAgent));
-                                const resultPayload = parsedResult && (isChartTool || isSpecPayload || Buffer.byteLength(resultMsg.content) < RESULT_SIZE_CAP)
+                                const resultPayload = parsedResult && (isChartTool || isSpecPayload || req.delegate || Buffer.byteLength(resultMsg.content) < RESULT_SIZE_CAP)
                                     ? parsedResult
                                     : undefined;
                                 // A big result is not sent, so send the pages it
