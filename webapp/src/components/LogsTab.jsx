@@ -2,13 +2,19 @@ import React, { useCallback, useEffect, useRef } from 'react';
 import { clearLogs, useLiveFeed } from '../stores/liveFeed';
 import { useKept } from './shared/useKept';
 import LogsPanel from './LogsPanel';
+import SystemResourceMonitor from './SystemResourceMonitor';
+
+// Subscribes on its own, so the 3 s stats frames do not re-render the feed.
+function LiveResources() {
+    const current = useLiveFeed((s) => s.systemStats);
+    const history = useLiveFeed((s) => s.systemStatsHistory);
+    return <SystemResourceMonitor current={current} history={history} />;
+}
 
 // Logs tab: connects the live feed to the panel and keeps the tail in view.
 function LogsTab({ wsConnected, isMobile }) {
     const logs = useLiveFeed((s) => s.logs);
     const historyBuffered = useLiveFeed((s) => s.historyBuffered);
-    const systemStats = useLiveFeed((s) => s.systemStats);
-    const systemStatsHistory = useLiveFeed((s) => s.systemStatsHistory);
     const [logFilter, setLogFilter] = useKept('logs.filter', 'all'); // 'all', 'error', 'warning', 'success', 'info'
     const [logSearch, setLogSearch] = useKept('logs.search', '');
     const containerRef = useRef(null);
@@ -39,8 +45,7 @@ function LogsTab({ wsConnected, isMobile }) {
             logsContainerRef={containerRef}
             handleLogsScroll={handleScroll}
             isMobile={isMobile}
-            systemStats={systemStats}
-            systemStatsHistory={systemStatsHistory}
+            resources={<LiveResources />}
         />
     );
 }
