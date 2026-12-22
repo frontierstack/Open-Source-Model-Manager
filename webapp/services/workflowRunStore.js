@@ -60,6 +60,31 @@ async function ensureUserDir(userId) {
     await fs.mkdir(userDir(userId), { recursive: true });
 }
 
+// Runs start and finish concurrently, and every index change is read → modify
+// → write: one queue per user, or two runs ending together lose one's result.
+const queues = new Map();
+function serial(userId, fn) {
+    const key = userIdSafe(userId);
+    const run = (queues.get(key) || Promise.resolve()).then(fn, fn);
+    const tail = run.catch(() => {});
+    queues.set(key, tail);
+    tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
+    return run;
+}
+
+// Temp + rename: a reader (or a restart) mid-write must never see half a file —
+// readIndex would answer [] and the next write would drop the whole history.
+async function writeJson(file, value) {
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+        await fs.writeFile(tmp, JSON.stringify(value, null, 2));
+        await fs.rename(tmp, file);
+    } catch (e) {
+        await fs.unlink(tmp).catch(() => {});
+        throw e;
+    }
+}
+
 async function readIndex(userId) {
     try {
         const raw = await fs.readFile(indexPath(userId), 'utf8');
@@ -68,13 +93,16 @@ async function readIndex(userId) {
     } catch (err) {
         if (err.code === 'ENOENT') return [];
         console.error('[workflowRunStore] readIndex failed:', err.message);
+        // Unreadable JSON starts over; any other failure (too many open files,
+        // an I/O error) must not — the caller would write the empty list back.
+        if (!(err instanceof SyntaxError)) throw err;
         return [];
     }
 }
 
 async function writeIndex(userId, index) {
     await ensureUserDir(userId);
-    await fs.writeFile(indexPath(userId), JSON.stringify(index, null, 2));
+    await writeJson(indexPath(userId), index);
 }
 
 // Create a new run record (status 'running') and prepend its summary to the
@@ -96,17 +124,19 @@ async function createRun(userId, { workflowId, workflowName, trigger }) {
         nodes: [],     // [{ nodeId, type, status, startedAt, finishedAt, output?, error? }]
         result: null,
     };
-    await fs.writeFile(runPath(userId, runId), JSON.stringify(record, null, 2));
+    await writeJson(runPath(userId, runId), record);
 
-    const index = await readIndex(userId);
-    index.unshift(summaryOf(record));
+    await serial(userId, async () => {
+        const index = await readIndex(userId);
+        index.unshift(summaryOf(record));
 
-    // Cap retained runs — delete the overflow files so disk doesn't grow without bound.
-    const overflow = index.splice(MAX_RUNS_PER_USER);
-    for (const old of overflow) {
-        await dropRunFiles(userId, old.id);
-    }
-    await writeIndex(userId, index);
+        // Cap retained runs — delete the overflow files so disk doesn't grow without bound.
+        const overflow = index.splice(MAX_RUNS_PER_USER);
+        for (const old of overflow) {
+            await dropRunFiles(userId, old.id);
+        }
+        await writeIndex(userId, index);
+    });
     return runId;
 }
 
@@ -154,13 +184,17 @@ async function getRun(userId, runId) {
 // caller (the engine owns the node timeline).
 async function updateRun(userId, runId, patch) {
     if (!isValidId(runId)) return null;
+    return serial(userId, () => updateRunLocked(userId, runId, patch));
+}
+
+async function updateRunLocked(userId, runId, patch) {
     const record = await getRun(userId, runId);
     if (!record) return null;
     const next = { ...record, ...patch };
     if (next.status !== 'running' && next.finishedAt && next.startedAt && next.durationMs == null) {
         next.durationMs = new Date(next.finishedAt).getTime() - new Date(next.startedAt).getTime();
     }
-    await fs.writeFile(runPath(userId, runId), JSON.stringify(next, null, 2));
+    await writeJson(runPath(userId, runId), next);
 
     const index = await readIndex(userId);
     const i = index.findIndex(r => r.id === runId);
@@ -180,16 +214,39 @@ async function listRuns(userId, { workflowId = null, limit = 50 } = {}) {
 
 // Drop every run belonging to a workflow (called when a workflow is deleted).
 async function deleteRunsForWorkflow(userId, workflowId) {
-    const index = await readIndex(userId);
-    const keep = [];
-    for (const r of index) {
-        if (r.workflowId === workflowId) {
-            await dropRunFiles(userId, r.id);
-        } else {
-            keep.push(r);
+    return serial(userId, async () => {
+        const index = await readIndex(userId);
+        const keep = [];
+        for (const r of index) {
+            if (r.workflowId === workflowId) {
+                await dropRunFiles(userId, r.id);
+            } else {
+                keep.push(r);
+            }
+        }
+        if (keep.length !== index.length) await writeIndex(userId, keep);
+    });
+}
+
+// At boot nothing is running: a record still marked 'running' belongs to a run
+// the previous process never finished, and would show as running forever.
+async function reconcileInterrupted() {
+    let fixed = 0;
+    let dirs = [];
+    try { dirs = await fs.readdir(ROOT, { withFileTypes: true }); } catch (_) { return 0; }
+    for (const d of dirs) {
+        if (!d.isDirectory()) continue;
+        const stuck = (await readIndex(d.name)).filter(r => r && r.status === 'running');
+        for (const r of stuck) {
+            await updateRun(d.name, r.id, {
+                status: 'failed',
+                finishedAt: new Date().toISOString(),
+                error: 'Interrupted by a server restart',
+            });
+            fixed++;
         }
     }
-    if (keep.length !== index.length) await writeIndex(userId, keep);
+    return fixed;
 }
 
 module.exports = {
@@ -198,6 +255,7 @@ module.exports = {
     updateRun,
     listRuns,
     deleteRunsForWorkflow,
+    reconcileInterrupted,
     userIdSafe,
     isValidId,
 };
