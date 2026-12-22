@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X as CloseIcon } from 'lucide-react';
+import useBackClose from './shared/useBackClose';
 
 // Tailwind dialog primitive replacing MUI's <Dialog>. Used by the
 // per-feature dialog ports (UserDialog, ApiKeyDialog, AgentDialog, …)
@@ -68,6 +69,11 @@ export default function Modal({
     children,
 }) {
     const panelRef = useRef(null);
+    // Callers pass a new onClose on every render; the effect below must not run
+    // again for it, or each keystroke in a field moves the focus to the panel.
+    const closeRef = useRef(onClose);
+    closeRef.current = onClose;
+    useBackClose(open && closable, onClose);
 
     // ESC + body-scroll lock
     useEffect(() => {
@@ -75,25 +81,28 @@ export default function Modal({
         function onKey(e) {
             if (e.key === 'Escape' && closable) {
                 e.stopPropagation();
-                onClose?.();
+                closeRef.current?.();
             }
         }
         const prevOverflow = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
         document.addEventListener('keydown', onKey);
         // Auto-focus on next tick so the portal subtree exists
-        setTimeout(() => { panelRef.current?.focus?.(); }, 0);
+        setTimeout(() => {
+            const panel = panelRef.current;
+            if (panel && !panel.contains(document.activeElement)) panel.focus();
+        }, 0);
         return () => {
             document.removeEventListener('keydown', onKey);
             document.body.style.overflow = prevOverflow;
         };
-    }, [open, onClose, closable]);
+    }, [open, closable]);
 
     if (!open || typeof document === 'undefined') return null;
 
     const node = (
         <div
-            className="fixed inset-0 z-[1300] flex items-center justify-center px-0 py-0 sm:px-4 sm:py-6"
+            className="app-modal fixed inset-0 z-[1300] flex items-center justify-center px-0 py-0 sm:px-4 sm:py-6"
             style={{
                 backgroundColor: 'rgba(0, 0, 0, 0.55)',
                 backdropFilter: 'blur(4px)',

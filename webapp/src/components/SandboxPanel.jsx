@@ -20,8 +20,9 @@ import TableRow from '@mui/material/TableRow';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { DeleteIcon } from './Icons';
-import { formatBytes } from './shared/modelFiles';
+import { formatBytes, timeAgo } from './shared/modelFiles';
 import { stackedTableSx } from './shared/tableSx';
+import useBackClose from './shared/useBackClose';
 import { useKept } from './shared/useKept';
 
 // Sandbox Workspace tab: persistent workspaces of agents and web chats.
@@ -44,6 +45,7 @@ function SandboxPanel({ showSnackbar, isMobile }) {
             setAgentWsIsAdmin(!!data.isAdmin);
         } catch (e) {
             setAgentWorkspaces([]);
+            showSnackbar(`Could not load the workspaces: ${e.message}`, 'error');
         } finally {
             setAgentWsLoading(false);
         }
@@ -96,6 +98,9 @@ function SandboxPanel({ showSnackbar, isMobile }) {
             setAgentWsDeleting(false);
         }
     };
+
+    useBackClose(isMobile && agentWsClearOpen, () => !agentWsClearing && setAgentWsClearOpen(false));
+    useBackClose(isMobile && !!agentWsDeleteTarget, () => !agentWsDeleting && setAgentWsDeleteTarget(null));
 
     const renderWsTable = (rows) => (
         <TableContainer component={Paper} variant="outlined" sx={{ overflowX: { xs: 'visible', md: 'auto' }, border: { xs: 0, md: undefined }, background: { xs: 'transparent', md: undefined } }}>
@@ -157,6 +162,27 @@ function SandboxPanel({ showSnackbar, isMobile }) {
         </TableContainer>
     );
 
+    const renderWsList = (rows) => (
+        <ul className="mlist">
+            {rows.map(w => (
+                <li key={`${w.owner}/${w.bucket}`} className="mlist__static">
+                    <span className="mlist__text">
+                        <span className="mlist__name">{w.label}</span>
+                        <span className="mlist__facts">
+                            <span>{w.fileCount} file{w.fileCount === 1 ? '' : 's'}, {formatBytes(w.sizeBytes)}</span>
+                            {w.mtimeMs > 0 && <span>{timeAgo(w.mtimeMs)}</span>}
+                            {agentWsIsAdmin && w.ownerName && <span>{w.ownerName}</span>}
+                            {w.type === 'agent' && w.keyActive === false && <span data-tone="bad">key removed</span>}
+                        </span>
+                    </span>
+                    <IconButton color="error" aria-label={`Delete workspace ${w.label}`} onClick={() => setAgentWsDeleteTarget(w)}>
+                        <DeleteIcon fontSize="small" />
+                    </IconButton>
+                </li>
+            ))}
+        </ul>
+    );
+
     const agentRows = agentWorkspaces.filter(w => w.type === 'agent');
     const chatRows = agentWorkspaces.filter(w => w.type !== 'agent');
     const sectionEmpty = (msg) => (
@@ -169,10 +195,9 @@ function SandboxPanel({ showSnackbar, isMobile }) {
     <Box sx={{ p: { xs: 0.5, md: 3 } }}>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 2, gap: 2, flexWrap: 'wrap' }}>
             <Box>
-                <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5, fontSize: { xs: '1.2rem', md: undefined } }}>Sandbox Workspaces</Typography>
+                {!isMobile && <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5 }}>Sandbox Workspaces</Typography>}
                 <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 760 }}>
-                    Persistent sandbox workspaces produced by skill execution. Deleting one permanently
-                    wipes every file stored in it.
+                    {isMobile ? 'Files the tools have written, per API key and per chat.' : 'Persistent sandbox workspaces produced by skill execution. Deleting one permanently wipes every file stored in it.'}
                     {agentWsIsAdmin
                         ? ' As an admin you see workspaces across all users and API keys.'
                         : ' You see workspaces tied to your own account.'}
@@ -203,7 +228,7 @@ function SandboxPanel({ showSnackbar, isMobile }) {
                     Agents <Typography component="span" variant="body2" color="text.secondary" sx={{ display: { xs: 'block', sm: 'inline' }, mt: { xs: 0.25, sm: 0 } }}><Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>— </Box>one workspace per API key (omp / bearer / key+secret)</Typography>
                 </Typography>
                 {agentRows.length
-                    ? renderWsTable(agentRows)
+                    ? (isMobile ? renderWsList : renderWsTable)(agentRows)
                     : sectionEmpty('No agent workspaces yet. One is created the first time an API key runs a file-writing skill (create_file, create_pdf, …).')}
 
                 {/* Section 2: Webchat sessions + shared */}
@@ -211,12 +236,12 @@ function SandboxPanel({ showSnackbar, isMobile }) {
                     Webchat Sessions <Typography component="span" variant="body2" color="text.secondary" sx={{ display: { xs: 'block', sm: 'inline' }, mt: { xs: 0.25, sm: 0 } }}><Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>— </Box>per-conversation + shared (global) workspaces</Typography>
                 </Typography>
                 {chatRows.length
-                    ? renderWsTable(chatRows)
+                    ? (isMobile ? renderWsList : renderWsTable)(chatRows)
                     : sectionEmpty('No webchat or shared workspaces.')}
             </>
         )}
 
-        <Dialog open={agentWsClearOpen} fullScreen={isMobile} maxWidth="sm" fullWidth onClose={() => !agentWsClearing && setAgentWsClearOpen(false)}>
+        <Dialog open={agentWsClearOpen} maxWidth="sm" fullWidth onClose={() => !agentWsClearing && setAgentWsClearOpen(false)}>
             <DialogTitle>Clear all workspaces?</DialogTitle>
             <DialogContent>
                 <Typography variant="body2">
@@ -233,7 +258,7 @@ function SandboxPanel({ showSnackbar, isMobile }) {
             </DialogActions>
         </Dialog>
 
-        <Dialog open={!!agentWsDeleteTarget} fullScreen={isMobile} maxWidth="sm" fullWidth onClose={() => !agentWsDeleting && setAgentWsDeleteTarget(null)}>
+        <Dialog open={!!agentWsDeleteTarget} maxWidth="sm" fullWidth onClose={() => !agentWsDeleting && setAgentWsDeleteTarget(null)}>
             <DialogTitle>Delete workspace?</DialogTitle>
             <DialogContent>
                 <Typography variant="body2">

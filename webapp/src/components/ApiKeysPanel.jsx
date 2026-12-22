@@ -7,6 +7,10 @@ import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Chip from '@mui/material/Chip';
 import Collapse from '@mui/material/Collapse';
+import Dialog from '@mui/material/Dialog';
+import DialogActions from '@mui/material/DialogActions';
+import DialogContent from '@mui/material/DialogContent';
+import DialogTitle from '@mui/material/DialogTitle';
 import FormControl from '@mui/material/FormControl';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Grid from '@mui/material/Grid';
@@ -25,7 +29,10 @@ import TextField from '@mui/material/TextField';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { VpnKeyIcon, AddIcon, SaveIcon, ContentCopyIcon, VisibilityOffIcon, VisibilityIcon, EditIcon, StopIcon, PlayArrowIcon, RestartAltIcon, DeleteIcon } from './Icons';
+import ApiKeyList from './ApiKeyList';
 import SectionHeader from './shared/SectionHeader';
+import { okJson } from './shared/http';
+import useBackClose from './shared/useBackClose';
 import { stackedTableSx } from './shared/tableSx';
 import { useKept } from './shared/useKept';
 
@@ -60,6 +67,8 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
             return;
         }
 
+        if (!limitsValid(noRateLimit, newKeyRateLimitRequests, noTokenLimit, newKeyRateLimitTokens)) return;
+
         fetch('/api/api-keys', {
             method: 'POST',
             headers: {
@@ -75,9 +84,13 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                 bearerOnly: bearerOnly
             }),
         })
-        .then(res => res.json())
+        .then(okJson)
         .then(data => {
             setCreatedKeyData(data);
+            if (isMobile) {
+                setShowCreateKeyDialog(false);
+                window.scrollTo(0, 0);
+            }
             setNewKeyName('');
             setNewKeyPermissions(['query', 'models']);
             setNewKeyDisabledSkills([]);
@@ -92,6 +105,13 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
         .catch(error => showSnackbar(`Failed to create API key: ${error.message}`, 'error'));
     };
 
+    // An emptied number field would be sent as null, which means "no limit".
+    const limitsValid = (freeRequests, requests, freeTokens, tokens) => {
+        if ((freeRequests || requests > 0) && (freeTokens || tokens > 0)) return true;
+        showSnackbar('Enter a limit above 0, or switch on "No limit"', 'warning');
+        return false;
+    };
+
     const handleDeleteApiKey = (id, name) => {
         if (!confirm(`Are you sure you want to delete the API key "${name}"?`)) {
             return;
@@ -100,7 +120,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
         fetch(`/api/api-keys/${id}`, {
             method: 'DELETE',
         })
-        .then(res => res.json())
+        .then(okJson)
         .then(() => {
             fetchApiKeys();
             showSnackbar('API key deleted', 'success');
@@ -114,7 +134,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ active: !currentActive })
         })
-        .then(res => res.json())
+        .then(okJson)
         .then(() => {
             fetchApiKeys();
             showSnackbar(`API key ${currentActive ? 'deactivated' : 'activated'}`, 'success');
@@ -126,7 +146,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
         fetch(`/api/api-keys/${id}/clear-usage`, {
             method: 'POST',
         })
-        .then(res => res.json())
+        .then(okJson)
         .then(() => {
             fetchApiKeys();
             showSnackbar(`Token usage cleared for "${name}"`, 'success');
@@ -151,6 +171,8 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
             return;
         }
 
+        if (!limitsValid(editNoRateLimit, editKeyRateLimitRequests, editNoTokenLimit, editKeyRateLimitTokens)) return;
+
         fetch(`/api/api-keys/${editingKey.id}`, {
             method: 'PUT',
             headers: {
@@ -169,7 +191,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                 rateLimitTokens: editNoTokenLimit ? null : editKeyRateLimitTokens
             }),
         })
-        .then(res => res.json())
+        .then(okJson)
         .then(() => {
             setEditingKey(null);
             fetchApiKeys();
@@ -177,6 +199,313 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
         })
         .catch(error => showSnackbar(`Failed to update API key: ${error.message}`, 'error'));
     };
+
+    const createFields = (
+        <>
+            <Grid item xs={12} md={6}>
+                <TextField
+                    fullWidth
+                    size="small"
+                    label="Key Name"
+                    value={newKeyName}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                    placeholder="My API Key"
+                />
+            </Grid>
+            <Grid item xs={12} md={6}>
+                <FormControl fullWidth size="small">
+                    <InputLabel>Permissions</InputLabel>
+                    <Select
+                        multiple
+                        value={newKeyPermissions}
+                        onChange={(e) => setNewKeyPermissions(e.target.value)}
+                        label="Permissions"
+                    >
+                        <MenuItem value="query">Query Models</MenuItem>
+                        <MenuItem value="query_web">Query Web</MenuItem>
+                        <MenuItem value="agents">Manage Agents</MenuItem>
+                        <MenuItem value="skills">Manage Tools</MenuItem>
+                        <MenuItem value="automation">Automation</MenuItem>
+                        <MenuItem value="models">Manage Models</MenuItem>
+                        <MenuItem value="instances">Manage Instances</MenuItem>
+                        <MenuItem value="admin">Admin Access</MenuItem>
+                    </Select>
+                </FormControl>
+            </Grid>
+            <Grid item xs={12}>
+                <FormControlLabel
+                    control={
+                        <Switch
+                            size="small"
+                            checked={bearerOnly}
+                            onChange={(e) => setBearerOnly(e.target.checked)}
+                        />
+                    }
+                    label="Bearer Token Only (no secret required)"
+                />
+                <Typography variant="caption" sx={{ display: 'block', mt: 0.5, color: 'text.secondary' }}>
+                    Bearer tokens can be used with "Authorization: Bearer &lt;token&gt;" header without requiring a secret.
+                </Typography>
+            </Grid>
+            <Grid item xs={12}>
+                <Autocomplete
+                    multiple
+                    size="small"
+                    options={skills.map(s => s.name).filter(Boolean)}
+                    value={newKeyDisabledSkills}
+                    onChange={(e, v) => setNewKeyDisabledSkills(v)}
+                    renderTags={(value, getTagProps) =>
+                        value.map((option, index) => (
+                            <Chip variant="outlined" color="warning" label={option} size="small" {...getTagProps({ index })} key={option} />
+                        ))
+                    }
+                    renderInput={(params) => (
+                        <TextField
+                            {...params}
+                            size="small"
+                            label="Disabled Skills"
+                            placeholder="Block specific tools (optional)"
+                            helperText="By default the key can call every enabled skill. Pick one or more here to BLOCK them for this key (e.g. disable file-write skills for a read-only omp key)."
+                        />
+                    )}
+                />
+            </Grid>
+            <Grid item xs={12} md={6}>
+                <Box>
+                    <FormControlLabel
+                        control={
+                            <Switch
+                                size="small"
+                                checked={noRateLimit}
+                                onChange={(e) => setNoRateLimit(e.target.checked)}
+                            />
+                        }
+                        label="No Rate Limit"
+                    />
+                    {!noRateLimit && (
+                        <TextField
+                            fullWidth
+                            size="small"
+                            type="number"
+                            label="Rate Limit (req/min)"
+                            value={Number.isNaN(newKeyRateLimitRequests) ? '' : newKeyRateLimitRequests}
+                            onChange={(e) => setNewKeyRateLimitRequests(parseInt(e.target.value))}
+                            sx={{ mt: 1 }}
+                        />
+                    )}
+                </Box>
+            </Grid>
+            <Grid item xs={12} md={6}>
+                <Box>
+                    <FormControlLabel
+                        control={
+                            <Switch
+                                size="small"
+                                checked={noTokenLimit}
+                                onChange={(e) => setNoTokenLimit(e.target.checked)}
+                            />
+                        }
+                        label="No Token Limit"
+                    />
+                    {!noTokenLimit && (
+                        <TextField
+                            fullWidth
+                            size="small"
+                            type="number"
+                            label="Token Limit (tokens/day)"
+                            value={Number.isNaN(newKeyRateLimitTokens) ? '' : newKeyRateLimitTokens}
+                            onChange={(e) => setNewKeyRateLimitTokens(parseInt(e.target.value))}
+                            sx={{ mt: 1 }}
+                        />
+                    )}
+                </Box>
+            </Grid>
+        </>
+    );
+    const editFields = (
+        <>
+            <Grid item xs={12} md={6}>
+                <TextField
+                    fullWidth
+                    size="small"
+                    label="Key Name"
+                    value={editKeyName}
+                    onChange={(e) => setEditKeyName(e.target.value)}
+                    placeholder="My API Key"
+                />
+            </Grid>
+            <Grid item xs={12} md={6}>
+                <FormControl fullWidth size="small">
+                    <InputLabel>Permissions</InputLabel>
+                    <Select
+                        multiple
+                        value={editKeyPermissions}
+                        onChange={(e) => setEditKeyPermissions(e.target.value)}
+                        label="Permissions"
+                    >
+                        <MenuItem value="query">Query Models</MenuItem>
+                        <MenuItem value="query_web">Query Web</MenuItem>
+                        <MenuItem value="agents">Manage Agents</MenuItem>
+                        <MenuItem value="skills">Manage Tools</MenuItem>
+                        <MenuItem value="automation">Automation</MenuItem>
+                        <MenuItem value="models">Manage Models</MenuItem>
+                        <MenuItem value="instances">Manage Instances</MenuItem>
+                        <MenuItem value="admin">Admin Access</MenuItem>
+                    </Select>
+                </FormControl>
+            </Grid>
+            <Grid item xs={12}>
+                <Autocomplete
+                    multiple
+                    size="small"
+                    options={skills.map(s => s.name).filter(Boolean)}
+                    value={editKeyDisabledSkills}
+                    onChange={(e, v) => setEditKeyDisabledSkills(v)}
+                    renderTags={(value, getTagProps) =>
+                        value.map((option, index) => (
+                            <Chip variant="outlined" color="warning" label={option} size="small" {...getTagProps({ index })} key={option} />
+                        ))
+                    }
+                    renderInput={(params) => (
+                        <TextField
+                            {...params}
+                            size="small"
+                            label="Disabled Skills"
+                            placeholder="Block specific tools (optional)"
+                            helperText="By default the key can call every enabled skill. Pick one or more here to BLOCK them for this key."
+                        />
+                    )}
+                />
+            </Grid>
+            <Grid item xs={12} md={6}>
+                <Box>
+                    <FormControlLabel
+                        control={
+                            <Switch
+                                size="small"
+                                checked={editNoRateLimit}
+                                onChange={(e) => setEditNoRateLimit(e.target.checked)}
+                            />
+                        }
+                        label="No Rate Limit"
+                    />
+                    {!editNoRateLimit && (
+                        <TextField
+                            fullWidth
+                            size="small"
+                            type="number"
+                            label="Rate Limit (req/min)"
+                            value={Number.isNaN(editKeyRateLimitRequests) ? '' : editKeyRateLimitRequests}
+                            onChange={(e) => setEditKeyRateLimitRequests(parseInt(e.target.value))}
+                            sx={{ mt: 1 }}
+                        />
+                    )}
+                </Box>
+            </Grid>
+            <Grid item xs={12} md={6}>
+                <Box>
+                    <FormControlLabel
+                        control={
+                            <Switch
+                                size="small"
+                                checked={editNoTokenLimit}
+                                onChange={(e) => setEditNoTokenLimit(e.target.checked)}
+                            />
+                        }
+                        label="No Token Limit"
+                    />
+                    {!editNoTokenLimit && (
+                        <TextField
+                            fullWidth
+                            size="small"
+                            type="number"
+                            label="Token Limit (tokens/day)"
+                            value={Number.isNaN(editKeyRateLimitTokens) ? '' : editKeyRateLimitTokens}
+                            onChange={(e) => setEditKeyRateLimitTokens(parseInt(e.target.value))}
+                            sx={{ mt: 1 }}
+                        />
+                    )}
+                </Box>
+            </Grid>
+        </>
+    );
+    const createdNotice = createdKeyData && (
+        <Alert severity="success" sx={{ mb: 3 }} onClose={() => { setCreatedKeyData(null); setShowCreatedSecret(false); }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>
+                {createdKeyData.bearerOnly ? 'Bearer Token Created Successfully!' : 'API Key Created Successfully!'}
+            </Typography>
+            <Typography variant="body2" sx={{ mb: 1 }}>
+                {createdKeyData.bearerOnly
+                    ? 'Save this Bearer token securely. Use it in the Authorization header: Bearer <token>'
+                    : 'Save these credentials securely. The secret will not be shown again.'}
+            </Typography>
+            <Box sx={{ fontFamily: 'monospace', fontSize: '0.75rem', overflowWrap: 'anywhere', bgcolor: 'rgba(0,0,0,0.2)', p: 1, borderRadius: 1, mb: 1 }}>
+                <Box sx={{ mb: createdKeyData.bearerOnly ? 0 : 0.5 }}>
+                    <strong>{createdKeyData.bearerOnly ? 'Bearer Token:' : 'API Key:'}</strong> {createdKeyData.key}
+                    <IconButton size="small" onClick={() => copyToClipboard(createdKeyData.key)}>
+                        <ContentCopyIcon sx={{ fontSize: 14 }} />
+                    </IconButton>
+                </Box>
+                {!createdKeyData.bearerOnly && (
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                        <strong>Secret:</strong>
+                        {showCreatedSecret ? createdKeyData.secret : '•'.repeat(48)}
+                        <IconButton size="small" onClick={() => setShowCreatedSecret(!showCreatedSecret)}>
+                            {showCreatedSecret ? <VisibilityOffIcon sx={{ fontSize: 14 }} /> : <VisibilityIcon sx={{ fontSize: 14 }} />}
+                        </IconButton>
+                        {showCreatedSecret && (
+                            <IconButton size="small" onClick={() => copyToClipboard(createdKeyData.secret)}>
+                                <ContentCopyIcon sx={{ fontSize: 14 }} />
+                            </IconButton>
+                        )}
+                    </Box>
+                )}
+            </Box>
+        </Alert>
+    );
+
+    useBackClose(isMobile && showCreateKeyDialog, () => setShowCreateKeyDialog(false));
+    useBackClose(isMobile && !!editingKey, () => setEditingKey(null));
+
+    if (isMobile) {
+        return (
+            <div className="mpage">
+                <div className="mpage__bar">
+                    <p>{apiKeys.length} key{apiKeys.length === 1 ? '' : 's'}</p>
+                    <Button variant="contained" startIcon={<AddIcon />} onClick={() => setShowCreateKeyDialog(true)}>New key</Button>
+                </div>
+                {createdNotice}
+                {apiKeys.length === 0
+                    ? <p className="disc-empty">No API keys yet. Create one to use the models from your own programs.</p>
+                    : (
+                        <ApiKeyList
+                            keys={apiKeys}
+                            onCopy={copyToClipboard}
+                            onEdit={handleStartEditApiKey}
+                            onToggle={handleToggleApiKeyActive}
+                            onClearUsage={handleClearApiKeyUsage}
+                            onDelete={handleDeleteApiKey}
+                        />
+                    )}
+                <Dialog fullScreen open={showCreateKeyDialog} onClose={() => setShowCreateKeyDialog(false)}>
+                    <DialogTitle>New API key</DialogTitle>
+                    <DialogContent><Grid container spacing={2} sx={{ pt: 1 }}>{createFields}</Grid></DialogContent>
+                    <DialogActions>
+                        <Button variant="outlined" onClick={() => setShowCreateKeyDialog(false)}>Cancel</Button>
+                        <Button variant="contained" onClick={handleCreateApiKey}>Create key</Button>
+                    </DialogActions>
+                </Dialog>
+                <Dialog fullScreen open={!!editingKey} onClose={() => setEditingKey(null)}>
+                    <DialogTitle>Edit API key</DialogTitle>
+                    <DialogContent><Grid container spacing={2} sx={{ pt: 1 }}>{editFields}</Grid></DialogContent>
+                    <DialogActions>
+                        <Button variant="outlined" onClick={() => setEditingKey(null)}>Cancel</Button>
+                        <Button variant="contained" onClick={handleUpdateApiKey}>Save</Button>
+                    </DialogActions>
+                </Dialog>
+            </div>
+        );
+    }
 
     return (
         <Grid container spacing={3}>
@@ -207,124 +536,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                                     New API Key
                                 </Typography>
                                 <Grid container spacing={2}>
-                                    <Grid item xs={12} md={6}>
-                                        <TextField
-                                            fullWidth
-                                            size="small"
-                                            label="Key Name"
-                                            value={newKeyName}
-                                            onChange={(e) => setNewKeyName(e.target.value)}
-                                            placeholder="My API Key"
-                                        />
-                                    </Grid>
-                                    <Grid item xs={12} md={6}>
-                                        <FormControl fullWidth size="small">
-                                            <InputLabel>Permissions</InputLabel>
-                                            <Select
-                                                multiple
-                                                value={newKeyPermissions}
-                                                onChange={(e) => setNewKeyPermissions(e.target.value)}
-                                                label="Permissions"
-                                            >
-                                                <MenuItem value="query">Query Models</MenuItem>
-                                                <MenuItem value="query_web">Query Web</MenuItem>
-                                                <MenuItem value="agents">Manage Agents</MenuItem>
-                                                <MenuItem value="skills">Manage Tools</MenuItem>
-                                                <MenuItem value="automation">Automation</MenuItem>
-                                                <MenuItem value="models">Manage Models</MenuItem>
-                                                <MenuItem value="instances">Manage Instances</MenuItem>
-                                                <MenuItem value="admin">Admin Access</MenuItem>
-                                            </Select>
-                                        </FormControl>
-                                    </Grid>
-                                    <Grid item xs={12}>
-                                        <FormControlLabel
-                                            control={
-                                                <Switch
-                                                    size="small"
-                                                    checked={bearerOnly}
-                                                    onChange={(e) => setBearerOnly(e.target.checked)}
-                                                />
-                                            }
-                                            label="Bearer Token Only (no secret required)"
-                                        />
-                                        <Typography variant="caption" sx={{ display: 'block', mt: 0.5, color: 'text.secondary' }}>
-                                            Bearer tokens can be used with "Authorization: Bearer &lt;token&gt;" header without requiring a secret.
-                                        </Typography>
-                                    </Grid>
-                                    <Grid item xs={12}>
-                                        <Autocomplete
-                                            multiple
-                                            size="small"
-                                            options={skills.map(s => s.name).filter(Boolean)}
-                                            value={newKeyDisabledSkills}
-                                            onChange={(e, v) => setNewKeyDisabledSkills(v)}
-                                            renderTags={(value, getTagProps) =>
-                                                value.map((option, index) => (
-                                                    <Chip variant="outlined" color="warning" label={option} size="small" {...getTagProps({ index })} key={option} />
-                                                ))
-                                            }
-                                            renderInput={(params) => (
-                                                <TextField
-                                                    {...params}
-                                                    size="small"
-                                                    label="Disabled Skills"
-                                                    placeholder="Block specific tools (optional)"
-                                                    helperText="By default the key can call every enabled skill. Pick one or more here to BLOCK them for this key (e.g. disable file-write skills for a read-only omp key)."
-                                                />
-                                            )}
-                                        />
-                                    </Grid>
-                                    <Grid item xs={12} md={6}>
-                                        <Box>
-                                            <FormControlLabel
-                                                control={
-                                                    <Switch
-                                                        size="small"
-                                                        checked={noRateLimit}
-                                                        onChange={(e) => setNoRateLimit(e.target.checked)}
-                                                    />
-                                                }
-                                                label="No Rate Limit"
-                                            />
-                                            {!noRateLimit && (
-                                                <TextField
-                                                    fullWidth
-                                                    size="small"
-                                                    type="number"
-                                                    label="Rate Limit (req/min)"
-                                                    value={newKeyRateLimitRequests}
-                                                    onChange={(e) => setNewKeyRateLimitRequests(parseInt(e.target.value))}
-                                                    sx={{ mt: 1 }}
-                                                />
-                                            )}
-                                        </Box>
-                                    </Grid>
-                                    <Grid item xs={12} md={6}>
-                                        <Box>
-                                            <FormControlLabel
-                                                control={
-                                                    <Switch
-                                                        size="small"
-                                                        checked={noTokenLimit}
-                                                        onChange={(e) => setNoTokenLimit(e.target.checked)}
-                                                    />
-                                                }
-                                                label="No Token Limit"
-                                            />
-                                            {!noTokenLimit && (
-                                                <TextField
-                                                    fullWidth
-                                                    size="small"
-                                                    type="number"
-                                                    label="Token Limit (tokens/day)"
-                                                    value={newKeyRateLimitTokens}
-                                                    onChange={(e) => setNewKeyRateLimitTokens(parseInt(e.target.value))}
-                                                    sx={{ mt: 1 }}
-                                                />
-                                            )}
-                                        </Box>
-                                    </Grid>
+                                    {createFields}
                                     <Grid item xs={12}>
                                         <Box sx={{ display: 'flex', gap: 1 }}>
                                             <Button
@@ -346,41 +558,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                             </Card>
                         </Collapse>
 
-                        {/* Created Key Display */}
-                        {createdKeyData && (
-                            <Alert severity="success" sx={{ mb: 3 }} onClose={() => { setCreatedKeyData(null); setShowCreatedSecret(false); }}>
-                                <Typography variant="subtitle2" sx={{ fontWeight: 600, mb: 1 }}>
-                                    {createdKeyData.bearerOnly ? 'Bearer Token Created Successfully!' : 'API Key Created Successfully!'}
-                                </Typography>
-                                <Typography variant="body2" sx={{ mb: 1 }}>
-                                    {createdKeyData.bearerOnly
-                                        ? 'Save this Bearer token securely. Use it in the Authorization header: Bearer <token>'
-                                        : 'Save these credentials securely. The secret will not be shown again.'}
-                                </Typography>
-                                <Box sx={{ fontFamily: 'monospace', fontSize: '0.75rem', bgcolor: 'rgba(0,0,0,0.2)', p: 1, borderRadius: 1, mb: 1 }}>
-                                    <Box sx={{ mb: createdKeyData.bearerOnly ? 0 : 0.5 }}>
-                                        <strong>{createdKeyData.bearerOnly ? 'Bearer Token:' : 'API Key:'}</strong> {createdKeyData.key}
-                                        <IconButton size="small" onClick={() => copyToClipboard(createdKeyData.key)}>
-                                            <ContentCopyIcon sx={{ fontSize: 14 }} />
-                                        </IconButton>
-                                    </Box>
-                                    {!createdKeyData.bearerOnly && (
-                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                            <strong>Secret:</strong>
-                                            {showCreatedSecret ? createdKeyData.secret : '•'.repeat(48)}
-                                            <IconButton size="small" onClick={() => setShowCreatedSecret(!showCreatedSecret)}>
-                                                {showCreatedSecret ? <VisibilityOffIcon sx={{ fontSize: 14 }} /> : <VisibilityIcon sx={{ fontSize: 14 }} />}
-                                            </IconButton>
-                                            {showCreatedSecret && (
-                                                <IconButton size="small" onClick={() => copyToClipboard(createdKeyData.secret)}>
-                                                    <ContentCopyIcon sx={{ fontSize: 14 }} />
-                                                </IconButton>
-                                            )}
-                                        </Box>
-                                    )}
-                                </Box>
-                            </Alert>
-                        )}
+                        {createdNotice}
 
                         {/* Edit Key Dialog */}
                         {editingKey && (
@@ -389,109 +567,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                                     Edit API Key: {editingKey.name}
                                 </Typography>
                                 <Grid container spacing={2}>
-                                    <Grid item xs={12} md={6}>
-                                        <TextField
-                                            fullWidth
-                                            size="small"
-                                            label="Key Name"
-                                            value={editKeyName}
-                                            onChange={(e) => setEditKeyName(e.target.value)}
-                                            placeholder="My API Key"
-                                        />
-                                    </Grid>
-                                    <Grid item xs={12} md={6}>
-                                        <FormControl fullWidth size="small">
-                                            <InputLabel>Permissions</InputLabel>
-                                            <Select
-                                                multiple
-                                                value={editKeyPermissions}
-                                                onChange={(e) => setEditKeyPermissions(e.target.value)}
-                                                label="Permissions"
-                                            >
-                                                <MenuItem value="query">Query Models</MenuItem>
-                                                <MenuItem value="query_web">Query Web</MenuItem>
-                                                <MenuItem value="agents">Manage Agents</MenuItem>
-                                                <MenuItem value="skills">Manage Tools</MenuItem>
-                                                <MenuItem value="automation">Automation</MenuItem>
-                                                <MenuItem value="models">Manage Models</MenuItem>
-                                                <MenuItem value="instances">Manage Instances</MenuItem>
-                                                <MenuItem value="admin">Admin Access</MenuItem>
-                                            </Select>
-                                        </FormControl>
-                                    </Grid>
-                                    <Grid item xs={12}>
-                                        <Autocomplete
-                                            multiple
-                                            size="small"
-                                            options={skills.map(s => s.name).filter(Boolean)}
-                                            value={editKeyDisabledSkills}
-                                            onChange={(e, v) => setEditKeyDisabledSkills(v)}
-                                            renderTags={(value, getTagProps) =>
-                                                value.map((option, index) => (
-                                                    <Chip variant="outlined" color="warning" label={option} size="small" {...getTagProps({ index })} key={option} />
-                                                ))
-                                            }
-                                            renderInput={(params) => (
-                                                <TextField
-                                                    {...params}
-                                                    size="small"
-                                                    label="Disabled Skills"
-                                                    placeholder="Block specific tools (optional)"
-                                                    helperText="By default the key can call every enabled skill. Pick one or more here to BLOCK them for this key."
-                                                />
-                                            )}
-                                        />
-                                    </Grid>
-                                    <Grid item xs={12} md={6}>
-                                        <Box>
-                                            <FormControlLabel
-                                                control={
-                                                    <Switch
-                                                        size="small"
-                                                        checked={editNoRateLimit}
-                                                        onChange={(e) => setEditNoRateLimit(e.target.checked)}
-                                                    />
-                                                }
-                                                label="No Rate Limit"
-                                            />
-                                            {!editNoRateLimit && (
-                                                <TextField
-                                                    fullWidth
-                                                    size="small"
-                                                    type="number"
-                                                    label="Rate Limit (req/min)"
-                                                    value={editKeyRateLimitRequests}
-                                                    onChange={(e) => setEditKeyRateLimitRequests(parseInt(e.target.value))}
-                                                    sx={{ mt: 1 }}
-                                                />
-                                            )}
-                                        </Box>
-                                    </Grid>
-                                    <Grid item xs={12} md={6}>
-                                        <Box>
-                                            <FormControlLabel
-                                                control={
-                                                    <Switch
-                                                        size="small"
-                                                        checked={editNoTokenLimit}
-                                                        onChange={(e) => setEditNoTokenLimit(e.target.checked)}
-                                                    />
-                                                }
-                                                label="No Token Limit"
-                                            />
-                                            {!editNoTokenLimit && (
-                                                <TextField
-                                                    fullWidth
-                                                    size="small"
-                                                    type="number"
-                                                    label="Token Limit (tokens/day)"
-                                                    value={editKeyRateLimitTokens}
-                                                    onChange={(e) => setEditKeyRateLimitTokens(parseInt(e.target.value))}
-                                                    sx={{ mt: 1 }}
-                                                />
-                                            )}
-                                        </Box>
-                                    </Grid>
+                                    {editFields}
                                     <Grid item xs={12}>
                                         <Box sx={{ display: 'flex', gap: 1 }}>
                                             <Button
