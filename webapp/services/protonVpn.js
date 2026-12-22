@@ -37,6 +37,7 @@ let wanted = false;
 let proc = null;
 let ready = false;
 let starting = false;
+let startAgain = false;     // the setup changed (or was switched on again) during a start
 let lastError = '';
 let lastLine = '';
 let current = null;         // server in use
@@ -384,8 +385,10 @@ function restartSoon(ms) {
 }
 
 async function start() {
-    if (starting) return;
     stopProcess();
+    // A start still in progress ends on its own now that its process is gone;
+    // it then begins again with the current setup.
+    if (starting) { startAgain = true; return; }
     if (!wanted || !acct) return;
     starting = true;
     try {
@@ -395,6 +398,7 @@ async function start() {
             try { await ensureCert(); } catch (e) { log(`key check: ${e.message}`); }
             try { await refreshServers(false); } catch (e) { if (!servers) { lastError = e.message; log(`server list: ${e.message}`); } }
         }
+        if (!wanted || !acct || startAgain) return;          // switched off or changed meanwhile
         let conf;
         try { conf = writeTunnelConfig(); } catch (e) { lastError = e.message; log(lastError); restartSoon(60000); return; }
         const p = spawn(bin, ['-c', conf], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -438,7 +442,10 @@ async function start() {
         checkExitIp().then(ip => { if (proc === p) log(`exit IP ${ip}`); }, () => {});
         healthTimer = setInterval(health, HEALTH_MS);
         if (healthTimer.unref) healthTimer.unref();
-    } finally { starting = false; }
+    } finally {
+        starting = false;
+        if (startAgain) { startAgain = false; restartSoon(0); }
+    }
 }
 
 async function health() {

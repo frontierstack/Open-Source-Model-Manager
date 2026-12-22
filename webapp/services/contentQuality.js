@@ -22,7 +22,9 @@ const UUID_RE = /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 const ISO_RE = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
 const AGO_RE = /\b(?:about |over |almost |nearly )?\d+\+?\s*(?:sec(?:ond)?s?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?)\s+ago\b/gi;
 const HEX_RE = /\b[0-9a-fA-F]{24,}\b/g;
-const CHAIN_RE = /[A-Za-z0-9+/=_-]{8,}(?::[A-Za-z0-9+/=_-]{8,})+/g;
+// The lookbehind changes no match; without it a long run (50 KB of base64) was
+// rescanned from each of its characters, 6 s with the server standing still.
+const CHAIN_RE = /(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]{8,}(?::[A-Za-z0-9+/=_-]{8,})+/g;
 const RUN_RE = /[A-Za-z0-9+/=_.-]{24,}/g;
 
 // Masking is OPAQUENESS-gated, never length-gated. A blanket "long run → noise"

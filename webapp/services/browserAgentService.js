@@ -123,6 +123,10 @@ function ensureRelay() {
                 if (data && typeof data === 'object' && !Buffer.isBuffer(data) && entry.model) data.model = entry.model;
             }
             const t0 = Date.now();
+            // The agent is gone (stopped, timed out): end its model call too,
+            // or the engine writes the whole answer for nobody.
+            const gone = new AbortController();
+            res.on('close', () => { if (!res.writableFinished) gone.abort(); });
             if (data && typeof data === 'object' && !Buffer.isBuffer(data) && Array.isArray(data.messages)) {
                 applyAgentRequestPolicy(data, entry);
             }
@@ -133,6 +137,7 @@ function ensureRelay() {
                     data,
                     headers: { 'Content-Type': 'application/json', Accept: req.headers.accept || '*/*' },
                     responseType: 'stream',
+                    signal: gone.signal,
                     timeout: 0,
                     validateStatus: () => true,
                     maxBodyLength: Infinity,
@@ -174,10 +179,12 @@ function ensureRelay() {
                     } catch (_) {}
                     return;
                 }
+                up.data.on('error', () => res.destroy());   // the engine went away mid-answer
                 up.data.pipe(res);
                 res.on('close', () => { try { up.data.destroy(); } catch (_) {} });
             } catch (e) {
-                if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' });
+                if (res.headersSent) { res.destroy(); return; }
+                res.writeHead(502, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: { message: `model relay: ${e.message}` } }));
             }
         });
@@ -347,6 +354,9 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
                 PidsLimit: 512,
                 CapDrop: ['ALL'],
                 SecurityOpt: ['no-new-privileges'],
+                // Output is read from the attached stream; Docker's own copy on
+                // disk has no size limit (a print loop writes 100+ MB/s of it).
+                LogConfig: { Type: 'none', Config: {} },
             },
         });
         const stream = await container.attach({ stream: true, stdout: true, stderr: true });
@@ -355,13 +365,16 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
         err.on('data', c => { stderr = (stderr + c.toString('utf8')).slice(-20000); });
         // One at a time, in order: a file's chunks are appended as they come.
         let chain = Promise.resolve();
+        // The events are trusted for their text only: what runs in there may
+        // have been steered by a web page.
+        let fileBytes = 0;
         const enqueue = (line) => { chain = chain.then(() => handle(line)).catch(() => {}); };
         const handle = async (line) => {
             let ev;
             try { ev = JSON.parse(line); } catch (_) { return; }
             if (ev.type === 'step') {
                 let shot = null;
-                if (ev.shot) {
+                if (ev.shot && Number.isInteger(ev.n) && ev.n >= 0 && ev.n < 10000) {
                     shot = `step-${ev.n}.jpg`;
                     await fsp.writeFile(path.join(dir, shot), Buffer.from(ev.shot, 'base64')).catch(() => { shot = null; });
                 }
@@ -382,6 +395,8 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
                     try {
                         await fsp.mkdir(fdir, { recursive: true });
                         const buf = Buffer.from(String(ev.data || ''), 'base64');
+                        fileBytes += buf.length;
+                        if (fileBytes > 2 * MAX_DOWNLOAD_BYTES) { console.warn(`[browser_agent] ${runId}: stopped, it sent more than twice the download limit`); container.kill().catch(() => {}); return; }
                         if (ev.seq === 0) await fsp.writeFile(fpath, buf); else await fsp.appendFile(fpath, buf);
                     } catch (e) { console.warn(`[browser_agent] ${runId}: saving ${fname} failed: ${e.message}`); }
                 }
@@ -401,8 +416,10 @@ async function runOnce({ task, target, userId, maxSteps = 20, timeoutS = 300, al
             }
             try { onEvent && onEvent(ev, { runId }); } catch (_) {}
         };
+        out.setEncoding('utf8');   // a character split between two chunks stays whole
         out.on('data', c => {
-            buf += c.toString('utf8');
+            buf += c;
+            if (buf.length > 64 * 1024 * 1024) { buf = ''; container.kill().catch(() => {}); return; }   // no event is that long
             let i;
             while ((i = buf.indexOf('\n')) >= 0) {
                 const line = buf.slice(0, i).trim();

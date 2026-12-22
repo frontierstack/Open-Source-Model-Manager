@@ -52,6 +52,7 @@ const BLOCK_TTL_MS = parseInt(process.env.WEB_ROUTE_BLOCK_TTL_MS || String(6 * 3
 const FAIL_TTL_MS = parseInt(process.env.WEB_ROUTE_FAIL_TTL_MS || String(30 * 60 * 1000), 10);
 const SLOW_TTL_MS = parseInt(process.env.WEB_ROUTE_SLOW_TTL_MS || String(2 * 3600 * 1000), 10);
 const TOR_CONNECT_TIMEOUT_MS = parseInt(process.env.TOR_CONNECT_TIMEOUT_MS || '20000', 10);
+const TLS_HANDSHAKE_TIMEOUT_MS = parseInt(process.env.WEB_ROUTE_TLS_TIMEOUT_MS || '30000', 10);
 const EXIT_NODES = process.env.TOR_EXIT_NODES === undefined ? '{us}' : process.env.TOR_EXIT_NODES;
 const BLOCK_STATUSES = new Set([401, 403, 406, 429, 503]);
 
@@ -122,6 +123,15 @@ function siteOf(host) {
     return String(host || '').toLowerCase().replace(/\.$/, '').replace(/^www\./, '');
 }
 
+/** The IPv4 address inside an IPv4-mapped IPv6 one (::ffff:10.0.0.1 or ::ffff:a00:1), or ''. */
+function mappedV4(ip) {
+    const m = /^(?:0{1,4}:){0,5}:{0,2}ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/i.exec(String(ip || ''));
+    if (!m) return '';
+    if (m[1]) return net.isIPv4(m[1]) ? m[1] : '';
+    const hi = parseInt(m[2], 16), lo = parseInt(m[3], 16);
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
 function isPrivateIp(ip) {
     if (net.isIPv4(ip)) {
         const [a, b] = ip.split('.').map(Number);
@@ -131,7 +141,7 @@ function isPrivateIp(ip) {
     if (net.isIPv6(ip)) {
         const v = ip.toLowerCase();
         return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80')
-            || v.startsWith('::ffff:') && isPrivateIp(v.slice(7));
+            || !!mappedV4(v) && isPrivateIp(mappedV4(v));
     }
     return false;
 }
@@ -231,7 +241,7 @@ function setNoFallback(list) {
 
 function ipOnNoFallback(ip) {
     if (!ip) return false;
-    const v = String(ip).toLowerCase().replace(/^::ffff:/, '');
+    const v = mappedV4(ip) || String(ip).toLowerCase();
     if (noFallback.ips.has(v)) return true;
     if (net.isIPv4(v) && noFallback.cidrs.length) {
         const n = ipv4ToInt(v);
@@ -291,6 +301,8 @@ function record(host, route, via, note) {
     const e = { at: Date.now(), host: siteOf(host), route, via: via || '', note: note || '' };
     recent.push(e);
     if (recent.length > RECENT_MAX) recent.splice(0, recent.length - RECENT_MAX);
+    if (torRefused.size > 1000) for (const [k, r] of torRefused) if (r.until <= e.at) torRefused.delete(k);
+    if (failCounts.size > 1000) failCounts.clear();
     if (route === 'tor') stats.tor++; else if (route === 'proton') stats.proton++; else if (route === 'direct') stats.direct++;
 }
 
@@ -427,6 +439,9 @@ function summarize(hosts, sinceMs) {
 // ---------------------------------------------------------------------------
 
 function socksConnect(host, port, timeoutMs = TOR_CONNECT_TIMEOUT_MS, route = 'tor') {
+    // SOCKS carries the name's length in one byte: a longer name would be cut
+    // into another name, port and payload.
+    if (Buffer.byteLength(String(host)) > 255) return Promise.reject(new Error('host name too long'));
     if (route === 'proton') return protonVpn.socksConnect(host, port, timeoutMs);
     return new Promise((resolve, reject) => {
         const sock = net.connect(SOCKS_PORT, '127.0.0.1');
@@ -604,18 +619,24 @@ function connectVia(route, host, port, { timeoutMs = 0, addressGuard = null } = 
     return socksConnect(host, port, timeoutMs || TOR_CONNECT_TIMEOUT_MS, route);
 }
 
+// The address rule of the sandbox proxy, for web reads too: the URL a tool was
+// given has been checked, but a page's own requests and redirects have not.
+// They may not reach this network unless the admin allowed it (and the
+// metadata address never).
+const addressGuard = (ip) => require('./egressProxy').addressAllowed(ip);
+
 // Node agents that open every connection through connect(). keepAlive off so a
 // route change (site marked) takes effect on the next request.
 class RouteHttpAgent extends http.Agent {
     createConnection(options, cb) {
-        connect(options.host || options.hostname, Number(options.port) || 80, { via: 'node' })
+        connect(options.host || options.hostname, Number(options.port) || 80, { via: 'node', addressGuard })
             .then(({ socket }) => cb(null, socket), cb);
     }
 }
 class RouteHttpsAgent extends https.Agent {
     createConnection(options, cb) {
         const host = options.host || options.hostname;
-        connect(host, Number(options.port) || 443, { via: 'node' }).then(({ socket }) => {
+        connect(host, Number(options.port) || 443, { via: 'node', addressGuard }).then(({ socket }) => {
             const t = tls.connect({
                 socket,
                 servername: options.servername || (net.isIP(host) ? undefined : host),
@@ -624,8 +645,11 @@ class RouteHttpsAgent extends https.Agent {
                 ALPNProtocols: ['http/1.1'],
             });
             let done = false;
-            t.once('secureConnect', () => { done = true; cb(null, t); });
-            t.once('error', e => { if (!done) { done = true; cb(e); } });
+            // A far end that accepts and then says nothing would hold the tunnel
+            // open for good: the request's own timeout does not reach this socket.
+            const timer = setTimeout(() => t.destroy(Object.assign(new Error(`TLS handshake with ${host} timed out`), { code: 'ETIMEDOUT' })), TLS_HANDSHAKE_TIMEOUT_MS);
+            t.once('secureConnect', () => { clearTimeout(timer); done = true; cb(null, t); });
+            t.once('error', e => { clearTimeout(timer); if (!done) { done = true; cb(e); } });
         }, cb);
     }
 }
@@ -728,12 +752,19 @@ async function onProxyRequest(req, res) {
     const preq = http.request({
         host: target.hostname, port: target.port || 80, method: req.method,
         path: target.pathname + target.search, headers,
-        createConnection: (opts, cb) => { connect(target.hostname, Number(target.port) || 80, { via: 'proxy' }).then(({ socket }) => cb(null, socket), cb); },
-    }, pres => { res.writeHead(pres.statusCode || 502, pres.headers); pres.pipe(res); });
+        createConnection: (opts, cb) => { connect(target.hostname, Number(target.port) || 80, { via: 'proxy', addressGuard }).then(({ socket }) => cb(null, socket), cb); },
+    }, pres => {
+        res.writeHead(pres.statusCode || 502, pres.headers);
+        // Cut off before the end: cut the client off too, or it waits for the rest.
+        pres.once('close', () => { if (!pres.complete) res.destroy(); });
+        pres.pipe(res);
+    });
+    res.once('close', () => { if (!res.writableFinished) preq.destroy(); });
     // The site could not be reached on any route. This 502 is ours, not the
     // site's: the header lets callers say "could not connect" instead of
     // reporting an HTTP 502 the site never sent.
     preq.on('error', e => {
+        if (res.headersSent) return res.destroy();
         try {
             const why = String(e.message || 'connection failed').replace(/[\r\n]+/g, ' ').slice(0, 200);
             res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', [ROUTE_ERROR_HEADER]: why });
@@ -747,7 +778,9 @@ async function onProxyConnect(req, client, head) {
     const [h, p] = String(req.url || '').split(':');
     client.on('error', () => {});
     try {
-        const { socket } = await connect(h, parseInt(p || '443', 10), { via: 'proxy' });
+        const { socket } = await connect(h, parseInt(p || '443', 10), { via: 'proxy', addressGuard });
+        // The client left while the route was being opened: nobody would close the tunnel.
+        if (client.destroyed) return socket.destroy();
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         if (head && head.length) socket.write(head);
         socket.on('error', () => client.destroy());
@@ -799,6 +832,25 @@ function writeTorrc() {
     return rc;
 }
 
+// While its relays are unreachable Tor repeats the same few warnings with other
+// counts and relay names, hundreds of lines an hour. Each kind is logged once,
+// then counted and summed up once per window.
+const TOR_WARN_WINDOW_MS = parseInt(process.env.TOR_WARN_WINDOW_MS || String(30 * 60 * 1000), 10);
+const torWarnings = new Map();    // kind -> { n, last }
+function logTorWarning(text) {
+    if (/\d+ connections have failed:\s*$/.test(text)) return;        // heading of the "died in state" lines
+    const kind = text.replace(/\(.*$/, '').replace(/\d+/g, 'N').trim();
+    const seen = torWarnings.get(kind);
+    if (seen) { seen.n++; seen.last = text; return; }
+    log(`tor: ${text}`);
+    const e = { n: 0, last: text };
+    torWarnings.set(kind, e);
+    setTimeout(() => {
+        torWarnings.delete(kind);
+        if (e.n) log(`tor: repeated ${e.n} more time${e.n === 1 ? '' : 's'} in ${Math.round(TOR_WARN_WINDOW_MS / 60000)} min, last: ${e.last}`);
+    }, TOR_WARN_WINDOW_MS).unref();
+}
+
 function startTor() {
     if (torProc || !torWanted) return;
     const bin = torBinary();
@@ -824,12 +876,18 @@ function startTor() {
             }
         }
         // Port checks and reads of IP-address URLs hand Tor a bare address on purpose.
-        if (/\[(warn|err)\]/.test(line) && !/running Tor as root|giving Tor only an IP address/.test(line)) log(`tor: ${torLastLine}`);
+        if (/\[(warn|err)\]/.test(line) && !/running Tor as root|giving Tor only an IP address/.test(line)) logTorWarning(torLastLine);
     };
     let pending = '';
     const feed = d => { pending += d.toString(); const parts = pending.split('\n'); pending = parts.pop(); parts.forEach(onLine); };
     proc.stdout.on('data', feed);
     proc.stderr.on('data', feed);
+    proc.on('error', e => {                                           // could not be started ('exit' does not follow)
+        if (torProc !== proc) return;
+        torProc = null;
+        torLastLine = `tor: ${e.message}`; log(torLastLine);
+        if (torWanted) setTimeout(startTor, 60000).unref();
+    });
     proc.on('exit', (code, sig) => {
         if (torProc === proc) torProc = null;
         torReady = false;
@@ -954,7 +1012,7 @@ function clearRefused(site) {
 
 module.exports = {
     init, setMode, getMode, configure, withRouteContext, ROUTE_ERROR_HEADER, settings, status, clearRefused, checkExitIp, isPrivateRoute, ROUTE_LABEL, protonVpn,
-    routeFor, routesFor: plan, connectVia, noteSlow, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
+    routeFor, routesFor: plan, connectVia, noteSlow, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, mappedV4, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
     get directFallback() { return directFallback; },
     _internals: { plan, setTorReadyForTest: (v) => { torReady = !!v; }, setSwitchesForTest: (t, p, f) => { torOn = !!t; protonOn = !!p; directFallback = !!f; mode = computeMode(); } },

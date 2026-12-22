@@ -66,7 +66,7 @@ function spawnEngine() {
             if (!settled) { settled = true; reject(new Error(`web_engine exited before listening (code=${code})`)); }
         });
         proc.on('error', (err) => { if (!settled) { settled = true; reject(err); } });
-        setTimeout(() => { if (!settled) { settled = true; reject(new Error('web_engine startup timed out')); } }, 60000);
+        setTimeout(() => { if (!settled) { settled = true; try { proc.kill('SIGKILL'); } catch (_) {} reject(new Error('web_engine startup timed out')); } }, 60000).unref();
     });
 }
 
@@ -98,7 +98,7 @@ function engineRequest(pathName, bodyObj, { method = 'POST', timeoutMs = 60000 }
             res.on('end', () => {
                 try {
                     const json = JSON.parse(data || '{}');
-                    if (res.statusCode >= 400 || json.ok === false) return reject(new Error(json.error || `engine ${res.statusCode}`));
+                    if (res.statusCode >= 400 || json.ok === false) return reject(Object.assign(new Error(json.error || `engine ${res.statusCode}`), { answered: true }));
                     resolve(json);
                 } catch (e) { reject(new Error('engine bad response: ' + e.message)); }
             });
@@ -114,13 +114,17 @@ function engineRequest(pathName, bodyObj, { method = 'POST', timeoutMs = 60000 }
 // an application-level failure (the site refused) is a normal result, not a throw.
 async function engineCall(pathName, body, opts) {
     await ensureEngine();
+    const proc = engineProc;
     try {
         return await engineRequest(pathName, body, opts);
     } catch (e) {
-        if (/timed out/.test(String(e.message))) throw e;   // a slow site is not a dead engine
-        elog(`request ${pathName} failed (${e.message}); respawning engine`);
-        try { if (engineProc) engineProc.kill('SIGKILL'); } catch (_) {}
-        engineProc = null; enginePort = null; startPromise = null;
+        if (e.answered || /timed out/.test(String(e.message))) throw e;   // a slow site or a refused request is not a dead engine
+        // Several calls can fail with one crash: only the first replaces the process.
+        if (proc && engineProc === proc) {
+            elog(`request ${pathName} failed (${e.message}); respawning engine`);
+            engineProc = null; enginePort = null; startPromise = null;
+            try { proc.kill('SIGKILL'); } catch (_) {}
+        }
         await ensureEngine();
         return engineRequest(pathName, body, opts);
     }

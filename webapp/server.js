@@ -691,7 +691,8 @@ function urlBlockReason(urlString) {
         const proto = parsed.protocol.replace(/:$/, '');
         return `Only http(s) URLs are accepted; got "${proto}://" — file://, javascript:, data:, etc. are not supported. To work with local files, use read_file / read_pdf instead of a fetch tool.`;
     }
-    const hostname = parsed.hostname.toLowerCase();
+    let hostname = parsed.hostname.toLowerCase();
+    hostname = require('./services/webRoute').mappedV4(hostname.replace(/^\[|\]$/g, '')) || hostname;   // [::ffff:a9fe:a9fe]
     const parts = hostname.split('.').map(Number);
     // Metadata floor — ALWAYS blocked (169.254.0.0/16), even when internal access
     // is enabled, to prevent cloud credential theft via the metadata endpoint.
@@ -706,8 +707,10 @@ function urlBlockReason(urlString) {
     if (allowInternalNetwork()) return null;
     if (['localhost', '127.0.0.1', '::1', '0.0.0.0', 'host.docker.internal'].includes(hostname)) return PRIVATE_URL_MSG;
     // The sandbox proxy's rules, so both doors agree: all of 127/8 and 100.64/10,
-    // IPv6 (which arrives in brackets), container names ("webapp"), .local & co.
+    // IPv6, .local & co. Then whatever else is not a host of the public internet
+    // (a container name with dots in it, like a model engine's).
     if (require('net').isIP(bare) ? isPrivateOrLocalIp(bare) : isInternalLookingHost(bare.replace(/\.$/, ''))) return PRIVATE_URL_MSG;
+    if (!require('./services/webRoute').isPublicHost(bare)) return PRIVATE_URL_MSG;
     return null;
 }
 
@@ -8504,7 +8507,8 @@ async function resolveWorkspaceArtifact(userId, safeName, conv) {
         try {
             const p = path.join(ownerDir, bucket, 'artifacts', safeName);
             const stat = await fs.stat(p);
-            return stat.isFile() ? { path: p, stat } : null;
+            if (!stat.isFile() || !(await require('./services/sandboxRunner').staysInside(path.join(ownerDir, bucket), p))) return null;
+            return { path: p, stat };
         } catch (_) { return null; }
     };
     // Sanitize the conv hint EXACTLY like ensureWorkspace sanitizes the
@@ -8680,6 +8684,7 @@ app.get('/api/system/tools-catalog', requireAuth, async (req, res) => {
         res.json({
             count: names.length,
             staticCount: t.toolRegistry.size,
+            embeddingEngine: embeddingEngine.status(),
             tools: names,
         });
     } catch (e) {
@@ -13331,6 +13336,10 @@ async function resolveAgentWorkspaceTarget(req, rel) {
     if (target !== dir && !target.startsWith(dir + path_.sep)) {
         const e = new Error('Path escapes workspace'); e.httpStatus = 400; throw e;
     }
+    // Links made by sandboxed code are not followed out of the workspace.
+    if (!(await sbRunner.staysInside(dir, target))) {
+        const e = new Error('Path escapes workspace'); e.httpStatus = 400; throw e;
+    }
     return target;
 }
 
@@ -15593,6 +15602,27 @@ app.get('/api/search', requireAuth, async (req, res) => {
 
 // Helper function to extract readable text content from HTML
 const UI_NOISE_LINE_RE = /^(?:-\s*)?(?:Uh oh!|Sorry, something went wrong\.?|There was an error while loading\. Please reload this page ?\.?|Loading(?:\.\.\.|…)?|Choose a tag to compare|Learn about vigilant mode ?\.|This (?:tag|commit) was signed with the committer’s verified signature ?\.|Collapse sidebar(?: .*)?)$/;
+// Replacing `<x>…</x>` pairs costs one scan to the end of the page per opening
+// tag that has no closing one, so only the part up to the last closing tag is
+// looked at: 200 KB of unclosed tags held the whole server for seconds.
+function upToLast(text, closeRe) {
+    let end = 0;
+    for (const m of text.matchAll(closeRe)) end = m.index + m[0].length;
+    return [text.slice(0, end), text.slice(end)];
+}
+function stripTags(s) {
+    const end = s.lastIndexOf('>') + 1;
+    return s.slice(0, end).replace(/<[^>]*>/g, ' ') + s.slice(end);
+}
+// The <meta>/<time> tags of a page, each on its own (attributes only).
+function tagPieces(html, name) {
+    return html.split(new RegExp(`(?=<${name}\\b)`, 'i')).filter((p) => p.slice(0, name.length + 1).toLowerCase() === `<${name}`).map((p) => p.slice(0, 4000));
+}
+function firstIn(pieces, re) {
+    for (const p of pieces) { const m = re.exec(p); if (m) return m; }
+    return null;
+}
+
 function extractTextFromHtml(html, maxLength = 5000) {
     if (!html) return '';
     // Ad containers out first (token-declared slots only, balanced-tag scan) so
@@ -15601,21 +15631,24 @@ function extractTextFromHtml(html, maxLength = 5000) {
     try { html = adBlockService.stripAdMarkup(html).html; } catch (_) { /* keep raw */ }
 
     // Remove script and style elements
-    let text = html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ');
-    text = text.replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, ' ');
-    text = text.replace(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, ' ');
-    text = text.replace(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, ' ');
-    text = text.replace(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, ' ');
-    text = text.replace(/<header\b[^<]*(?:(?!<\/header>)<[^<]*)*<\/header>/gi, ' ');
-    text = text.replace(/<!--[\s\S]*?-->/g, ' ');
+    let text = html;
+    const drop = (re, closeRe) => { const [head, rest] = upToLast(text, closeRe); text = head.replace(re, ' ') + rest; };
+    drop(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, /<\/script>/gi);
+    drop(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, /<\/style>/gi);
+    drop(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, /<\/noscript>/gi);
+    drop(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, /<\/nav>/gi);
+    drop(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, /<\/footer>/gi);
+    drop(/<header\b[^<]*(?:(?!<\/header>)<[^<]*)*<\/header>/gi, /<\/header>/gi);
+    drop(/<!--[\s\S]*?-->/g, /-->/g);
 
     // Extract title
-    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const titleMatch = upToLast(html, /<\/title>/gi)[0].match(/<title[^>]*>([^<]+)<\/title>/i);
     const title = titleMatch ? titleMatch[1].trim() : '';
 
     // Extract meta description
-    const metaDescMatch = html.match(/<meta[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i) ||
-                          html.match(/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']description["']/i);
+    const metas = tagPieces(html, 'meta');
+    const metaDescMatch = firstIn(metas, /<meta[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i) ||
+                          firstIn(metas, /<meta[^>]*content=["']([^"']+)["'][^>]*name=["']description["']/i);
     const metaDesc = metaDescMatch ? metaDescMatch[1].trim() : '';
 
     // Extract article content (prioritize article, main, or content divs)
@@ -15623,21 +15656,21 @@ function extractTextFromHtml(html, maxLength = 5000) {
     // browser extractor's rule): a GitHub profile README is an <article> of
     // three lines inside a <main> holding the pinned repositories, and a
     // listing page wraps each card in its own <article>.
-    const textLenOf = (parts) => (parts || []).join(' ').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().length;
-    const articleParts = text.match(/<article[^>]*>([\s\S]*?)<\/article>/gi);
-    const mainParts = text.match(/<main[^>]*>([\s\S]*?)<\/main>/gi);
+    const textLenOf = (parts) => stripTags((parts || []).join(' ')).replace(/\s+/g, ' ').trim().length;
+    const articleParts = upToLast(text, /<\/article>/gi)[0].match(/<article[^>]*>([\s\S]*?)<\/article>/gi);
+    const mainParts = upToLast(text, /<\/main>/gi)[0].match(/<main[^>]*>([\s\S]*?)<\/main>/gi);
     const articleOk = articleParts && (!mainParts || (textLenOf(articleParts) >= 200 && textLenOf(articleParts) >= 0.4 * textLenOf(mainParts)));
     const articleMatch = (articleOk ? articleParts : null) ||
                          mainParts ||
                          articleParts ||
-                         text.match(/<div[^>]*(?:class|id)=["'][^"']*(?:content|article|post|story|body)[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi);
+                         upToLast(text, /<\/div>/gi)[0].match(/<div[^>]*(?:class|id)=["'][^"']*(?:content|article|post|story|body)[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi);
 
     let mainContent = '';
     if (articleMatch && articleMatch.length > 0) {
         mainContent = articleMatch.join(' ');
     } else {
         // Fall back to body content
-        const bodyMatch = text.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+        const bodyMatch = upToLast(text, /<\/body>/gi)[0].match(/<body[^>]*>([\s\S]*?)<\/body>/i);
         mainContent = bodyMatch ? bodyMatch[1] : text;
     }
 
@@ -15648,8 +15681,9 @@ function extractTextFromHtml(html, maxLength = 5000) {
     // (GitHub profile: five of six repository cards lost).
     const pRegex = /<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/gi;
     let pMatch;
-    while ((pMatch = pRegex.exec(mainContent)) !== null) {
-        const pText = pMatch[1].replace(/<[^>]*>/g, ' ').trim();
+    const closedPs = upToLast(mainContent, /<\/p>/gi)[0];   // </p> is optional in HTML
+    while ((pMatch = pRegex.exec(closedPs)) !== null) {
+        const pText = stripTags(pMatch[1]).trim();
         if (pText.length > 50) { // Only include substantial paragraphs
             paragraphs.push(pText);
         }
@@ -15659,8 +15693,9 @@ function extractTextFromHtml(html, maxLength = 5000) {
     const headings = [];
     const hRegex = /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi;
     let hMatch;
-    while ((hMatch = hRegex.exec(mainContent)) !== null) {
-        const hText = hMatch[1].replace(/<[^>]*>/g, ' ').trim();
+    const closedHs = upToLast(mainContent, /<\/h[1-6]>/gi)[0];
+    while ((hMatch = hRegex.exec(closedHs)) !== null) {
+        const hText = stripTags(hMatch[1]).trim();
         if (hText.length > 3) {
             headings.push(hText);
         }
@@ -15678,10 +15713,9 @@ function extractTextFromHtml(html, maxLength = 5000) {
     let listText = '';
     {
         const BLOCK_END = /<\/(?:li|div|p|tr|section|article|h[1-6]|dd|dt|td|th|figcaption|blockquote)>/gi;
-        const flat = mainContent
+        const flat = stripTags(mainContent
             .replace(BLOCK_END, '\n')
-            .replace(/<br\s*\/?>/gi, '\n')
-            .replace(/<[^>]*>/g, ' ');
+            .replace(/<br\s*\/?>/gi, '\n'));
         const seen = new Set();
         const lines = [];
         // Track the joined length incrementally. Re-joining the whole array on
@@ -15945,8 +15979,9 @@ function extractPublishedDate(html) {
         /"dateModified"\s*:\s*"([^"]{8,40})"/i,
         /<time[^>]+datetime=["']([^"']{8,40})["']/i,
     ];
+    const metas = tagPieces(h, 'meta'), times = tagPieces(h, 'time');
     for (const re of pats) {
-        const m = re.exec(h);
+        const m = re.source.startsWith('<meta') ? firstIn(metas, re) : re.source.startsWith('<time') ? firstIn(times, re) : re.exec(h);
         if (!m) continue;
         const iso = normalizeDateString(m[1]);
         if (iso) return iso;
@@ -38783,6 +38818,7 @@ app.use((req, res) => {
                     }
                     return { success: false, error: `Picture not found: ${ref}`, picturesInWorkspace: have.slice(0, 20), hint: have.length ? 'Pass one of these exact paths in images.' : 'There is no picture in this chat\'s workspace. Ask the user to attach one, or generate without images.' };
                 }
+                if (!(await sbRunner.staysInside(root, file))) return { success: false, error: `${ref} is not a file of this workspace.` };
                 const buf = await fs.readFile(file);
                 if (buf.length > 30 * 1024 * 1024) return { success: false, error: `${ref} is too large to edit (over 30 MB).` };
                 sources.push(buf);
@@ -39655,6 +39691,7 @@ app.use((req, res) => {
             const pathMod = require('path');
             const inlineHtml = typeof args?.html === 'string' && args.html.trim() ? String(args.html) : null;
             const reqPath = String(args?.path || args?.filePath || args?.file || '').trim();
+            let workspaceRoot = null;
             let hostPath = null;
             let displayPath = null;
             let resolvedNote = null;
@@ -39666,13 +39703,14 @@ app.use((req, res) => {
                 } catch (e) {
                     return { success: false, error: `Workspace unavailable: ${e.message}` };
                 }
+                workspaceRoot = ws.localInContainer;
                 const rel = reqPath.replace(/^\/?workspace\/?/i, '').replace(/^\/+/, '');
                 const norm = pathMod.posix.normalize(rel);
                 if (!norm || norm === '.' || norm.startsWith('..')) return { success: false, error: 'path must be inside /workspace' };
                 const candidate = pathMod.join(ws.localInContainer, norm);
                 if (!candidate.startsWith(ws.localInContainer + pathMod.sep)) return { success: false, error: 'path must be inside /workspace' };
                 let exists = false;
-                try { exists = (await fsp.stat(candidate)).isFile(); } catch (_) { exists = false; }
+                try { exists = (await fsp.stat(candidate)).isFile() && await sandbox.staysInside(ws.localInContainer, candidate); } catch (_) { exists = false; }
                 if (exists) { hostPath = candidate; displayPath = '/workspace/' + norm; }
                 else {
                     // Bounded search for the basename (artifacts/ preferred), so a
@@ -39692,7 +39730,7 @@ app.use((req, res) => {
                             if (e.isDirectory()) await walk(full, depth + 1);
                             else {
                                 if (/\.html?$/i.test(e.name) && htmlFiles.length < 40) htmlFiles.push(toWs(full));
-                                if (e.name.toLowerCase() === base) hits.push(full);
+                                if (e.isFile() && e.name.toLowerCase() === base) hits.push(full);
                             }
                         }
                     };
@@ -39719,7 +39757,7 @@ app.use((req, res) => {
             const viewport = (args?.viewport && typeof args.viewport === 'object') ? { width: +args.viewport.width || 1280, height: +args.viewport.height || 800 } : { width: 1280, height: 800 };
             let r;
             try {
-                r = await playwrightService.renderLocalPage({ filePath: hostPath, html: inlineHtml, waitMs, actions, viewport, timeout: 20000 });
+                r = await playwrightService.renderLocalPage({ filePath: hostPath, rootDir: workspaceRoot, html: inlineHtml, waitMs, actions, viewport, timeout: 20000 });
             } catch (e) {
                 return { success: false, error: `Render failed: ${String(e && e.message || e).split('\n')[0].slice(0, 300)}`, path: displayPath || undefined };
             }
@@ -40336,6 +40374,7 @@ app.use((req, res) => {
                         if (candidate !== ws.localInContainer && !candidate.startsWith(ws.localInContainer + path.sep)) {
                             return { error: 'file must be a path inside /workspace' };
                         }
+                        if (!(await sandbox.staysInside(ws.localInContainer, candidate))) return { error: 'file must be a path inside /workspace' };
                         filePath = candidate;
                         displayPath = '/workspace/' + norm.split(path.sep).join('/');
                     } catch (e) {
@@ -40571,6 +40610,7 @@ app.use((req, res) => {
             if (!stat || !stat.isFile()) throw new Error(`No file at workspace path "${rel}".`);
             resolvedFrom = rel;
         }
+        if (!(await sandboxRunner.staysInside(workspace.localInContainer, finalPath))) throw new Error('Resolved path escapes the workspace.');
         if (stat.size > uploadMaxBytes()) throw new Error(`File is ${stat.size} bytes; the limit is ${uploadMaxMbSetting} MB (admin setting "uploadMaxMb").`);
         return {
             sourcePath: finalPath,
@@ -42568,6 +42608,7 @@ server.listen(PORT, async () => {
     // Warm up the embedding engine in the background so the model is resident
     // before the first memory/tool-router query. Fire-and-forget — boot must
     // not block on the model load, and callers lazily spawn it anyway.
+    embeddingEngine.setWarnHook((message) => broadcast({ type: 'log', level: 'warning', message }));
     embeddingEngine.ensureEngine()
         .then(() => embeddingEngine.health())
         .then((h) => console.log(`[embed] engine ready (${h.model}, dim=${h.dim})`))

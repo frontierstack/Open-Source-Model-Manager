@@ -212,8 +212,10 @@ async function ensureBackfilled(userId, arc) {
 // 0.7: at 0.6 "next Diablo 4 season?" matched "clean up the Diablo files" and
 // "how about these (image)" matched "extract text (image)".
 const REPEAT_MIN_SIM = parseFloat(process.env.EPISODE_REPEAT_MIN_SIM) || 0.7;
-async function linkPrevious(userId, arc, rec) {
-    rec.prevChecked = REPEAT_MIN_SIM;   // re-linked when the threshold changes
+// What the links were made with: another threshold or embedding model links again.
+async function linkBasis() { return `${REPEAT_MIN_SIM}|${(await eng().health()).mode}`; }
+async function linkPrevious(userId, arc, rec, basis = null) {
+    rec.prevChecked = basis || await linkBasis();
     delete rec.prev;
     const res = await eng().call('/search', { indexDir: userDir(userId), query: rec.task, k: 12 });
     for (const hit of (res.results || [])) {
@@ -233,11 +235,15 @@ async function linkPrevious(userId, arc, rec) {
 async function backfillRepeatLinks(userId) {
     return serial(userId, async () => {
         const arc = await readArchive(userId, true);
-        const todo = Object.values(arc.episodes).filter(r => r.prevChecked !== REPEAT_MIN_SIM)
+        if (!Object.keys(arc.episodes).length) return 0;
+        const basis = await linkBasis();
+        // Word matching stands in while the model cannot load; not worth linking by.
+        if (/hashing/.test(basis)) return 0;
+        const todo = Object.values(arc.episodes).filter(r => r.prevChecked !== basis)
             .sort((a, b) => String(a.at).localeCompare(String(b.at)));
         if (!todo.length) return 0;
         for (const r of todo) {
-            try { await linkPrevious(userId, arc, r); } catch (e) { log(`repeat link failed: ${e.message}`); break; }
+            try { await linkPrevious(userId, arc, r, basis); } catch (e) { log(`repeat link failed: ${e.message}`); break; }
         }
         await writeArchive(userId, arc);
         log(`linked ${todo.length} task(s) to similar earlier ones for ${userIdSafe(userId)} (${todo.filter(r => r.prev).length} repeats)`);

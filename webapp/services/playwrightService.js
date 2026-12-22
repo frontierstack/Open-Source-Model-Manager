@@ -262,7 +262,14 @@ function hardDeadlineFor(timeout, extraMs = 0) {
     return Math.max(PLAYWRIGHT_HARD_DEADLINE_MS, (parseInt(timeout, 10) || 0) * 3) + Math.max(0, parseInt(extraMs, 10) || 0);
 }
 function armDeadline(label, url, ms) {
-    const lease = { label, url, ms, context: null, expired: false, reason: null, timer: null, startedAt: Date.now() };
+    const lease = { label, url, ms, expired: false, reason: null, timer: null, startedAt: Date.now() };
+    // A context opened after the deadline (the browser took that long to
+    // start) is closed at once; nothing would end it otherwise.
+    let context = null;
+    Object.defineProperty(lease, 'context', {
+        get: () => context,
+        set: (c) => { context = c; if (c && lease.expired) c.close().catch(() => {}); },
+    });
     lease.timer = setTimeout(() => {
         lease.timer = null;
         lease.expired = true;
@@ -694,6 +701,9 @@ async function applyStealthPatches(page, mode = 'legacy') {
  * Get or create a browser from the pool
  */
 async function getBrowser(lease = null, mode = 'legacy') {
+    // A browser that crashed while idle gives its slot back now, not at the
+    // next cleanup.
+    browserPool = browserPool.filter(b => b.inUse || !b.browser || b.browser.isConnected());
     // Try to get an available browser from pool. `browser` is null while an entry
     // is still launching (see the slot reservation below), so guard the isConnected
     // call — a reserved slot is never handed out.
@@ -848,31 +858,11 @@ function startPoolCleanup() {
 
     poolCleanupInterval = setInterval(async () => {
         const now = Date.now();
-        const toRemove = [];
-
-        // Identify browsers to remove
-        for (let i = browserPool.length - 1; i >= 0; i--) {
-            const entry = browserPool[i];
-            if (!entry.inUse && (now - entry.lastUsed > BROWSER_IDLE_TIMEOUT || !entry.browser.isConnected())) {
-                toRemove.push({ index: i, entry });
-            }
-        }
-
-        // Close browsers in parallel for faster cleanup
-        if (toRemove.length > 0) {
-            await Promise.allSettled(
-                toRemove.map(async ({ entry }) => {
-                    try {
-                        await entry.browser.close();
-                    } catch (e) {}
-                })
-            );
-
-            // Remove from pool (in reverse order to maintain indices)
-            for (const { index } of toRemove.sort((a, b) => b.index - a.index)) {
-                browserPool.splice(index, 1);
-            }
-        }
+        const idle = browserPool.filter(b => !b.inUse && b.browser && (now - b.lastUsed > BROWSER_IDLE_TIMEOUT || !b.browser.isConnected()));
+        // Out of the pool first: a caller must not be handed a browser that is
+        // closing, and the pool may change while they close.
+        browserPool = browserPool.filter(b => !idle.includes(b));
+        await Promise.allSettled(idle.map(b => b.browser.close()));
 
         if (browserPool.length === 0) {
             clearInterval(poolCleanupInterval);
@@ -4130,6 +4120,18 @@ async function screenshotPageImages(url, options = {}) {
 }
 
 
+// A local page may load files under `root` (links followed), nothing else on
+// this machine: its scripts can read what an <iframe src="file:///…"> shows.
+async function confineFileRequests(context, root) {
+    const fsp = require('fs').promises;
+    const realRoot = await fsp.realpath(root);
+    await context.route((u) => u.protocol === 'file:', async (route) => {
+        let real = '';
+        try { real = await fsp.realpath(require('url').fileURLToPath(route.request().url().replace(/[?#].*$/, ''))); } catch (_) { /* missing or malformed */ }
+        return real === realRoot || real.startsWith(realRoot + '/') ? route.fallback() : route.abort();
+    });
+}
+
 /**
  * Print a local HTML file and/or photograph elements of it, for generated
  * documents: `pdf` → a PDF buffer rendered by the browser itself (scripts run,
@@ -4150,8 +4152,7 @@ async function renderDocument({ filePath, pdf = false, clips = null, waitMs = 60
         lease.context = context;
         // The document may use files next to it (images in its workspace) and
         // the web, never other files on this machine.
-        const root = 'file://' + require('path').resolve(filePath).split('/').slice(0, -2).join('/') + '/';
-        await context.route((u) => u.protocol === 'file:', (route) => (decodeURIComponent(route.request().url()).startsWith(root) ? route.continue() : route.abort()));
+        await confineFileRequests(context, require('path').resolve(filePath).split('/').slice(0, -2).join('/'));
         const page = await context.newPage();
         page.on('pageerror', (e) => { if (pageErrors.length < 10) pageErrors.push(String((e && e.message) || e).slice(0, 300)); });
         await page.goto(fileUrl, { waitUntil: 'load', timeout }).catch((e) => { pageErrors.push(`load: ${String(e.message).split('\n')[0].slice(0, 200)}`); });
@@ -4201,6 +4202,7 @@ async function renderDocument({ filePath, pdf = false, clips = null, waitMs = 60
 async function renderLocalPage(opts = {}) {
     const {
         filePath = null,
+        rootDir = null,          // files under it may be used by the page (default: the page's own folder)
         html = null,
         waitMs = 3000,
         actions = [],
@@ -4241,6 +4243,7 @@ async function renderLocalPage(opts = {}) {
         });
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
+        await confineFileRequests(context, tmpFile || rootDir || path.dirname(path.resolve(target)));
         page = await context.newPage();
         page.on('console', (m) => {
             if (consoleMsgs.length >= 200) return;

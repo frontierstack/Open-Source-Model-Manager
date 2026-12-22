@@ -42,6 +42,11 @@ const dnsPromises = dns.promises;
 let allowInternal = false;
 function setAllowInternal(v) { allowInternal = !!v; }
 
+/** The IPv4 address an IPv6 one stands for: mapped (::ffff:a.b.c.d or its hex form) or NAT64 (64:ff9b::). */
+function embeddedV4(addr) {
+    return require('./webRoute').mappedV4(String(addr).replace(/^64:ff9b::(?=.)/i, '::ffff:'));
+}
+
 // Cloud-metadata / link-local floor — 169.254.0.0/16 (and its v4-mapped v6
 // form). NEVER reachable, even when allowInternal is on.
 function isMetadataIp(addr) {
@@ -50,11 +55,8 @@ function isMetadataIp(addr) {
         return p[0] === 169 && p[1] === 254;
     }
     if (net.isIP(addr) === 6) {
-        const lower = addr.toLowerCase();
-        if (lower.startsWith('::ffff:')) {
-            const v4 = lower.slice(7);
-            if (net.isIP(v4) === 4) return isMetadataIp(v4);
-        }
+        const v4 = embeddedV4(addr);
+        if (v4) return isMetadataIp(v4);
     }
     return false;
 }
@@ -82,14 +84,11 @@ function isPrivateOrLocalIp(addr) {
     if (net.isIP(addr) === 6) {
         const lower = addr.toLowerCase();
         if (lower === '::1' || lower === '::') return true;
-        if (lower.startsWith('fe80:') || lower.startsWith('fec0:')) return true;
+        if (/^fe[89a-f][0-9a-f]:/.test(lower)) return true;          // fe80::/10 link-local, fec0::/10 site-local
         if (/^f[cd][0-9a-f]{2}:/.test(lower)) return true;          // fc00::/7 ULA
         if (lower.startsWith('ff')) return true;                     // ff00::/8 multicast
-        if (lower.startsWith('::ffff:')) {
-            const v4 = lower.slice(7);
-            if (net.isIP(v4) === 4) return isPrivateOrLocalIp(v4);
-        }
-        if (lower.startsWith('64:ff9b::')) return false;             // NAT64 — public-mapped
+        const v4 = embeddedV4(lower);
+        if (v4) return isPrivateOrLocalIp(v4);
         return false;
     }
     return true; // unknown format = treat as private
@@ -462,6 +461,8 @@ async function onHttpRequest(req, res) {
         return deny(res, 403, 'denied', `${hostname} resolves to a private/internal address`);
     }
 
+    if (req.socket.destroyed) return;                // the client left during the checks above
+
     // Strip Proxy-Authorization before forwarding.
     const headers = { ...req.headers };
     delete headers['proxy-authorization'];
@@ -489,12 +490,15 @@ async function onHttpRequest(req, res) {
         proxyRes.on('data', (c) => {
             if (m.onData(c.length, true)) { proxyReq.destroy(); res.destroy(); }
         });
-        proxyRes.once('close', () => m.close());
+        // Cut off before the end: cut the client off too, or it waits for the rest.
+        proxyRes.once('close', () => { m.close(); if (!proxyRes.complete) res.destroy(); });
         proxyRes.pipe(res);
     });
     proxyReq.on('error', err => {
+        if (res.headersSent) return res.destroy();
         deny(res, 502, 'upstream_error', err.message);
     });
+    res.once('close', () => { if (!res.writableFinished) proxyReq.destroy(); });
     req.on('data', (c) => { check.grant.bytesOut += c.length; check.grant.lastDataAt = Date.now(); });
     req.pipe(proxyReq);
 }
@@ -504,6 +508,9 @@ async function onHttpRequest(req, res) {
 // ---------------------------------------------------------------------------
 
 async function onConnect(req, clientSocket, head) {
+    // Node takes its own error handler off the socket before 'connect': a
+    // client that resets during the awaits below would be an uncaught error.
+    clientSocket.on('error', () => clientSocket.destroy());
     const check = resolveGrant(req, clientSocket && clientSocket.remoteAddress);
     if (!check.ok) {
         stats[`rejected${check.reason === 'no_token' ? 'NoToken'
@@ -555,6 +562,8 @@ async function onConnect(req, clientSocket, head) {
         clientSocket.destroy();
         return;
     }
+    // The client left while the route was being opened: nobody would close the tunnel.
+    if (clientSocket.destroyed) { upstream.destroy(); return; }
     clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head && head.length) upstream.write(head);
     const m = meter(check.grant, { host: hostname, route: usedRoute });
@@ -566,7 +575,7 @@ async function onConnect(req, clientSocket, head) {
     clientSocket.pipe(upstream);
     upstream.on('error', () => clientSocket.destroy());
     upstream.on('close', () => { m.close(); clientSocket.destroy(); });
-    clientSocket.on('error', () => upstream.destroy());
+    clientSocket.on('close', () => upstream.destroy());
 }
 
 // ---------------------------------------------------------------------------

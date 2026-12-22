@@ -51,8 +51,12 @@ function absolutize(href, base) {
 function anchorsFromHtml(html, baseUrl) {
     const out = [];
     if (!html || typeof html !== 'string') return out;
-    const baseTag = /<base\b[^>]*\bhref\s*=\s*["']([^"']+)["']/i.exec(html);
-    const base = (() => { try { return baseTag ? new URL(baseTag[1], baseUrl).href : baseUrl; } catch (_) { return baseUrl; } })();
+    // Nothing past the last ">" is a tag; an unfinished one at the end of a cut
+    // page would be scanned again from every "<a" before it.
+    html = html.slice(0, html.lastIndexOf('>') + 1);
+    const baseTag = /<base\b([^>]*)>/i.exec(html);
+    const baseHref = baseTag ? attr(baseTag[1], 'href') : '';
+    const base = (() => { try { return baseHref ? new URL(baseHref, baseUrl).href : baseUrl; } catch (_) { return baseUrl; } })();
     const linkRe = /<link\b([^>]*)>/gi;
     let m;
     while ((m = linkRe.exec(html)) && out.length < MAX_ANCHORS) {
@@ -61,12 +65,16 @@ function anchorsFromHtml(html, baseUrl) {
         const href = absolutize(attr(m[1], 'href'), base);
         if (href) out.push({ href, rel, text: '', label: '', cls: '', disabled: false });
     }
-    const aRe = /<a\b([^>]*)>([\s\S]{0,600}?)<\/a\s*>/gi;
+    const aRe = /<a\b([^>]*)>/gi, endRe = /([\s\S]{0,600}?)<\/a\s*>/iy;
     while ((m = aRe.exec(html)) && out.length < MAX_ANCHORS) {
         const attrs = m[1];
+        endRe.lastIndex = aRe.lastIndex;
+        const inner = endRe.exec(html);
+        if (!inner) continue;
+        aRe.lastIndex = endRe.lastIndex;
         const href = absolutize(attr(attrs, 'href'), base);
         if (!href) continue;
-        const text = decodeEntities(m[2].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 80);
+        const text = decodeEntities(inner[1].replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 80);
         const cls = `${attr(attrs, 'class')} ${attr(attrs, 'id')}`.trim();
         out.push({
             href,
