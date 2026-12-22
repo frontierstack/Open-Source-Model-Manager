@@ -5390,7 +5390,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
    every block above (same trick as the "Neutral page surfaces" and
    type-scale guards). Scope: phones (≤640px) and touch screens.
    ============================================================ */
-.sb-row-more { display: none; } /* touch-only, see the mobile block below */
 
 @media (max-width: 640px) {
     /* --- Type floor: nothing the user reads sits under 12px on a phone.
@@ -6284,4 +6283,232 @@ textarea.set-input.tpl-code { font-family: ui-monospace, SFMono-Regular, Menlo, 
     .tpl-preview-panel { width: 100%; height: 100%; border-radius: 0; border: 0; }
     .tpl-preview-note { display: none; }
     .tpl-part-id { flex-basis: 48px; }
+}
+
+/* ============================================================
+   Phone layout (2026-12-22). Appended LAST so it wins by source order.
+   The media query is PHONE_QUERY from utils/overlay.js (a narrow window, or a
+   phone on its side); keep the two in step. Nothing here applies to a desktop
+   window of 768px or more.
+   ============================================================ */
+
+/* The app fills the visible screen. 100vh on a phone includes the area under
+   the browser's own bars; --app-h (App.jsx) also leaves out the keyboard. */
+.app-shell { height: 100vh; height: var(--app-h, 100dvh); }
+
+/* Long chats: a message off screen is neither laid out nor painted. Browsers
+   without overflow-clip-margin (which keeps the bubble shadows and the timeline
+   line whole) also lack scroll anchoring, so they keep the plain layout. */
+@supports (overflow-clip-margin: 28px) {
+    .messages-column.is-long > .msg-root {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 260px;
+        overflow-clip-margin: 28px;
+    }
+}
+
+/* Help texts open on tap or keyboard focus, not only under a mouse. */
+.group:focus > .set-tooltip { opacity: 1; }
+.group:focus { outline: none; }
+.group:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+@media (hover: none) { .set-prompt-actions { opacity: 1 !important; } }
+
+/* Bottom sheet */
+.sheet-root { position: fixed; inset: 0; z-index: 200; }
+.sheet-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / .55); animation: sheet-fade .18s ease-out; }
+.sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; margin: 0 auto;
+    width: 100%; max-width: 520px; max-height: 82%;
+    display: flex; flex-direction: column; outline: none;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--rule); border-bottom: 0; border-radius: 18px 18px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: sheet-up .22s cubic-bezier(.2, .8, .3, 1);
+}
+.sheet-head { position: relative; display: flex; align-items: center; gap: 8px; padding: 16px 8px 6px 20px; touch-action: none; flex-shrink: 0; }
+.sheet-head::before { content: ''; position: absolute; top: 7px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: color-mix(in oklab, var(--ink) 22%, transparent); }
+.sheet-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.sheet-head .ctl { width: 44px; height: 44px; }
+.sheet-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 12px; }
+.sheet-body button { min-height: 48px; }
+.sheet-body > div > button, .sheet-body > div > div > button { padding: 10px 12px !important; border-radius: 12px !important; }
+.sheet-body [style*="font-size: 12.5"] { font-size: 15px !important; overflow-wrap: anywhere; }
+.sheet-body [style*="font-size: 11"], .sheet-body [style*="font-size: 10"] { font-size: 13px !important; }
+.sheet-body [style*="font-size: 9"] { font-size: 11px !important; }
+.sheet-item {
+    display: flex; align-items: center; gap: 14px; width: 100%; padding: 0 12px; border: 0; border-radius: 12px;
+    background: transparent; color: var(--ink); font: inherit; font-size: 15px; text-align: left; cursor: pointer;
+}
+.sheet-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-item svg { width: 18px; height: 18px; flex-shrink: 0; color: var(--ink-3); }
+.sheet-item:active { background: var(--ctl-active); }
+.sheet-item.is-active svg { color: var(--accent); }
+.sheet-item.is-danger, .sheet-item.is-danger svg { color: var(--danger); }
+@keyframes sheet-up { from { transform: translateY(100%); } }
+@keyframes sheet-fade { from { opacity: 0; } }
+
+/* Chat rows on any touch screen: one "more" button, never four icons over the title */
+.sb-row-more { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; margin: -4px 0; color: var(--ink-3); }
+.sb-row-more svg { width: 18px; height: 18px; }
+.sb-folder-more { position: absolute; right: 4px; top: 50%; margin: 0; transform: translateY(-50%); }
+.sb-scrim { position: fixed; inset: 0; z-index: 45; background: rgb(0 0 0 / .55); opacity: 0; visibility: hidden; transition: opacity .25s ease-out, visibility 0s .25s; }
+.sb-scrim.is-open { opacity: 1; visibility: visible; transition: opacity .25s ease-out, visibility 0s; }
+
+/* Jump to the newest message */
+.messages-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.jump-latest {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 5;
+    display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 16px 0 13px;
+    border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: var(--ink);
+    font-size: 13.5px; font-weight: 500; box-shadow: 0 6px 20px -6px rgb(0 0 0 / .5); cursor: pointer;
+}
+.jump-latest svg { width: 16px; height: 16px; }
+
+@media (max-width: 767.98px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
+    /* --- Page: no rubber-banding or pull-to-refresh under the app --- */
+    html, body { overscroll-behavior: none; }
+    .overflow-y-auto, .sidebar-scroll, .dlg-body { overscroll-behavior: contain; }
+
+    /* --- Toolbar: 44px buttons; a long title gets two lines instead of being
+       cut here and repeated, cut again, in the header below --- */
+    .app-toolbar { gap: 4px; min-height: 52px; padding: env(safe-area-inset-top) calc(4px + env(safe-area-inset-right)) 0 calc(4px + env(safe-area-inset-left)) !important; }
+    .app-toolbar .ctl-icon-md { width: 44px; height: 44px; }
+    .app-toolbar .ctl-icon-md svg { width: 20px; height: 20px; }
+    .app-toolbar .ctl-chip { width: 44px; height: 44px; min-height: 44px; padding: 0; }
+    .app-toolbar .ctl-chip svg { width: 19px; height: 19px; }
+    .app-toolbar-right { gap: 0; }
+    .app-toolbar-user { height: 44px; padding: 0 8px; }
+    .app-toolbar-user .app-avatar { width: 28px; height: 28px; font-size: 12px; }
+    .app-toolbar-user svg.app-chev { display: none; }
+    .app-toolbar-menu .ctl-pop-item { min-height: 44px; font-size: 14.5px; }
+    header .app-toolbar-crumbs { max-width: none; flex: 1; padding-left: 0; }
+    header .app-toolbar-crumbs .breadcrumb-item:last-of-type {
+        max-width: none !important; white-space: normal; font-size: 14.5px; line-height: 1.25; font-weight: 600;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere;
+    }
+    header .breadcrumb-item:not(:last-of-type), header .breadcrumb-spacer, header .artifacts-toggle-label { display: none !important; }
+
+    /* --- Conversation header: one quiet line --- */
+    .convo-crumbs, .convo-title { display: none !important; }
+    .convo-head { align-items: center !important; padding-bottom: 0 !important; margin-bottom: 8px !important; border-bottom: 0 !important; }
+    .convo-meta { margin-top: 0 !important; font-size: 12.5px !important; }
+    .convo-head .ctl { width: 44px; height: 44px; border-color: transparent !important; background: transparent !important; }
+    .convo-head .ctl svg { width: 18px !important; height: 18px !important; }
+
+    /* --- Reading: the text column uses the whole width --- */
+    .messages-column { padding: 4px 14px 14px; padding-left: calc(14px + env(safe-area-inset-left)); padding-right: calc(14px + env(safe-area-inset-right)); }
+    .message-user { max-width: 88% !important; }
+    .message-assistant { max-width: 100% !important; }
+    .markdown-content .md-table-wrap { margin-left: 0; margin-right: 0; -webkit-overflow-scrolling: touch; }
+    .markdown-content .md-table-wrap th, .markdown-content .md-table-wrap td { padding: 8px 11px !important; }
+    .msg-attach-chip { min-height: 40px; }
+    .msg-collapse-btn { min-height: 40px !important; margin: -4px 0; }
+    .message-actions-row .ui-chip-btn { min-height: 44px !important; }
+    .code-block .code-header { height: 44px; padding-right: 2px; }
+    .code-hbtn { width: 42px !important; height: 42px !important; }
+    .code-hbtn svg { width: 16px; height: 16px; }
+    .chart-actions__btn { width: 40px !important; height: 40px !important; }
+    .artifact-card { padding: 6px 4px 6px 12px; }
+    .artifact-card .ui-icon-btn { width: 44px; height: 44px; }
+    .artifact-card .ui-icon-btn svg { width: 18px; height: 18px; }
+    .srcx-bar.bar-style, .tool-chip-header { min-height: 44px; }
+
+    /* --- Composer: compact, no status line unless the context runs full --- */
+    .composer-wrapper { padding: 6px 10px 8px; }
+    .input-area { padding-bottom: env(safe-area-inset-bottom) !important; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+    .kb-open .input-area, .kb-open .chat-empty-composer { padding-bottom: 0 !important; }
+    .composer-ctx { display: none !important; }
+    .composer-ctx.is-high { display: flex !important; }
+    .chat-composer-textarea { font-size: 16px !important; min-height: 40px !important; padding: 10px 12px 4px !important; }
+    .composer-bottom-row { padding: 2px 2px 2px 2px !important; gap: 2px !important; }
+    .composer-bottom-row button[aria-label="Attach files"],
+    .composer-bottom-row button[aria-label="Send"],
+    .composer-bottom-row button[aria-label="Queue message"],
+    .composer-bottom-row button[aria-label="Stop"] { width: 44px !important; height: 44px !important; }
+    .composer-bottom-row button svg { width: 18px; height: 18px; }
+    .composer-bottom-row .composer-chip-model svg { width: 7px; height: 7px; }
+    .composer-chip-model, .composer-chip-persona, .composer-chip-effort { height: 44px !important; }
+    .composer-chip-persona, .composer-chip-effort { min-width: 44px !important; justify-content: center; }
+    .composer-chip-caret { display: none; }
+    .composer-x { position: relative; }
+    .composer-x::after { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+    .chat-empty-stage { align-items: stretch !important; justify-content: flex-end !important; padding: 0 0 env(safe-area-inset-bottom) !important; }
+
+    /* --- Drawer --- */
+    .sb-drawer .sb-row { min-height: 48px; font-size: 15px; padding-right: 2px; gap: 4px; }
+    .sb-drawer .sb-row:hover .sb-row-title { padding-right: 0; }
+    .sb-drawer .sb-folder { height: 46px; font-size: 14.5px; }
+    .sb-drawer .sb-search { height: 44px; }
+    .sb-drawer .sb-search input, .sb-drawer .sb-inline-input { font-size: 16px; }
+    .sb-drawer .sb-inline-input { height: 40px; }
+    .sb-drawer .ctl-icon-xs { width: 44px; height: 44px; }
+    .sb-drawer .ctl-icon-xs svg { width: 17px; height: 17px; }
+    .sb-drawer .ctl-icon-md { width: 44px; height: 44px; }
+    .sb-drawer .ctl-icon-md svg { width: 20px; height: 20px; }
+    .sb-drawer .ctl-primary, .sb-drawer .ctl-secondary, .sb-drawer .ctl-ghost { height: 44px; font-size: 14.5px; }
+
+    /* --- Dialogs: settings and file preview take the whole screen, questions
+       sit where the thumb is --- */
+    .set-dlg, .preview-dlg { inset: 0 !important; width: 100% !important; max-width: none !important; height: var(--app-h, 100dvh) !important; max-height: none !important; border: 0; border-radius: 0; transform: none !important; }
+    .set-dlg { padding-top: env(safe-area-inset-top); }
+    .dlg-stage { padding: 0 !important; align-items: flex-start; }
+    .preview-dlg { padding-top: env(safe-area-inset-top); }
+    .dlg-header { padding: 0 4px 0 16px !important; }
+    .dlg .ui-icon-btn { width: 44px; height: 44px; }
+    .dlg .ui-icon-btn svg { width: 18px; height: 18px; }
+    .dlg-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)) !important; }
+    .preview-dlg .dlg-body { padding: 12px !important; }
+    .confirm-stage { align-items: flex-end; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); }
+    .confirm-dlg .dlg-footer { padding: 4px 16px 16px; border-top: 0; background: transparent; }
+    .confirm-dlg .dlg-footer .ui-btn { flex: 1; height: 48px; font-size: 15px; --fs: 15px; justify-content: center; border-radius: 12px; }
+    .confirm-dlg .confirm-body > .ui-icon-btn { display: none; }
+
+    /* --- Settings --- */
+    .set-tab { flex: 1; justify-content: center; min-height: 48px; }
+    .set-range { height: 6px; margin: 12px 0; }
+    .set-range::-webkit-slider-thumb { width: 28px; height: 28px; }
+    .set-range::-moz-range-thumb { width: 24px; height: 24px; }
+    .set-input, .set-select { min-height: 44px; font-size: 16px !important; --fs: 16px; }
+    .set-seg-btn { min-height: 42px; }
+    .set-prompt-row { min-height: 60px; }
+    .set-editor > div:last-child { position: sticky; bottom: calc(-20px - env(safe-area-inset-bottom)); margin: 0 -14px -14px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--rule); border-radius: 0 0 12px 12px; }
+    .set-editor > div:last-child .ui-btn { flex: 1; height: 46px; justify-content: center; }
+
+    /* --- Artifacts: a full-screen page with one obvious way back --- */
+    .artifacts-panel { position: fixed !important; inset: 0 !important; width: 100% !important; max-width: none !important; height: var(--app-h, 100dvh) !important; z-index: 60 !important; border-left: 0 !important; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    .artifacts-panel .ui-icon-btn { width: 44px; height: 44px; flex-shrink: 0; }
+    .artifacts-panel .ui-icon-btn svg { width: 19px; height: 19px; }
+    .artifacts-head { padding: 4px 4px 4px 16px !important; gap: 0 !important; }
+    .artifacts-kicker, .artifacts-version { display: none; }
+    .artifacts-tabs { padding: 0 4px !important; }
+    .artifacts-tabs > button { flex: 1; justify-content: center; height: 46px !important; --fs: 14px !important; }
+
+    /* --- Notices: under the toolbar, never over the composer --- */
+    .toast-stack { top: calc(58px + env(safe-area-inset-top)); bottom: auto; left: 10px; right: 10px; }
+    .toast-item { min-width: 0; max-width: none; }
+    .toast-item .toast-close { width: 44px; height: 44px; top: 0; right: 0; }
+
+    /* --- Picture viewer --- */
+    .img-lightbox-bar { top: calc(6px + env(safe-area-inset-top)); left: 16px; right: 6px; }
+    .img-lightbox-bar .ui-icon-btn { width: 44px; height: 44px; }
+    .img-lightbox-bar .ui-icon-btn svg { width: 20px; height: 20px; }
+    .img-lightbox-img { max-height: calc(100dvh - 110px); }
+
+    /* --- Sign in --- */
+    .auth-page { align-items: flex-start !important; padding: max(24px, 9vh) 0 24px; }
+    .auth-page .glass-card { padding: 20px !important; }
+    .auth-page .input-field { font-size: 16px; min-height: 46px; }
+    .auth-page .pw-eye { right: 0; width: 46px; height: 46px; display: grid; place-items: center; }
+    .auth-page button[type="submit"] { min-height: 48px; font-size: 15px; }
+}
+/* On its side the screen is short: give the height to the text. */
+@media (max-height: 500px) and (hover: none) and (pointer: coarse) {
+    .app-toolbar { min-height: 46px; }
+    .auth-page { padding-top: 16px; }
+    .auth-page .text-center.mb-8 { margin-bottom: 14px; }
+    .auth-page .w-16 { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .sheet, .sheet-scrim { animation: none; }
+    .sb-drawer, .sb-scrim { transition: none !important; }
 }
