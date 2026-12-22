@@ -3719,6 +3719,30 @@ app.use((req, res, next) => {
     return next();
 });
 
+// The few JSON answers that grow large (the tool catalog is 700 KB, a long chat
+// several MB) go out gzipped, compressed off the main thread. Named routes only:
+// streams, polls and file downloads never pass through here.
+const GZIP_JSON_RE = /^\/api\/(skills|system-prompts|logs|memories|memories\/stats|conversations(\/[\w-]+)?)\/?$/;
+const GZIP_JSON_MIN = 16 * 1024;
+app.use((req, res, next) => {
+    if (req.method !== 'GET' || !GZIP_JSON_RE.test(req.path)) return next();
+    res.vary('Accept-Encoding');
+    if (!req.acceptsEncodings('gzip')) return next();
+    const sendJson = res.json;
+    res.json = function (value) {
+        res.json = sendJson;
+        const text = res.statusCode === 200 ? JSON.stringify(value) : undefined;
+        if (text === undefined || text.length < GZIP_JSON_MIN) return sendJson.call(res, value);
+        require('zlib').gzip(text, { level: 5 }, (err, body) => {
+            if (res.headersSent || res.destroyed) return;
+            if (err) return sendJson.call(res, value);
+            res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip' }).send(body);
+        });
+        return res;
+    };
+    next();
+});
+
 // index.html is rendered (not statically served) so we can stamp the
 // per-request CSP nonce onto the inline bootstrap <script>. Cached in memory
 // after first read — a frontend rebuild restarts the webapp container, so the
