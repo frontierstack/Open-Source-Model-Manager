@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { usePhone } from '../../utils/overlay';
 import {
     ChevronDown,
     Settings,
@@ -28,6 +29,7 @@ export default function ChatHeader({
 }) {
     const [userDropdownOpen, setUserDropdownOpen] = useState(false);
     const userDropdownRef = useRef(null);
+    const phone = usePhone();
 
     useEffect(() => {
         const handleClickOutside = (event) => {
@@ -53,9 +55,9 @@ export default function ChatHeader({
         <header className="app-toolbar">
             {/* Left: sidebar toggle + breadcrumb */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flex: 1, overflow: 'hidden' }}>
-                {/* Mobile hamburger — only visible <768px */}
-                {onOpenMobileSidebar && (
-                    <span className="md:hidden">
+                {/* Phone hamburger */}
+                {phone && onOpenMobileSidebar && (
+                    <span>
                         <button
                             type="button"
                             onClick={onOpenMobileSidebar}
@@ -68,8 +70,8 @@ export default function ChatHeader({
                     </span>
                 )}
                 {/* Desktop show-sidebar button when collapsed */}
-                {sidebarCollapsed && onOpenSidebar && (
-                    <span className="hidden md:inline-flex">
+                {!phone && sidebarCollapsed && onOpenSidebar && (
+                    <span className="inline-flex">
                         <button
                             type="button"
                             onClick={onOpenSidebar}
