@@ -23317,7 +23317,9 @@ const chatStreamHandlerInner = async (req, res) => {
         // legitimately working. SSE comment lines start with ':' and are
         // ignored by EventSource parsers, but they still count as bytes on
         // the wire, resetting any inactivity timer.
-        const heartbeatInterval = setInterval(() => {
+        // An in-process turn (agent, job, parallel message) has no socket to keep
+        // open, and its stand-in response never emits 'close' to stop the timer.
+        const heartbeatInterval = inProcessReq ? null : setInterval(() => {
             try {
                 if (!res.writableEnded) res.write(': heartbeat\n\n');
             } catch (e) { /* socket closing */ }
