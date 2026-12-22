@@ -35038,6 +35038,9 @@ app.all('/v1/*', requireAuth, async (req, res) => {
         // (it used to report that model free while Pi was generating on it).
         req._v1Instance = piInstanceName(firstInstance);
         if (req.method === 'POST' && req.path === '/v1/chat/completions') {
+            // Gone while the task was being planned: 'close' has already fired,
+            // so a count taken now would never be given back.
+            if (res.destroyed) return;
             const busyName = piInstanceName(firstInstance);
             if (busyName && busyName !== poolReserved) {
                 modelBusyInc(busyName);
@@ -35045,6 +35048,17 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 res.on('close', () => { if (!released) { released = true; modelBusyDec(busyName); } });
             }
         }
+
+        // Abort the upstream generation if the client (Pi, OpenAI SDK, etc.)
+        // disconnects at any point. Without this the backend keeps decoding to
+        // max_tokens for a dead connection; on a single-slot llama.cpp that
+        // abandoned generation BLOCKS the next request, so the client's next
+        // turn sits "processing" while the model burns cycles on work nobody
+        // will read. Registered before the request goes out: most
+        // disconnects happen while a long prompt is still being read, before
+        // the backend has sent any header.
+        const upstreamAbort = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) upstreamAbort.abort(); });
 
         if (isStreaming) {
             // Handle streaming response
@@ -35063,14 +35077,6 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 };
             }
 
-            // Abort the upstream generation if the client (Pi, OpenAI SDK,
-            // etc.) disconnects mid-stream. Without this the backend keeps
-            // decoding to max_tokens for a dead connection; on a single-slot
-            // llama.cpp that abandoned generation BLOCKS the next request,
-            // so the client's next turn sits "processing" while the model
-            // burns cycles on work nobody will read. Destroying the upstream
-            // socket makes llama.cpp/sglang cancel the slot immediately.
-            const upstreamAbort = new AbortController();
             const response = await axios({
                 method: req.method,
                 url: targetUrl,
@@ -35427,7 +35433,8 @@ app.all('/v1/*', requireAuth, async (req, res) => {
                 data: req.body,
                 headers: {
                     'Content-Type': req.headers['content-type'] || 'application/json',
-                }
+                },
+                signal: upstreamAbort.signal,
             });
 
             // Track token usage
@@ -35482,6 +35489,12 @@ app.all('/v1/*', requireAuth, async (req, res) => {
             res.status(response.status).json(response.data);
         }
     } catch (error) {
+        // The client left and we cancelled: nobody to answer, and no fault of
+        // the model (the router would count it as one).
+        if (axios.isCancel(error)) {
+            console.log('[Proxy] Client disconnected before the reply — upstream cancelled');
+            return;
+        }
         console.error('[Proxy] Error:', error.message);
         try {
             const st = error.response && error.response.status;
