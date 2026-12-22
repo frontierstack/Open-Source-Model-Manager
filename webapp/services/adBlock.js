@@ -191,36 +191,59 @@ const DOM_STRIP_ARGS = () => [AD_TOKEN_RE.source, AD_ID_PREFIX_RE.source, AD_ATT
  */
 function stripAdMarkup(html) {
     if (!html || typeof html !== 'string') return { html: html || '', removed: 0 };
-    let out = html, removed = 0;
-    // Self-contained ad furniture first.
-    out = out.replace(/<ins\b[^>]*class=["'][^"']*adsbygoogle[^"']*["'][^>]*>[\s\S]*?<\/ins>/gi, () => { removed++; return ' '; });
-    out = out.replace(/<amp-(?:ad|embed|sticky-ad)\b[^>]*>[\s\S]*?<\/amp-(?:ad|embed|sticky-ad)>/gi, () => { removed++; return ' '; });
-    out = out.replace(/<iframe\b[^>]*src=["'][^"']*(?:doubleclick|googlesyndication|adnxs|amazon-adsystem|criteo|taboola|outbrain)[^"']*["'][^>]*>[\s\S]*?<\/iframe>/gi, () => { removed++; return ' '; });
+    // Each step below is one pass over the page: a page of thousands of unclosed
+    // ad containers must not be scanned to its end from every one of them.
+    const cut = html.lastIndexOf('>') + 1;          // nothing after it is a tag
+    const tail = html.slice(cut);
+    let out = html.slice(0, cut), removed = 0;
+    // Self-contained ad furniture first: from the opening tag to the next closing one.
+    const dropPairs = (openRe, isAd, closeRe) => {
+        let kept = '', pos = 0, m;
+        while ((m = openRe.exec(out))) {
+            if (!isAd.test(m[0])) continue;
+            closeRe.lastIndex = openRe.lastIndex;
+            const c = closeRe.exec(out);
+            if (!c) break;
+            kept += out.slice(pos, m.index) + ' ';
+            pos = openRe.lastIndex = closeRe.lastIndex;
+            removed++;
+        }
+        out = kept + out.slice(pos);
+    };
+    dropPairs(/<ins\b[^>]*>/gi, /class=["'][^"']*adsbygoogle[^"']*["']/i, /<\/ins>/gi);
+    dropPairs(/<amp-(?:ad|embed|sticky-ad)\b[^>]*>/gi, /^/, /<\/amp-(?:ad|embed|sticky-ad)>/gi);
+    dropPairs(/<iframe\b[^>]*>/gi, /src=["'][^"']*(?:doubleclick|googlesyndication|adnxs|amazon-adsystem|criteo|taboola|outbrain)[^"']*["']/i, /<\/iframe>/gi);
     // Containers declared by id/class token or data-ad-* attribute.
+    const closes = new Map();   // tag -> Map(start of an opening tag -> end of its closing one)
+    const closeOf = (tag, start) => {
+        if (!closes.has(tag)) {
+            const ends = new Map(), open = [], scan = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
+            for (let s; (s = scan.exec(out));) {
+                if (!s[1]) open.push(s.index);
+                else if (open.length) ends.set(open.pop(), scan.lastIndex);
+            }
+            closes.set(tag, ends);
+        }
+        return closes.get(tag).get(start);
+    };
     const openRe = /<(div|section|aside|span|li|figure)\b([^>]*)>/gi;
-    let m, guard = 0;
+    let m, guard = 0, kept = '', pos = 0, left = out.length + tail.length;
     while ((m = openRe.exec(out)) && guard++ < 5000) {
         const tag = m[1].toLowerCase(), attrs = m[2];
         const id = (/\bid=["']([^"']*)["']/i.exec(attrs) || [])[1];
         const cls = (/\bclass=["']([^"']*)["']/i.exec(attrs) || [])[1];
         const dataAd = /\bdata-(?:ad-slot|ad-unit|ad-client|adunit|google-query-id)=/i.test(attrs);
         if (!dataAd && !isAdElementDescriptor(id, cls)) continue;
-        const start = m.index;
-        // find the matching close for this tag, counting nested opens
-        const scan = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
-        scan.lastIndex = openRe.lastIndex;
-        let depth = 1, end = -1, s;
-        while ((s = scan.exec(out))) {
-            depth += s[1] ? -1 : 1;
-            if (depth === 0) { end = s.index + s[0].length; break; }
-        }
-        if (end < 0) continue;                              // unbalanced — leave it
-        const chunk = out.slice(start, end);
-        if (chunk.length > out.length * 0.4) continue;      // too big to be an ad slot
-        out = out.slice(0, start) + ' ' + out.slice(end);
+        const end = closeOf(tag, m.index);
+        if (!end) continue;                                 // unbalanced — leave it
+        const size = end - m.index;
+        if (size > left * 0.4) continue;                    // too big to be an ad slot
+        kept += out.slice(pos, m.index) + ' ';
+        pos = openRe.lastIndex = end;
+        left -= size - 1;
         removed++;
-        openRe.lastIndex = start;
     }
+    out = kept + out.slice(pos) + tail;
     return { html: out, removed };
 }
 
