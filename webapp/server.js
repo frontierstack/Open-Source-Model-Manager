@@ -32408,7 +32408,7 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
             if (onEvent) onEvent({ kind: 'tool_end', id: ev.tool_call_id, name: ev.name, ok: !failed, ms });
             return;
         }
-        if (ev.error && ev.done) { error = String(ev.error); finish(); return; }
+        if (ev.error && ev.done) { error = String(ev.error.message || ev.error); finish(); return; }
         const delta = ev.choices && ev.choices[0] && ev.choices[0].delta;
         if (delta && typeof delta.content === 'string') { content += delta.content; emitText(); }
         if (ev.done) finish();
@@ -32631,7 +32631,7 @@ async function runSidecarTurn(job, parentReq) {
             });
             return;
         }
-        if (ev.error && ev.done) { job.error = String(ev.error); finish(); return; }
+        if (ev.error && ev.done) { job.error = String(ev.error.message || ev.error); finish(); return; }
         const delta = ev.choices && ev.choices[0] && ev.choices[0].delta;
         if (delta) {
             if (typeof delta.content === 'string') job.content += delta.content;
