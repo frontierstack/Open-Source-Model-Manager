@@ -12961,7 +12961,7 @@ app.post('/api/skills/:skillName/execute', requireAuth, async (req, res) => {
             }
         } else {
             // Fallback to hardcoded implementations for legacy skills
-            result = await executeLegacySkill(skillName, params);
+            result = await executeLegacySkill(skill, params);
         }
 
         // Add metadata to result if agent executed it
@@ -13993,7 +13993,14 @@ except Exception as e:
 }
 
 // Legacy skill executor (for backward compatibility)
-async function executeLegacySkill(skillName, params) {
+async function executeLegacySkill(skill, params) {
+    // These run unsandboxed in this server's own container, one of them any shell
+    // command. Only for a built-in: a user's tool without code that is merely
+    // NAMED like one (execute_command) used to get here too.
+    if (skill.userId || skill.sandbox === true) {
+        throw new Error(`The tool "${skill.name}" has no code to run. Add a Python execute(params) function to it.`);
+    }
+    const skillName = skill.name;
     let result;
 
         switch (skillName) {
@@ -41151,7 +41158,7 @@ app.use((req, res) => {
             if (skill.code && skill.code.trim() && !skill.code.startsWith('Uses ') && !skill.code.startsWith('Runs ')) {
                 result = await executePythonSkill(skill, args, ctx);
             } else {
-                result = await executeLegacySkill(skill.name, args);
+                result = await executeLegacySkill(skill, args);
             }
             return result;
         } catch (e) {
