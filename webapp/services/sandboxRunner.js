@@ -540,6 +540,9 @@ except Exception as _e:
                 CapDrop: ['ALL'],
                 CapAdd: sandboxCaps,
                 SecurityOpt: ['no-new-privileges'],
+                // Output is read from the attached stream; Docker's own copy on
+                // disk has no size limit (a print loop writes 100+ MB/s of it).
+                LogConfig: { Type: 'none', Config: {} },
                 NetworkMode: networkMode,
                 Binds: [
                     `${scratchHost}:/work:ro`,
