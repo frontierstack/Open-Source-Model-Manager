@@ -52,6 +52,7 @@ const BLOCK_TTL_MS = parseInt(process.env.WEB_ROUTE_BLOCK_TTL_MS || String(6 * 3
 const FAIL_TTL_MS = parseInt(process.env.WEB_ROUTE_FAIL_TTL_MS || String(30 * 60 * 1000), 10);
 const SLOW_TTL_MS = parseInt(process.env.WEB_ROUTE_SLOW_TTL_MS || String(2 * 3600 * 1000), 10);
 const TOR_CONNECT_TIMEOUT_MS = parseInt(process.env.TOR_CONNECT_TIMEOUT_MS || '20000', 10);
+const TLS_HANDSHAKE_TIMEOUT_MS = parseInt(process.env.WEB_ROUTE_TLS_TIMEOUT_MS || '30000', 10);
 const EXIT_NODES = process.env.TOR_EXIT_NODES === undefined ? '{us}' : process.env.TOR_EXIT_NODES;
 const BLOCK_STATUSES = new Set([401, 403, 406, 429, 503]);
 
@@ -624,8 +625,11 @@ class RouteHttpsAgent extends https.Agent {
                 ALPNProtocols: ['http/1.1'],
             });
             let done = false;
-            t.once('secureConnect', () => { done = true; cb(null, t); });
-            t.once('error', e => { if (!done) { done = true; cb(e); } });
+            // A far end that accepts and then says nothing would hold the tunnel
+            // open for good: the request's own timeout does not reach this socket.
+            const timer = setTimeout(() => t.destroy(Object.assign(new Error(`TLS handshake with ${host} timed out`), { code: 'ETIMEDOUT' })), TLS_HANDSHAKE_TIMEOUT_MS);
+            t.once('secureConnect', () => { clearTimeout(timer); done = true; cb(null, t); });
+            t.once('error', e => { clearTimeout(timer); if (!done) { done = true; cb(e); } });
         }, cb);
     }
 }
@@ -729,11 +733,18 @@ async function onProxyRequest(req, res) {
         host: target.hostname, port: target.port || 80, method: req.method,
         path: target.pathname + target.search, headers,
         createConnection: (opts, cb) => { connect(target.hostname, Number(target.port) || 80, { via: 'proxy' }).then(({ socket }) => cb(null, socket), cb); },
-    }, pres => { res.writeHead(pres.statusCode || 502, pres.headers); pres.pipe(res); });
+    }, pres => {
+        res.writeHead(pres.statusCode || 502, pres.headers);
+        // Cut off before the end: cut the client off too, or it waits for the rest.
+        pres.once('close', () => { if (!pres.complete) res.destroy(); });
+        pres.pipe(res);
+    });
+    res.once('close', () => { if (!res.writableFinished) preq.destroy(); });
     // The site could not be reached on any route. This 502 is ours, not the
     // site's: the header lets callers say "could not connect" instead of
     // reporting an HTTP 502 the site never sent.
     preq.on('error', e => {
+        if (res.headersSent) return res.destroy();
         try {
             const why = String(e.message || 'connection failed').replace(/[\r\n]+/g, ' ').slice(0, 200);
             res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8', [ROUTE_ERROR_HEADER]: why });
@@ -748,6 +759,8 @@ async function onProxyConnect(req, client, head) {
     client.on('error', () => {});
     try {
         const { socket } = await connect(h, parseInt(p || '443', 10), { via: 'proxy' });
+        // The client left while the route was being opened: nobody would close the tunnel.
+        if (client.destroyed) return socket.destroy();
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         if (head && head.length) socket.write(head);
         socket.on('error', () => client.destroy());
