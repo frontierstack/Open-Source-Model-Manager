@@ -23,6 +23,7 @@ import { useConfirm } from '../ConfirmDialog';
 import { loadGoogleFonts } from '../../fontLoader';
 import { useChatStore } from '../../stores/useChatStore';
 import PromptsTab from './PromptsTab';
+import { useOverlay } from '../../utils/overlay';
 
 /**
  * ChatSettings - Modern tabbed settings modal with chat, prompts, and appearance (Tailwind)
@@ -47,6 +48,23 @@ export default function ChatSettings({
     const [fontSearch, setFontSearch] = useState('');
     const fontDropdownRef = useRef(null);
     const confirm = useConfirm();
+    const dlgRef = useRef(null);
+    // Unsaved text in the prompt editor: closing the dialog or changing tab
+    // used to throw it away without a word.
+    const promptDirtyRef = useRef(false);
+    const leavePrompt = async (then) => {
+        if (promptDirtyRef.current && !(await confirm({
+            title: 'Discard changes?',
+            message: 'The prompt you are editing has unsaved changes.',
+            confirmText: 'Discard',
+            cancelText: 'Keep editing',
+            variant: 'warning',
+        }))) return;
+        promptDirtyRef.current = false;
+        then();
+    };
+    const requestClose = () => leavePrompt(onClose);
+    useOverlay(open, requestClose, dlgRef);
 
     // Server-wide upload size limit. Editable when the caller is an admin
     // (probed via the admin GET — 403 means regular user → read-only display).
@@ -362,11 +380,12 @@ export default function ChatSettings({
             {/* Backdrop */}
             <div
                 className="dlg-backdrop z-40"
-                onClick={onClose}
+                onClick={requestClose}
             />
 
             {/* Modal */}
             <div
+                ref={dlgRef}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="chat-settings-title"
@@ -376,7 +395,7 @@ export default function ChatSettings({
                 <div className="dlg-header">
                     <h2 id="chat-settings-title" className="dlg-title flex-1">Settings</h2>
                     <button
-                        onClick={onClose}
+                        onClick={requestClose}
                         className="ui-icon-btn ui-icon-btn-lg"
                         aria-label="Close settings"
                     >
@@ -385,13 +404,15 @@ export default function ChatSettings({
                 </div>
 
                 {/* Tabs */}
-                <div className="set-tabs">
+                <div className="set-tabs" role="tablist" aria-label="Settings sections">
                     {tabs.map((tab) => {
                         const Icon = tab.icon;
                         return (
                             <button
                                 key={tab.id}
-                                onClick={() => setActiveTab(tab.id)}
+                                role="tab"
+                                aria-selected={activeTab === tab.id}
+                                onClick={() => { if (tab.id !== activeTab) leavePrompt(() => setActiveTab(tab.id)); }}
                                 className={`set-tab ${activeTab === tab.id ? 'is-active' : ''}`}
                             >
                                 <Icon strokeWidth={1.75} />
@@ -436,7 +457,7 @@ export default function ChatSettings({
                                 <div className="flex justify-between items-center mb-2">
                                     <label className="set-label-inline">
                                         Temperature
-                                        <span className="group relative">
+                                        <span className="group relative" tabIndex={0}>
                                             <svg className="set-help-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                                             </svg>
@@ -469,7 +490,7 @@ export default function ChatSettings({
                                 <div className="flex justify-between items-center mb-2">
                                     <label className="set-label-inline">
                                         Top P
-                                        <span className="group relative">
+                                        <span className="group relative" tabIndex={0}>
                                             <svg className="set-help-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                                             </svg>
@@ -502,7 +523,7 @@ export default function ChatSettings({
                                 <div className="flex justify-between items-center mb-2">
                                     <label className="set-label-inline">
                                         Reasoning effort
-                                        <span className="group relative">
+                                        <span className="group relative" tabIndex={0}>
                                             <svg className="set-help-icon" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                                             </svg>
@@ -669,6 +690,8 @@ export default function ChatSettings({
                             onSelect={(id) => onUpdateSettings({ selectedSystemPromptId: id })}
                             onSave={(data) => onSaveSystemPrompt?.(data)}
                             onDelete={handleDeletePrompt}
+                            dirtyRef={promptDirtyRef}
+                            confirmLeave={leavePrompt}
                         />
                     )}
 
