@@ -5,7 +5,10 @@ import {
     Menu, ListItemIcon, ListItemText, Divider,
 } from '@mui/material';
 import { Cpu, MoreHorizontal, History, RotateCcw, Trash2, Layers, Download, PackageX } from 'lucide-react';
+import useMediaQuery from '@mui/material/useMediaQuery';
 import ModelsSection from './ModelsSection';
+import pollVisible from './shared/pollVisible';
+import useBackClose, { PHONE_QUERY } from './shared/useBackClose';
 
 // One line in a load dialog: which engine the router picked and why.
 export function EngineHint({ modelName, hfRepoId, format }) {
@@ -108,6 +111,8 @@ function UpgradeDialog({ open, onClose, engine, busy, onStart }) {
     const [version, setVersion] = useState(engine.latest || '');
     const [force, setForce] = useState(false);
     const [showNotes, setShowNotes] = useState(false);
+    const isPhone = useMediaQuery(PHONE_QUERY);
+    useBackClose(open, onClose);
     useEffect(() => {
         if (!open) return undefined;
         setVersion(engine.latest || ''); setForce(!engine.installed); setShowNotes(false); setError('');
@@ -129,7 +134,7 @@ function UpgradeDialog({ open, onClose, engine, busy, onStart }) {
             ? `${engine.label} ${chosen || ''} is built on this server (${engine.id === 'llamacpp' ? '20 to 90 minutes' : 'downloads about 30 GB'}), started once to check it works, and installed. Progress appears here.`
             : `${engine.label} ${chosen || ''} is downloaded and checked, then installed.`];
     return (
-        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth fullScreen={isPhone}>
             <DialogTitle sx={{ pb: 1 }}>{engine.installed ? 'Upgrade' : 'Install'} {engine.label}</DialogTitle>
             <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                 <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -470,12 +475,12 @@ function RemoveDialog({ open, scope, engine, onClose, onDone, showSnackbar }) {
 function ImageEngineCard({ engine, isAdmin, showSnackbar, onChanged }) {
     const [busy, setBusy] = useState(false);
     const [confirmRemove, setConfirmRemove] = useState(false);
+    useBackClose(confirmRemove, () => setConfirmRemove(false));
     const running = engine.running.length;
     const building = !!engine.building;
     useEffect(() => {
         if (!building) return undefined;
-        const t = setInterval(() => onChanged?.(), 4000);
-        return () => clearInterval(t);
+        return pollVisible(() => onChanged?.(), 4000);
     }, [building, onChanged]);
     const call = (url, method) => {
         setBusy(true);
@@ -736,7 +741,12 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
         fetch(`/api/engines${recheck === true ? '?refresh=1' : ''}`, { credentials: 'include' })
             .then(r => (r.ok ? r.json() : null)).then((j) => { if (j) setData(j); }).catch(() => {})
     ), []);
-    useEffect(() => { refresh(); const t = setInterval(refresh, 30000); return () => clearInterval(t); }, [refresh]);
+    // Read once for the section to appear; kept fresh only while it is open.
+    const [sectionOpen, setSectionOpen] = useState(false);
+    useEffect(() => {
+        refresh();
+        return sectionOpen ? pollVisible(refresh, 30000) : undefined;
+    }, [refresh, sectionOpen]);
     // Upgrade progress for every engine: every 4 s while one runs, else 30 s.
     const [upgrades, setUpgrades] = useState(null);
     const loadUpgrades = useCallback(() => {
@@ -746,9 +756,9 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
     const upgrading = !!upgrades?.busy || Object.values(upgrades?.engines || {}).some(u => u.running || u.restorePending || u.pendingReloads?.length);
     useEffect(() => {
         loadUpgrades();
-        const t = setInterval(loadUpgrades, upgrading ? 4000 : 30000);
-        return () => clearInterval(t);
-    }, [loadUpgrades, upgrading]);
+        if (!sectionOpen) return undefined;
+        return pollVisible(loadUpgrades, upgrading ? 4000 : 30000);
+    }, [loadUpgrades, upgrading, sectionOpen]);
     useEffect(() => {
         fetch('/api/engines/plan', {
             method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
@@ -803,6 +813,7 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
     return (
         <ModelsSection
             id="engines"
+            onOpenChange={setSectionOpen}
             icon={Cpu}
             title="Inference engines"
             summary="The engines that run your models. Turn one off to freeze it: update.sh and Upgrade all leave it alone, and models are not routed to it automatically."
@@ -906,6 +917,9 @@ export function StrataCopyDialog({ open, source, onClose, onStarted, showSnackba
         }).catch(() => {});
     }, [open, source]);
 
+    const isPhone = useMediaQuery(PHONE_QUERY);
+    useBackClose(!!open, () => { if (!busy) onClose(); });
+
     const sizeInfo = engines && cfg ? Object.values(engines.flashNextSizes || {}).find(v => v.label === cfg.strataSize) : null;
     const needGiB = sizeInfo && sizeInfo.totalGiB ? sizeInfo.totalGiB + 1.5 : null;
     const gpus = (engines?.hardware?.gpus || []).map(g => ({
@@ -932,7 +946,7 @@ export function StrataCopyDialog({ open, source, onClose, onStarted, showSnackba
     };
 
     return (
-        <Dialog open={!!open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
+        <Dialog open={!!open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth fullScreen={isPhone}>
             <DialogTitle sx={{ pb: 0.5 }}>Run another copy</DialogTitle>
             <DialogContent>
                 <div className="mb-3 text-xs leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>

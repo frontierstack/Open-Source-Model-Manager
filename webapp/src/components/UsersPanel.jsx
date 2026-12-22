@@ -6,10 +6,15 @@ import {
     KeyRound as VpnKeyIcon,
     Trash2 as DeleteIcon,
     UserCircle as AccountCircleIcon,
+    ChevronRight,
+    UserCheck,
+    UserX,
 } from 'lucide-react';
+import Button from '@mui/material/Button';
 import Switch from '@mui/material/Switch';
 import Tooltip from '@mui/material/Tooltip';
 import CircularProgress from '@mui/material/CircularProgress';
+import ActionSheet, { useSheetItem } from './shared/ActionSheet';
 
 // Phase 4: Tailwind rewrite of the Users tab.
 // The MUI dialog (create / edit / invite / reset-password) stays inline
@@ -23,7 +28,7 @@ import CircularProgress from '@mui/material/CircularProgress';
 //   user           current logged-in user (for "You" badge)
 //   usersLoading   bool
 //   isAdmin        bool — gate the table rendering
-//   isMobile       bool — use icon-only Invite button on small breakpoints
+//   isMobile       bool — one row per user, actions in a sheet
 //   onInvite       () => void
 //   onEdit         (user) => void
 //   onResetPassword(user) => void
@@ -110,6 +115,51 @@ export default function UsersPanel({
     onDelete,
     onToggleStatus,
 }) {
+    const sheet = useSheetItem();
+    const picked = sheet.item;
+    if (isMobile && isAdmin) {
+        return (
+            <div className="mpage">
+                <div className="mpage__bar">
+                    <p>{users.length} account{users.length === 1 ? '' : 's'}</p>
+                    <Button variant="contained" startIcon={<EmailIcon size={16} strokeWidth={2} />} onClick={onInvite}>Invite</Button>
+                </div>
+                {usersLoading && !users.length
+                    ? <div className="flex justify-center py-8"><CircularProgress size={28} /></div>
+                    : (
+                        <ul className="mlist">
+                            {users.map((u) => (
+                                <li key={u.id}>
+                                    <button type="button" onClick={() => sheet.show(u)}>
+                                        <span className="mlist__text">
+                                            <span className="mlist__name">{u.username || 'Invited, not signed up yet'}{u.id === user?.id ? ' (you)' : ''}</span>
+                                            <span className="mlist__facts"><span>{u.email}</span></span>
+                                            <span className="mlist__facts">
+                                                <span data-tone={u.disabled ? 'bad' : 'ok'}>{u.disabled ? 'Disabled' : 'Active'}</span>
+                                                <span>{u.role === 'admin' ? 'Admin' : 'User'}</span>
+                                                <span>{u.lastLoginAt ? `last login ${new Date(u.lastLoginAt).toLocaleDateString()}` : 'never signed in'}</span>
+                                            </span>
+                                        </span>
+                                        <ChevronRight size={18} strokeWidth={1.75} aria-hidden="true" />
+                                    </button>
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                <ActionSheet
+                    open={sheet.open}
+                    onClose={sheet.close}
+                    title={picked?.username || picked?.email || ''}
+                    actions={picked ? [
+                        { icon: EditIcon, label: 'Edit email and role', onClick: () => onEdit(picked) },
+                        { icon: VpnKeyIcon, label: 'Reset password', onClick: () => onResetPassword(picked) },
+                        picked.id !== user?.id && { icon: picked.disabled ? UserCheck : UserX, label: picked.disabled ? 'Enable account' : 'Disable account', onClick: () => onToggleStatus(picked.id, !picked.disabled) },
+                        picked.id !== user?.id && { icon: DeleteIcon, label: 'Delete account', danger: true, onClick: () => onDelete(picked.id) },
+                    ] : []}
+                />
+            </div>
+        );
+    }
     return (
         <div
             className="rounded-xl border"
@@ -154,7 +204,7 @@ export default function UsersPanel({
                         }}
                     >
                         <EmailIcon size={14} strokeWidth={2} />
-                        <span>{isMobile ? 'Invite' : 'Invite User'}</span>
+                        <span>Invite User</span>
                     </button>
                 )}
             </div>

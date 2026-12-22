@@ -12,6 +12,8 @@ module.exports = {
     // build, so users never get a stale bundle paired with new HTML
     // (or vice-versa).
     filename: 'bundle.[contenthash].js',
+    // Tabs and dialogs loaded on demand (React.lazy in src/App.js).
+    chunkFilename: 'chunk.[contenthash].js',
     publicPath: '/dist/',
     clean: true, // wipe old hashed files from public/dist on each build
   },
@@ -38,7 +40,7 @@ module.exports = {
     ],
   },
   plugins: [
-    new MiniCssExtractPlugin({ filename: 'bundle.[contenthash].css' }),
+    new MiniCssExtractPlugin({ filename: 'bundle.[contenthash].css', chunkFilename: 'chunk.[contenthash].css' }),
     // Generates ../index.html in public/ from the template, with
     // the hashed bundle.js / bundle.css <script> + <link> tags
     // injected automatically.

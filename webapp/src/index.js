@@ -10,6 +10,7 @@ import { darkTheme } from './theme';
 // loads Inter / JetBrains Mono / ~50 other Google Fonts at startup;
 // fontLoader.js is for additional fonts the user picks at runtime.
 import './index.css';
+import './mobile.css';
 
 // Theme + accent are applied pre-mount by the inline script in
 // public/index.template.html (reads localStorage `app-storage`).

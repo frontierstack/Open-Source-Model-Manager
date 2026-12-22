@@ -10,8 +10,10 @@ import {
     ArrowDown as ArrowDownIcon,
     Check as CheckIcon,
     Layers as LayersIcon,
+    MoreVertical,
 } from 'lucide-react';
-import SystemResourceMonitor from './SystemResourceMonitor';
+import Menu from '@mui/material/Menu';
+import MenuItem from '@mui/material/MenuItem';
 import { usePreferencesStore } from '../stores/usePreferencesStore';
 
 // Tailwind Logs tab. State + refs + handlers are passed in as props so the data
@@ -31,16 +33,15 @@ import { usePreferencesStore } from '../stores/usePreferencesStore';
 //
 // Props:
 //   logs             array of log entries (string | { seq, level, message, timestamp })
-//   setLogs          setter (kept for callers without onClear)
 //   onClear          clears the view AND parks the server-history cursor
 //   wsConnected      live socket state — drives the Live/Offline chip
 //   historyBuffered  how many lines the server is holding for backfill
 //   logFilter        'all' | 'error' | 'warning' | 'success' | 'info'
 //   logSearch        string
-//   logsContainerRef, logsEndRef   refs for auto-scroll
+//   logsContainerRef               ref for auto-scroll
 //   handleLogsScroll               onScroll handler (parent tracks near-bottom)
 //   isMobile         bool
-//   systemStats, systemStatsHistory — passed through to SystemResourceMonitor
+//   resources        the live CPU/RAM/GPU panel (subscribes to the stats itself)
 
 const LEVEL_CONFIG = {
     error:   { color: '#ef4444', bg: 'rgba(239,68,68,0.06)',   icon: '✗', border: 'rgba(239,68,68,0.15)' },
@@ -60,6 +61,7 @@ const FILTER_PILLS = [
 // Rendering every line of a long-running session is what makes the tab janky
 // during a model load; the tail is what anyone actually reads.
 const RENDER_CAP = 2000;
+const RENDER_CAP_PHONE = 600;
 
 function FilterPill({ active, label, count, color, onClick, title }) {
     // Active uses the accent color from the active theme/accent override.
@@ -405,9 +407,50 @@ function LogRow({ entry, level = 'info', meta, isLight, showBadge, onPickSource 
     );
 }
 
+// Classified + cleaned form of a line. Cached per entry: the feed grows by a
+// batch several times a second and the regexes must not run again for every
+// line already shown.
+const decorations = new WeakMap();
+let nextKey = 0;
+function decorate(entry) {
+    const known = typeof entry === 'object' && entry ? decorations.get(entry) : null;
+    if (known) return known;
+    const message = typeof entry === 'string' ? entry : (entry?.message || '');
+    const level = typeof entry === 'string' ? 'info' : (entry?.level || 'info');
+    const meta = analyzeLogLine(message);
+    const line = { entry, message, level, meta, source: meta.model || 'System', key: `l${nextKey++}` };
+    if (typeof entry === 'object' && entry) decorations.set(entry, line);
+    return line;
+}
+
+const LogLine = React.memo(function LogLine({ line, startsGroup, isLight, onPickSource }) {
+    const s = sourceStyle(line.meta.model, isLight);
+    return (
+        <div
+            style={{
+                borderLeft: `2px solid ${line.meta.model ? s.rail : 'transparent'}`,
+                // A hairline above each new source block turns an
+                // interleaved stream into readable chunks.
+                borderTop: startsGroup
+                    ? `1px solid ${isLight ? 'rgba(15,23,42,0.06)' : 'rgba(255,255,255,0.045)'}`
+                    : 'none',
+                marginTop: startsGroup ? '0.2rem' : 0,
+            }}
+        >
+            <LogRow
+                entry={line.entry}
+                level={line.level}
+                meta={line.meta}
+                isLight={isLight}
+                showBadge={startsGroup}
+                onPickSource={onPickSource}
+            />
+        </div>
+    );
+});
+
 export default function LogsPanel({
     logs = [],
-    setLogs = () => {},
     onClear,
     wsConnected = false,
     historyBuffered = 0,
@@ -416,11 +459,9 @@ export default function LogsPanel({
     logSearch = '',
     setLogSearch = () => {},
     logsContainerRef,
-    logsEndRef,
     handleLogsScroll = () => {},
     isMobile = false,
-    systemStats,
-    systemStatsHistory,
+    resources,
 }) {
     // Subscribe to theme so the log surface re-renders when the picker changes.
     const theme = usePreferencesStore((s) => s.theme);
@@ -435,33 +476,32 @@ export default function LogsPanel({
     const [sourceFilter, setSourceFilter] = React.useState('all');
     const [copied, setCopied] = React.useState(false);
     const [atBottom, setAtBottom] = React.useState(true);
+    const [view, setView] = React.useState('logs'); // phones: logs | system
+    const [menuAnchor, setMenuAnchor] = React.useState(null);
+    // The feed element is new after a layout or Logs/system switch: open it at
+    // the newest line again.
+    React.useLayoutEffect(() => {
+        const el = logsContainerRef && logsContainerRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+        setAtBottom(true);
+    }, [view, isMobile, logsContainerRef]);
 
-    const clear = onClear || (() => setLogs([]));
+    const clear = onClear;
 
-    // Decorate once: classify + clean each line, used by counting, grouping and
-    // rendering so we don't run the regexes several times per line.
-    const decorated = React.useMemo(() => logs.map((entry, i) => {
-        const message = typeof entry === 'string' ? entry : (entry.message || '');
-        const level = typeof entry === 'string' ? 'info' : (entry.level || 'info');
-        const meta = analyzeLogLine(message);
-        return {
-            entry,
-            message,
-            level,
-            meta,
-            source: meta.model || 'System',
-            key: (entry && typeof entry === 'object' && entry.seq != null) ? `s${entry.seq}` : `i${i}`,
-        };
-    }), [logs]);
+    const decorated = React.useMemo(() => logs.map(decorate), [logs]);
 
-    const logCounts = { all: logs.length, error: 0, warning: 0, success: 0, info: 0 };
-    const sourceCounts = new Map();
-    for (const d of decorated) {
-        if (logCounts[d.level] !== undefined) logCounts[d.level]++;
-        sourceCounts.set(d.source, (sourceCounts.get(d.source) || 0) + 1);
-    }
+    const { logCounts, sourceCounts, engineHiddenCount } = React.useMemo(() => {
+        const counts = { all: decorated.length, error: 0, warning: 0, success: 0, info: 0 };
+        const bySource = new Map();
+        let engine = 0;
+        for (const d of decorated) {
+            if (counts[d.level] !== undefined) counts[d.level]++;
+            bySource.set(d.source, (bySource.get(d.source) || 0) + 1);
+            if (d.meta.isEngine && d.level === 'info') engine++;
+        }
+        return { logCounts: counts, sourceCounts: bySource, engineHiddenCount: engine };
+    }, [decorated]);
     const sources = [...sourceCounts.entries()].sort((a, b) => b[1] - a[1]);
-    const engineHiddenCount = decorated.filter((d) => d.meta.isEngine && d.level === 'info').length;
     // A search reveals everything (so engine lines stay findable); otherwise
     // the toggle governs visibility. Errors/warnings are never hidden.
     const hideEngine = !showVerbose && !logSearch;
@@ -477,15 +517,13 @@ export default function LogsPanel({
     // Only the tail is rendered; a long model load can leave tens of thousands
     // of lines in the buffer and mounting all of them is what makes the tab
     // stutter. The trimmed count is reported so nothing looks silently missing.
-    const visible = filteredLogs.length > RENDER_CAP ? filteredLogs.slice(-RENDER_CAP) : filteredLogs;
+    const cap = isMobile ? RENDER_CAP_PHONE : RENDER_CAP;
+    const visible = filteredLogs.length > cap ? filteredLogs.slice(-cap) : filteredLogs;
     const trimmed = filteredLogs.length - visible.length;
 
     // Mark the first row of each run of same-source lines: it carries the badge
     // and opens a new group block. The rest of the run just gets the rail.
-    const rows = visible.map((d, i) => ({
-        ...d,
-        startsGroup: i === 0 || visible[i - 1].source !== d.source,
-    }));
+    const startsGroup = (i) => i === 0 || visible[i - 1].source !== visible[i].source;
 
     const onScroll = (e) => {
         handleLogsScroll(e);
@@ -523,9 +561,66 @@ export default function LogsPanel({
         } catch (_) { /* download blocked — nothing to do */ }
     };
 
+    const lines = visible.map((d, i) => (
+        <LogLine key={d.key} line={d} startsGroup={startsGroup(i)} isLight={isLight} onPickSource={setSourceFilter} />
+    ));
+
     const filtersActive = logFilter !== 'all' || sourceFilter !== 'all' || !!logSearch || (hideEngine && engineHiddenCount > 0);
     const firstTime = timeStrOf(decorated[0] && decorated[0].entry);
     const lastTime = timeStrOf(decorated[decorated.length - 1] && decorated[decorated.length - 1].entry);
+
+    if (isMobile) {
+        const pick = (fn) => () => { setMenuAnchor(null); fn(); };
+        return (
+            <div className="mlogs" data-view={view}>
+                <div className="mseg" role="tablist" aria-label="Logs or system resources">
+                    <button type="button" role="tab" aria-selected={view === 'logs'} onClick={() => setView('logs')}>Logs</button>
+                    <button type="button" role="tab" aria-selected={view === 'system'} onClick={() => setView('system')}>CPU, RAM, GPU</button>
+                </div>
+                {view === 'system' ? resources : (
+                    <>
+                        <div className="mlogs__tools">
+                            <div className="mlogs__search">
+                                <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
+                                <input type="text" inputMode="search" aria-label="Search logs" placeholder="Search logs" autoCapitalize="none" autoCorrect="off" value={logSearch} onChange={(e) => setLogSearch(e.target.value)} />
+                                {logSearch && <button type="button" aria-label="Clear search" onClick={() => setLogSearch('')}><ClearIcon size={16} strokeWidth={2} /></button>}
+                            </div>
+                            <button type="button" className="mlogs__more" aria-label="Log actions" aria-haspopup="menu" onClick={(e) => setMenuAnchor(e.currentTarget)}><MoreVertical size={20} strokeWidth={1.75} /></button>
+                            <Menu anchorEl={menuAnchor} open={!!menuAnchor} onClose={() => setMenuAnchor(null)}>
+                                <MenuItem onClick={pick(copyAll)}>Copy shown lines</MenuItem>
+                                <MenuItem onClick={pick(downloadAll)}>Download shown lines</MenuItem>
+                                <MenuItem onClick={pick(() => setShowVerbose((v) => !v))}>{showVerbose ? 'Hide' : 'Show'} engine internals{!showVerbose && engineHiddenCount ? ` (${engineHiddenCount})` : ''}</MenuItem>
+                                <MenuItem onClick={pick(clear)}>Clear this view</MenuItem>
+                            </Menu>
+                        </div>
+                        <div className="mlogs__chips">
+                            {sources.length > 1 && (
+                                <select aria-label="Source" value={sourceFilter} data-active={sourceFilter !== 'all'} onChange={(e) => setSourceFilter(e.target.value)}>
+                                    <option value="all">All sources</option>
+                                    {sources.map(([name, count]) => <option key={name} value={name}>{isModelContainer(name) ? shortModelLabel(name) : name} ({count})</option>)}
+                                </select>
+                            )}
+                            {FILTER_PILLS.map((f) => (
+                                <button key={f.key} type="button" aria-pressed={logFilter === f.key} onClick={() => setLogFilter(f.key)}>
+                                    {f.color && <i style={{ background: f.color }} />}{f.label} <small>{logCounts[f.key]}</small>
+                                </button>
+                            ))}
+                        </div>
+                        <div className="mlogs__wrap">
+                            <div ref={logsContainerRef} onScroll={onScroll} className="mlogs__feed" style={{ backgroundColor: logSurfaceBg, borderColor: logSurfaceBorder }}>
+                                {visible.length === 0
+                                    ? <p style={{ color: emptyTextColor }}>{logs.length ? 'No matching lines' : 'Waiting for activity. The server keeps recording while this page is closed.'}</p>
+                                    : lines}
+                            </div>
+                            {!atBottom && visible.length > 0 && (
+                                <button type="button" className="mlogs__jump" onClick={jumpToLatest}><ArrowDownIcon size={16} strokeWidth={2.2} /> Latest</button>
+                            )}
+                        </div>
+                    </>
+                )}
+            </div>
+        );
+    }
 
     // The card gets an EXPLICIT viewport-derived height rather than flex-1. With a
     // growable parent, flex-1 resolves against content: the card grew with every
@@ -596,11 +691,9 @@ export default function LogsPanel({
                             <IconAction onClick={copyAll} title="Copy visible logs" active={copied}>
                                 {copied ? <CheckIcon size={15} strokeWidth={2} /> : <CopyIcon size={15} strokeWidth={2} />}
                             </IconAction>
-                            {!isMobile && (
-                                <IconAction onClick={downloadAll} title="Download visible logs">
-                                    <DownloadIcon size={15} strokeWidth={2} />
-                                </IconAction>
-                            )}
+                            <IconAction onClick={downloadAll} title="Download visible logs">
+                                <DownloadIcon size={15} strokeWidth={2} />
+                            </IconAction>
                             <IconAction onClick={clear} title="Clear this view">
                                 <ClearIcon size={16} strokeWidth={2} />
                             </IconAction>
@@ -673,11 +766,11 @@ export default function LogsPanel({
                         )}
 
                         <div
-                            className={`flex items-center gap-1.5 rounded-md border px-2 ${isMobile ? 'h-9 w-full' : 'ml-auto h-7'}`}
+                            className="ml-auto flex h-7 items-center gap-1.5 rounded-md border px-2"
                             style={{
                                 backgroundColor: 'var(--bg-tertiary)',
                                 borderColor: logSearch ? 'var(--border-focus)' : 'var(--border-primary)',
-                                minWidth: isMobile ? 0 : 200,
+                                minWidth: 200,
                             }}
                         >
                             <SearchIcon size={14} strokeWidth={2} style={{ color: 'var(--text-tertiary)' }} />
@@ -687,7 +780,7 @@ export default function LogsPanel({
                                 value={logSearch}
                                 onChange={(e) => setLogSearch(e.target.value)}
                                 className="min-w-0 flex-1 bg-transparent text-xs outline-none"
-                                style={{ color: 'var(--text-primary)', fontFamily: '"Fira Code", monospace', fontSize: isMobile ? 16 : undefined }}
+                                style={{ color: 'var(--text-primary)', fontFamily: '"Fira Code", monospace' }}
                             />
                             {logSearch && (
                                 <button
@@ -740,7 +833,7 @@ export default function LogsPanel({
                                 paddingBottom: '0.25rem',
                             }}
                         >
-                            {rows.length === 0 ? (
+                            {visible.length === 0 ? (
                                 <div className="flex h-full min-h-[120px] flex-col items-center justify-center gap-1">
                                     <span className="text-xs" style={{ fontFamily: '"Fira Code", monospace', color: emptyTextColor }}>
                                         {logs.length === 0 ? '● Waiting for activity...' : 'No matching log entries'}
@@ -761,40 +854,14 @@ export default function LogsPanel({
                                             ⋯ {trimmed.toLocaleString()} earlier matching line{trimmed === 1 ? '' : 's'} not rendered — search or filter to narrow
                                         </div>
                                     )}
-                                    {rows.map((d) => {
-                                        const s = sourceStyle(d.meta.model, isLight);
-                                        return (
-                                            <div
-                                                key={d.key}
-                                                style={{
-                                                    borderLeft: `2px solid ${d.meta.model ? s.rail : 'transparent'}`,
-                                                    // A hairline above each new source block turns an
-                                                    // interleaved stream into readable chunks.
-                                                    borderTop: d.startsGroup
-                                                        ? `1px solid ${isLight ? 'rgba(15,23,42,0.06)' : 'rgba(255,255,255,0.045)'}`
-                                                        : 'none',
-                                                    marginTop: d.startsGroup ? '0.2rem' : 0,
-                                                }}
-                                            >
-                                                <LogRow
-                                                    entry={d.entry}
-                                                    level={d.level}
-                                                    meta={d.meta}
-                                                    isLight={isLight}
-                                                    showBadge={d.startsGroup}
-                                                    onPickSource={setSourceFilter}
-                                                />
-                                            </div>
-                                        );
-                                    })}
+                                    {lines}
                                 </>
                             )}
-                            <div ref={logsEndRef} />
                         </div>
 
                         {/* Reading back through history shouldn't be yanked away by
                             new lines; this is the way back to the tail. */}
-                        {!atBottom && rows.length > 0 && (
+                        {!atBottom && visible.length > 0 && (
                             <button
                                 type="button"
                                 onClick={jumpToLatest}
@@ -813,7 +880,7 @@ export default function LogsPanel({
                 </div>
             </div>
 
-            <SystemResourceMonitor current={systemStats} history={systemStatsHistory} />
+            {resources}
         </div>
     );
 }

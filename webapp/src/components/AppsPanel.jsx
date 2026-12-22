@@ -13,6 +13,7 @@ import {
     ChevronDown as ChevronDownIcon,
     ArrowRight as ArrowRightIcon,
 } from 'lucide-react';
+import pollVisible from './shared/pollVisible';
 
 // Phase 5: Tailwind chrome for the Apps tab.
 // Owns the page header and the grid of *non-integrated* app cards
@@ -650,8 +651,7 @@ function TorRoutingCard() {
 
     useEffect(() => {
         load(false);
-        const t = setInterval(() => load(false), 5000);
-        return () => clearInterval(t);
+        return pollVisible(() => load(false), 5000);
     }, [load]);
 
     const save = async (body) => {
@@ -867,7 +867,7 @@ export default function AppsPanel({
 }) {
     const externalApps = apps.filter((a) => !a.integrated);
     return (
-        <div className="flex flex-col gap-4">
+        <div className="ms-touch flex flex-col gap-4">
             {/* Admin: internal/private network access toggle (SSRF safeguard) */}
             <NetworkAccessCard />
             <TorRoutingCard />

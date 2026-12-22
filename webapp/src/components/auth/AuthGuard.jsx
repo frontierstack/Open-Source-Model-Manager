@@ -34,7 +34,7 @@ export function AuthGuard({ children }) {
                     flexDirection: 'column',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    minHeight: '100vh',
+                    minHeight: { xs: '100dvh', md: '100vh' },
                     backgroundColor: 'background.default'
                 }}
             >
