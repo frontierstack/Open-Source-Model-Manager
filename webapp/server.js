@@ -3242,27 +3242,60 @@ async function saveSkills(skills) {
 }
 
 // --- Automation workflows (definitions) — same flat-JSON + 5-min cache pattern as skills ---
+// Write one of the automation stores: temp + rename (a reader or a restart
+// mid-write must never see half a file), one write at a time per file, and the
+// saved array stays the cached one, so requests that overlap a write change the
+// same list instead of reloading an older copy and dropping each other's edit.
+const cachedStoreWrites = new Map();
+async function saveCachedStore(cacheKey, file, items) {
+    dataCache[cacheKey].data = items;
+    dataCache[cacheKey].timestamp = Date.now();
+    const run = (cachedStoreWrites.get(file) || Promise.resolve()).then(async () => {
+        await ensureDataDir();
+        const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+        try {
+            await fs.writeFile(tmp, JSON.stringify(items, null, 2));
+            await fs.rename(tmp, file);
+        } catch (e) {
+            await fs.unlink(tmp).catch(() => {});
+            throw e;
+        }
+    });
+    cachedStoreWrites.set(file, run.catch(() => {}));
+    try { await run; } catch (e) { invalidateCache(cacheKey); throw e; }
+}
+
+let workflowsLoading = null;
 async function loadWorkflows() {
     if (isCacheValid('workflows')) {
         return dataCache.workflows.data;
     }
+    // Concurrent loads share one array (see saveCachedStore).
+    workflowsLoading = workflowsLoading || (async () => {
+        try {
+            const data = await fs.readFile(WORKFLOWS_FILE, 'utf8');
+            return JSON.parse(data);
+        } catch (err) {
+            if (err.code === 'ENOENT') return [];
+            // Not an empty list: the next save would write it over every automation.
+            console.error('Error loading workflows:', err);
+            throw err;
+        }
+    })();
+    const mine = workflowsLoading;
     try {
-        const data = await fs.readFile(WORKFLOWS_FILE, 'utf8');
-        const workflows = JSON.parse(data);
+        const workflows = await mine;
+        if (isCacheValid('workflows')) return dataCache.workflows.data;
         dataCache.workflows.data = workflows;
         dataCache.workflows.timestamp = Date.now();
         return workflows;
-    } catch (err) {
-        if (err.code === 'ENOENT') return [];
-        console.error('Error loading workflows:', err);
-        return [];
+    } finally {
+        if (workflowsLoading === mine) workflowsLoading = null;
     }
 }
 
 async function saveWorkflows(workflows) {
-    await ensureDataDir();
-    await fs.writeFile(WORKFLOWS_FILE, JSON.stringify(workflows, null, 2));
-    invalidateCache('workflows');
+    await saveCachedStore('workflows', WORKFLOWS_FILE, workflows);
 }
 
 // --- User-authored node-types (triggers / gates / connectors building blocks) ---
@@ -3284,9 +3317,7 @@ async function loadNodeTypes() {
 }
 
 async function saveNodeTypes(nodeTypes) {
-    await ensureDataDir();
-    await fs.writeFile(NODE_TYPES_FILE, JSON.stringify(nodeTypes, null, 2));
-    invalidateCache('nodeTypes');
+    await saveCachedStore('nodeTypes', NODE_TYPES_FILE, nodeTypes);
 }
 
 async function loadChips() {
@@ -3304,9 +3335,7 @@ async function loadChips() {
     }
 }
 async function saveChips(chips) {
-    await ensureDataDir();
-    await fs.writeFile(CHIPS_FILE, JSON.stringify(chips, null, 2));
-    invalidateCache('chips');
+    await saveCachedStore('chips', CHIPS_FILE, chips);
 }
 // Coerce a (user- or model-supplied) chip definition into a safe, stored shape.
 const CHIP_TYPES = ['value', 'multiline', 'choice', 'toggle', 'number'];
@@ -11398,11 +11427,20 @@ app.post('/api/automations/:id/test', requireAuth, async (req, res) => {
         const testReport = await runAndRepairWorkflow(probe, wf, model, req, buildLog, String(goalPrompt).trim());
         let applied = false;
         if (!(req.body && req.body.apply === false) && JSON.stringify({ nodes: probe.nodes, edges: probe.edges }) !== before) {
-            wf.nodes = probe.nodes; wf.edges = probe.edges; wf.updatedAt = new Date().toISOString();
-            await saveWorkflows(workflows);
-            applied = true;
+            // The test ran for minutes: apply the fix to the CURRENT list. Saving
+            // the array loaded above dropped every automation created or edited
+            // meanwhile. An automation edited during its own test keeps the edit.
+            const fresh = await loadWorkflows();
+            const i = fresh.findIndex(w => w.id === wf.id);
+            if (i !== -1 && JSON.stringify({ nodes: fresh[i].nodes || [], edges: fresh[i].edges || [] }) === before) {
+                fresh[i] = { ...fresh[i], nodes: probe.nodes, edges: probe.edges, updatedAt: new Date().toISOString() };
+                await saveWorkflows(fresh);
+                applied = true;
+            } else {
+                buildLog.push('The automation was changed or deleted during the test, so the fix was not applied.');
+            }
         }
-        res.json({ id: wf.id, testReport, buildLog, applied, ...(applied ? { name: wf.name, nodes: wf.nodes, edges: wf.edges } : {}) });
+        res.json({ id: wf.id, testReport, buildLog, applied, ...(applied ? { name: wf.name, nodes: probe.nodes, edges: probe.edges } : {}) });
     } catch (error) {
         console.error('Error testing automation:', error);
         res.status(500).json({ error: `Failed to test automation: ${error.message}` });
@@ -11450,10 +11488,13 @@ app.delete('/api/automations/:id', requireAuth, async (req, res) => {
         if (!checkOwnership(workflows[idx], req.userId) && !callerIsAdmin(req)) {
             return res.status(403).json({ error: 'Access denied: automation belongs to another user' });
         }
-        workflows.splice(idx, 1);
+        const [gone] = workflows.splice(idx, 1);
         await saveWorkflows(workflows);
-        // Best-effort: drop this workflow's run history too.
-        try { await workflowRunStore.deleteRunsForWorkflow(req.userId, req.params.id); } catch (_) {}
+        // Best-effort: drop this workflow's run history too. Scheduled runs are
+        // filed under the owner, who is not the caller when an admin deletes it.
+        for (const uid of new Set([req.userId, gone.userId || null])) {
+            try { await workflowRunStore.deleteRunsForWorkflow(uid, req.params.id); } catch (_) {}
+        }
         res.json({ message: 'Automation deleted successfully' });
     } catch (error) {
         console.error('Error deleting automation:', error);
@@ -12188,7 +12229,7 @@ app.post(['/api/automations/webhook', '/api/automations/webhook/:token'], webhoo
         const workflows = await loadWorkflows();
         const wf = workflows.find(w =>
             webhookTokenMatches(w.webhookToken, token) && w.enabled && !w.archived &&
-            (w.nodes || []).some(n => n.type === 'trigger.webhook')
+            (w.nodes || []).some(n => n.type === 'trigger.webhook' && !(n.data && n.data.disabled))
         );
         if (!wf) return res.status(404).json({ error: 'No active automation for this webhook' });
 
