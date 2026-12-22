@@ -10090,6 +10090,10 @@ app.post('/api/agents/:id/regenerate-key', requireAuth, async (req, res) => {
             return res.status(404).json({ error: 'Agent not found' });
         }
 
+        if (!checkOwnership(agents[agentIndex], req.userId)) {
+            return res.status(403).json({ error: 'Access denied: agent belongs to another user' });
+        }
+
         agents[agentIndex].apiKey = crypto.randomBytes(32).toString('hex');
         agents[agentIndex].updatedAt = new Date().toISOString();
 
@@ -10303,6 +10307,9 @@ app.post('/api/skills', requireAuth, async (req, res) => {
             code: code || '',
             systemPrompt: typeof systemPrompt === 'string' ? systemPrompt : '',
             userId: req.userId || null,
+            // A key that belongs to no account makes a skill without an owner,
+            // which executePythonSkill would take for a trusted built-in.
+            ...(req.userId ? {} : { sandbox: true }),
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString()
         };
@@ -10316,6 +10323,13 @@ app.post('/api/skills', requireAuth, async (req, res) => {
         res.status(500).json({ error: 'Failed to create skill' });
     }
 });
+
+// Shipped skills belong to no user, which checkOwnership reads as "everyone's".
+// Fine for running them, not for editing: their code runs for every account and
+// some of it inside this server's own process.
+function canEditSkill(skill, req) {
+    return callerIsAdmin(req) || (!!skill.userId && skill.userId === req.userId);
+}
 
 // Update a skill
 app.put('/api/skills/:id', requireAuth, async (req, res) => {
@@ -10336,8 +10350,8 @@ app.put('/api/skills/:id', requireAuth, async (req, res) => {
             return res.status(404).json({ error: 'Skill not found' });
         }
 
-        if (!checkOwnership(skills[skillIndex], req.userId)) {
-            return res.status(403).json({ error: 'Access denied: skill belongs to another user' });
+        if (!canEditSkill(skills[skillIndex], req)) {
+            return res.status(403).json({ error: 'Access denied: only an admin can change built-in tools or another user\'s tool' });
         }
 
         // Check for duplicate name if name is being changed
@@ -10385,8 +10399,8 @@ app.delete('/api/skills/:id', requireAuth, async (req, res) => {
             return res.status(404).json({ error: 'Skill not found' });
         }
 
-        if (!checkOwnership(skills[skillIndex], req.userId)) {
-            return res.status(403).json({ error: 'Access denied: skill belongs to another user' });
+        if (!canEditSkill(skills[skillIndex], req)) {
+            return res.status(403).json({ error: 'Access denied: only an admin can change built-in tools or another user\'s tool' });
         }
 
         skills.splice(skillIndex, 1);
@@ -12556,7 +12570,7 @@ app.get('/api/agents/skills/available', requireAuth, async (req, res) => {
     }
 
     try {
-        const skills = await loadSkills();
+        const skills = filterByUserId(await loadSkills(), req.userId);
         // Only return enabled skills, excluding the code for security
         const availableSkills = skills
             .filter(s => s.enabled)
@@ -12586,7 +12600,7 @@ app.get('/api/agents/skills/discover', requireAuth, async (req, res) => {
     const { type, query } = req.query;
 
     try {
-        const skills = await loadSkills();
+        const skills = filterByUserId(await loadSkills(), req.userId);
         let filteredSkills = skills.filter(s => s.enabled);
 
         // Filter by type if provided
@@ -12633,7 +12647,7 @@ app.post('/api/agents/skills/recommend', requireAuth, async (req, res) => {
     }
 
     try {
-        const skills = await loadSkills();
+        const skills = filterByUserId(await loadSkills(), req.userId);
         const enabledSkills = skills.filter(s => s.enabled);
 
         // Simple keyword-based matching
@@ -12689,7 +12703,8 @@ app.post('/api/skills/:skillName/execute', requireAuth, async (req, res) => {
     const { agentId, ...params } = req.body; // Extract agentId if provided
 
     try {
-        const skills = await loadSkills();
+        const all = await loadSkills();
+        const skills = callerIsAdmin(req) ? all : filterByUserId(all, req.userId);
         const skill = skills.find(s => s.name === skillName);
 
         if (!skill) {
@@ -14419,9 +14434,9 @@ app.get('/api/agent-permissions', requireAuth, async (req, res) => {
 
 // Update global agent permissions
 app.put('/api/agent-permissions', requireAuth, async (req, res) => {
-    // Check permission
-    if (!checkPermission(req.apiKeyData, 'agents')) {
-        return res.status(403).json({ error: 'Agents permission required' });
+    // One switch set for the whole server, so not any account's to change.
+    if (!callerIsAdmin(req)) {
+        return res.status(403).json({ error: 'Admin permission required' });
     }
 
     const { allowFileRead, allowFileWrite, allowFileDelete, allowToolExecution, allowModelAccess, allowCollaboration } = req.body;
@@ -14457,12 +14472,37 @@ const AGENT_ALLOWED_PATHS = [
     path.resolve(process.env.HOME || '/root'), // User home directory
 ];
 
+// Inside those: what only an admin may reach. The data directory holds every
+// account's records and the encryption keys, and the working directory is
+// this server's own code.
+const AGENT_SHARED_SANDBOX = path.join(DATA_DIR, 'agents', 'sandbox');
+const AGENT_ADMIN_ONLY_PATHS = [
+    path.resolve(DATA_DIR),
+    path.resolve(process.cwd()),
+    path.resolve(process.env.HOME || '/root'),
+];
+const isPathInside = (p, base) => p === base || p.startsWith(base + path.sep);
+
+// Where a path really leads, following links in the part of it that exists.
+function realTarget(resolved) {
+    let base = resolved;
+    const rest = [];
+    for (;;) {
+        try { return path.join(fsSync.realpathSync(base), ...rest); } catch (_) { /* not there yet: try its parent */ }
+        const parent = path.dirname(base);
+        if (parent === base) return resolved;
+        rest.unshift(path.basename(base));
+        base = parent;
+    }
+}
+
 /**
  * Validates a file path against allowed directories to prevent path traversal attacks.
  * @param {string} filePath - The path to validate
+ * @param {boolean} isAdmin - Whether the caller may reach the server's own files
  * @returns {{ valid: boolean, resolved: string|null, error: string|null }}
  */
-function validateAgentFilePath(filePath) {
+function validateAgentFilePath(filePath, isAdmin = false) {
     if (!filePath || typeof filePath !== 'string') {
         return { valid: false, resolved: null, error: 'Invalid file path' };
     }
@@ -14470,24 +14510,10 @@ function validateAgentFilePath(filePath) {
     // Resolve to absolute path
     const resolved = path.resolve(filePath);
 
-    // Check for symlink attacks
-    try {
-        const realPath = fs.realpathSync(resolved);
-        if (realPath !== resolved) {
-            // Path contains symlinks - validate the real path too
-            const allowedPrefixes = ['/models', '/tmp'];
-            if (!allowedPrefixes.some(prefix => realPath.startsWith(prefix))) {
-                return { valid: false, error: 'Symlink target is outside allowed directories' };
-            }
-        }
-    } catch (e) {
-        // File doesn't exist yet, which is OK for write operations
-    }
-
-    // Check if path starts with any allowed directory
-    const isAllowed = AGENT_ALLOWED_PATHS.some(allowedPath => {
-        return resolved.startsWith(allowedPath + path.sep) || resolved === allowedPath;
-    });
+    // The path as written AND where its links lead must both be allowed.
+    const isAllowed = [resolved, realTarget(resolved)].every(p =>
+        AGENT_ALLOWED_PATHS.some(base => isPathInside(p, base))
+        && (isAdmin || isPathInside(p, AGENT_SHARED_SANDBOX) || !AGENT_ADMIN_ONLY_PATHS.some(base => isPathInside(p, base))));
 
     if (!isAllowed) {
         return {
@@ -14534,7 +14560,7 @@ app.post('/api/agent/file/read', requireAuth, async (req, res) => {
     }
 
     // Security: Validate path to prevent traversal attacks
-    const validation = validateAgentFilePath(filePath);
+    const validation = validateAgentFilePath(filePath, callerIsAdmin(req));
     if (!validation.valid) {
         return res.status(403).json({ error: validation.error });
     }
@@ -14568,7 +14594,7 @@ app.post('/api/agent/file/write', requireAuth, async (req, res) => {
     }
 
     // Security: Validate path to prevent traversal attacks
-    const validation = validateAgentFilePath(filePath);
+    const validation = validateAgentFilePath(filePath, callerIsAdmin(req));
     if (!validation.valid) {
         return res.status(403).json({ error: validation.error });
     }
@@ -14606,7 +14632,7 @@ app.post('/api/agent/file/delete', requireAuth, async (req, res) => {
     }
 
     // Security: Validate path to prevent traversal attacks
-    const validation = validateAgentFilePath(filePath);
+    const validation = validateAgentFilePath(filePath, callerIsAdmin(req));
     if (!validation.valid) {
         return res.status(403).json({ error: validation.error });
     }
@@ -14640,7 +14666,7 @@ app.post('/api/agent/file/list', requireAuth, async (req, res) => {
     }
 
     // Security: Validate path to prevent traversal attacks
-    const validation = validateAgentFilePath(dirPath);
+    const validation = validateAgentFilePath(dirPath, callerIsAdmin(req));
     if (!validation.valid) {
         return res.status(403).json({ error: validation.error });
     }
@@ -14680,11 +14706,11 @@ app.post('/api/agent/file/move', requireAuth, async (req, res) => {
     }
 
     // Security: Validate both paths to prevent traversal attacks
-    const sourceValidation = validateAgentFilePath(sourcePath);
+    const sourceValidation = validateAgentFilePath(sourcePath, callerIsAdmin(req));
     if (!sourceValidation.valid) {
         return res.status(403).json({ error: `Source: ${sourceValidation.error}` });
     }
-    const destValidation = validateAgentFilePath(destPath);
+    const destValidation = validateAgentFilePath(destPath, callerIsAdmin(req));
     if (!destValidation.valid) {
         return res.status(403).json({ error: `Destination: ${destValidation.error}` });
     }
