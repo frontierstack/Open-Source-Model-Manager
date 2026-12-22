@@ -108,6 +108,11 @@ function fmtSpan(ms) {
 }
 const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
 
+// "842 requests · 690K tokens out": breaks only between the parts, never inside one.
+function Parts({ items }) {
+    return items.filter(Boolean).map((t, i) => <React.Fragment key={i}>{i > 0 && '\u00a0· '}<span className="mm-live__part">{t}</span></React.Fragment>);
+}
+
 function Spark({ values }) {
     const v = values.filter(x => x > 0);
     if (v.length < 2) return null;
@@ -140,11 +145,11 @@ function LiveStats({ stats, gpus, instance, more }) {
                 <div className={`mm-live__tile mm-live__tile--main ${decodeNow ? 'is-live' : ''}`}>
                     <span className="mm-live__k">{decodeNow ? 'Generating now' : 'Decode speed'}</span>
                     <span className="mm-live__v">{fmtTps(decodeNow || last?.decodeTps)}<small> tok/s</small></span>
-                    <span className="mm-live__sub">{stats.avgDecodeTps ? `avg ${fmtTps(stats.avgDecodeTps)} · peak ${fmtTps(stats.peakDecodeTps)}` : 'no requests yet'}</span>
+                    <span className="mm-live__sub"><Parts items={stats.avgDecodeTps ? [`avg ${fmtTps(stats.avgDecodeTps)}`, `peak ${fmtTps(stats.peakDecodeTps)}`] : ['no requests yet']} /></span>
                     <Spark values={(stats.history || []).map(h => h.decodeTps)} />
                 </div>
                 <div className="mm-live__tile">
-                    <span className="mm-live__k">Prompt reading</span>
+                    <span className="mm-live__k">Prompt speed</span>
                     <span className="mm-live__v">{fmtTps(last?.promptTps)}<small> tok/s</small></span>
                     <span className="mm-live__sub">{stats.avgPromptTps ? `avg ${fmtTps(stats.avgPromptTps)}` : '—'}</span>
                 </div>
@@ -152,19 +157,19 @@ function LiveStats({ stats, gpus, instance, more }) {
                     <span className="mm-live__k">Requests now</span>
                     <span className="mm-live__v">{stats.busy ?? 0}<small> / {stats.slots ?? '—'}</small></span>
                     <span className="mm-live__sub">
-                        <span className={`mm-live__dot ${generating ? 'is-on' : ''}`} />{generating ? 'working' : 'idle'}{lastAgo != null ? ` · last ${fmtSpan(lastAgo)} ago` : ''}
+                        <span className={`mm-live__dot ${generating ? 'is-on' : ''}`} /><Parts items={[generating ? 'working' : 'idle', lastAgo != null && `last ${fmtSpan(lastAgo)} ago`]} />
                     </span>
                 </div>
                 <div className="mm-live__tile">
                     <span className="mm-live__k">Uptime</span>
                     <span className="mm-live__v">{fmtSpan(stats.uptimeMs)}</span>
-                    <span className="mm-live__sub">{stats.totals ? `${fmtNum(stats.totals.requests)} requests · ${fmtNum(stats.totals.genTokens)} tokens out` : '—'}</span>
+                    <span className="mm-live__sub"><Parts items={stats.totals ? [`${fmtNum(stats.totals.requests)} requests`, `${fmtNum(stats.totals.genTokens)} tokens out`] : ['—']} /></span>
                 </div>
             </div>
             <MobileMore isMobile={!!more} label="Details and load settings">
             <dl className="mm-live__rows">
                 {last && (
-                    <div><dt>Last request</dt><dd>{fmtNum(last.promptTokens)} in{last.reusedTokens ? ` (${fmtNum(last.reusedTokens)} cached)` : ''} · {fmtNum(last.genTokens)} out{last.genMs ? ` · ${fmtSpan((last.promptMs || 0) + last.genMs)}` : ''}</dd></div>
+                    <div><dt>Last request</dt><dd><span><Parts items={[`${fmtNum(last.promptTokens)} in${last.reusedTokens ? ` (${fmtNum(last.reusedTokens)} cached)` : ''}`, `${fmtNum(last.genTokens)} out`, last.genMs && fmtSpan((last.promptMs || 0) + last.genMs)]} /></span></dd></div>
                 )}
                 {ctxFrac != null && (
                     <div><dt>Context used</dt><dd><span className="mm-live__bar"><span style={{ width: `${ctxFrac * 100}%` }} /></span>{fmtNum(lastCtx)} / {fmtNum(ctx)}</dd></div>
