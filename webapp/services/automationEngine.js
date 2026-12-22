@@ -341,7 +341,7 @@ function toCSV(rows) {
     for (const r of rows) if (r && typeof r === 'object') for (const k of Object.keys(r)) if (!cols.includes(k)) cols.push(k);
     const esc = (v) => {
         const s = v === undefined || v === null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v));
-        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const head = cols.map(esc).join(',');
     const body = rows.map(r => cols.map(c => esc(r ? r[c] : '')).join(',')).join('\n');
@@ -923,8 +923,12 @@ async function runNode(node, runScope, deps, ctx, rawInputs = []) {
             if (fmt === 'csv' && Array.isArray(rawContent)) content = toCSV(rawContent);
             else if (fmt === 'json') content = typeof rawContent === 'string' ? rawContent : JSON.stringify(rawContent, null, 2);
             else content = stringifyValue(rawContent);
-            if (fmt === 'pdf') return dispatchTool(deps, ctx, node, 'create_pdf', { content, filename });
-            return dispatchTool(deps, ctx, node, 'create_file', { filePath: `artifacts/${filename}`, content });
+            const r = fmt === 'pdf'
+                ? await dispatchTool(deps, ctx, node, 'create_pdf', { content, filename })
+                : await dispatchTool(deps, ctx, node, 'create_file', { filePath: `artifacts/${filename}`, content });
+            // Like every other palette step: no file means the step failed.
+            if (r && r.success === false) throw new Error(`Export File failed — ${r.error || 'unknown error'}`);
+            return r;
         }
 
         case 'slack': {
@@ -1214,6 +1218,26 @@ function chipNum(v, fn) {
     const n = typeof v === 'number' ? v : parseFloat(v);
     return Number.isFinite(n) ? fn(n) : v;
 }
+// CSV text → rows of cells: quoted cells may hold commas, "" and line breaks.
+function parseCSV(text) {
+    const rows = [];
+    let row = [], cell = '', quoted = false, wasQuoted = false;
+    const endCell = () => { row.push(wasQuoted ? cell : cell.trim()); cell = ''; wasQuoted = false; };
+    const endRow = () => { endCell(); if (row.length > 1 || row[0]) rows.push(row); row = []; };
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quoted) {
+            if (c !== '"') cell += c;
+            else if (text[i + 1] === '"') { cell += '"'; i++; }
+            else quoted = false;
+        } else if (c === '"' && !cell.trim()) { quoted = wasQuoted = true; cell = ''; }
+        else if (c === ',') endCell();
+        else if (c === '\n') endRow();
+        else if (!(wasQuoted && /\s/.test(c))) cell += c;
+    }
+    if (cell || row.length) endRow();
+    return rows;
+}
 const CHIP_URL_RE = /https?:\/\/[^\s)<>"']+/g;
 const CHIP_OPS = {
     trim: v => chipText(v).trim(),
@@ -1241,7 +1265,7 @@ const CHIP_OPS = {
     domain_of: v => { const s = chipText(v).trim(); try { return new URL(s).hostname; } catch { const m = s.match(/^(?:https?:\/\/)?([^/\s]+)/i); return m ? m[1] : s; } },
     md_to_text: v => chipText(v).replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`>#]+/g, '').replace(/^\s*[-+*]\s+/gm, '').trim(),
     html_to_text: v => chipText(v).replace(/<\s*br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6])>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim(),
-    csv_to_rows: v => { const lines = chipText(v).split(/\r?\n/).filter(l => l.trim()); if (!lines.length) return []; const split = l => l.split(',').map(c => c.trim().replace(/^"|"$/g, '')); const headers = split(lines[0]); return lines.slice(1).map(l => { const cells = split(l); const o = {}; headers.forEach((h, i) => { o[h] = cells[i]; }); return o; }); },
+    csv_to_rows: v => { const [headers, ...rows] = parseCSV(chipText(v)); return headers ? rows.map(cells => Object.fromEntries(headers.map((h, i) => [h, cells[i]]))) : []; },
     lines_to_list: v => chipText(v).split(/\r?\n/),
     split_commas: v => chipText(v).split(',').map(s => s.trim()),
     extract_dates: v => chipText(v).match(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g) || [],
@@ -1546,6 +1570,13 @@ async function runWorkflow(workflow, opts = {}) {
             if (waveError) throw waveError;
         }
 
+        // Steps wired in a circle wait for each other and never start. The run
+        // used to end 'completed' with the rest of the workflow silently not run.
+        const stuck = nodes.filter(n => nodeState.get(n.id) === 'pending' && incoming.get(n.id).some(isActive));
+        if (stuck.length) {
+            throw new Error(`${stuck.map(n => `"${(n.data && n.data.label) || n.id}"`).join(', ')} never ran: the connections form a loop, so the step waits for its own result. Remove the line that goes back.`);
+        }
+
         onEvent({ type: 'run_finish', status: 'completed' });
         return { status: 'completed', result, error: null, timeline };
     } catch (err) {
@@ -1847,9 +1878,13 @@ function findStatefulNodes(wf) {
 // Cron matching (self-contained — no dependency). The scheduler ticks every
 // 60s, so we only need "does this minute match the expression", not next-run
 // computation. Supports the standard 5 fields (min hour dom month dow) with
-// *, */n, a, a-b, a,b,c and combinations. Sunday is 0 or 7.
+// *, */n, a, a-b, a/n, a,b,c, MON-FRI / JAN names and combinations. Sunday is
+// 0 or 7; a range may wrap (22-2, FRI-MON).
 // ---------------------------------------------------------------------------
-function parseCronField(field, min, max) {
+const CRON_DOW = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 };
+const CRON_MON = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+function parseCronField(field, min, max, names = null) {
+    const int = (v) => { const n = names && names[String(v).toUpperCase()]; return n != null ? n : parseInt(v, 10); };
     if (field === '*' || field === '?') return null; // null = wildcard (matches anything)
     const allowed = new Set();
     for (const part of String(field).split(',')) {
@@ -1859,33 +1894,67 @@ function parseCronField(field, min, max) {
         if (slash.length === 2) { range = slash[0]; step = parseInt(slash[1], 10) || 1; }
         let lo, hi;
         if (range === '*') { lo = min; hi = max; }
-        else if (range.includes('-')) { const [a, b] = range.split('-'); lo = parseInt(a, 10); hi = parseInt(b, 10); }
-        else { lo = hi = parseInt(range, 10); }
+        else if (range.includes('-')) { const [a, b] = range.split('-'); lo = int(a); hi = int(b); }
+        else { lo = int(range); hi = slash.length === 2 ? max : lo; }   // "0/15" = every 15 from 0
         if (Number.isNaN(lo) || Number.isNaN(hi)) continue;
+        if (lo > hi) {
+            // Wrap past the end; day-of-week counts 7 as a second Sunday.
+            const span = max === 7 ? 7 : max - min + 1;
+            for (let v = lo; v <= hi + span; v += step) allowed.add((v - min) % span + min);
+            continue;
+        }
         for (let v = lo; v <= hi; v += step) if (v >= min && v <= max) allowed.add(v);
     }
     return allowed;
 }
 
-function cronMatches(expr, date = new Date()) {
-    if (!expr || typeof expr !== 'string') return false;
+function parseCron(expr) {
+    if (!expr || typeof expr !== 'string') return null;
     const parts = expr.trim().split(/\s+/);
-    if (parts.length !== 5) return false;
-    const [minF, hourF, domF, monF, dowF] = parts;
-    const min = parseCronField(minF, 0, 59);
-    const hour = parseCronField(hourF, 0, 23);
-    const dom = parseCronField(domF, 1, 31);
-    const mon = parseCronField(monF, 1, 12);
-    const dow = parseCronField(dowF, 0, 7);
-    const mt = (set, v) => set === null || set.has(v);
+    if (parts.length !== 5) return null;
+    return {
+        min: parseCronField(parts[0], 0, 59),
+        hour: parseCronField(parts[1], 0, 23),
+        dom: parseCronField(parts[2], 1, 31),
+        mon: parseCronField(parts[3], 1, 12, CRON_MON),
+        dow: parseCronField(parts[4], 0, 7, CRON_DOW),
+        fixedHour: !parts[1].includes('*') && parts[1] !== '?',
+    };
+}
 
-    const M = date.getMinutes(), H = date.getHours(), D = date.getDate(), MO = date.getMonth() + 1, DW = date.getDay();
-    const dowMatch = dow === null ? true : (dow.has(DW) || (DW === 0 && dow.has(7)));
+// Why an expression can never fire, or null when it can.
+function cronProblem(expr) {
+    const c = parseCron(expr);
+    if (!c) return 'it is not a 5-field cron expression (minute hour day-of-month month day-of-week)';
+    const empty = [['minute', c.min], ['hour', c.hour], ['day-of-month', c.dom], ['month', c.mon], ['day-of-week', c.dow]].filter(([, v]) => v && !v.size);
+    return empty.length ? `its ${empty.map(([n]) => n).join(' and ')} field has no valid value` : null;
+}
+
+function cronMatchesFields(c, M, H, D, MO, DW) {
+    const mt = (set, v) => set === null || set.has(v);
+    const dowMatch = c.dow === null ? true : (c.dow.has(DW) || (DW === 0 && c.dow.has(7)));
     // cron quirk: when BOTH day-of-month and day-of-week are restricted, the
     // day matches if EITHER does; otherwise both must hold.
-    const dayMatch = (dom !== null && dow !== null) ? (mt(dom, D) || dowMatch) : (mt(dom, D) && dowMatch);
+    const dayMatch = (c.dom !== null && c.dow !== null) ? (mt(c.dom, D) || dowMatch) : (mt(c.dom, D) && dowMatch);
+    return mt(c.min, M) && mt(c.hour, H) && dayMatch && mt(c.mon, MO);
+}
 
-    return mt(min, M) && mt(hour, H) && dayMatch && mt(mon, MO);
+function cronMatches(expr, date = new Date()) {
+    const c = parseCron(expr);
+    if (!c) return false;
+    const now = cronMatchesFields(c, date.getMinutes(), date.getHours(), date.getDate(), date.getMonth() + 1, date.getDay());
+    if (!c.fixedHour) return now;
+    // Clock changes, for schedules that name an hour (as Vixie cron does): a
+    // time the clock skipped (2:30 in spring) runs one shift later instead of
+    // not at all, and a time that comes round twice (1:30 in autumn) runs once.
+    const off = -date.getTimezoneOffset();
+    const before = -new Date(date.getTime() - 3600000).getTimezoneOffset();
+    const shift = off - before;                       // minutes, within an hour of the change
+    if (!shift || -new Date(date.getTime() - Math.abs(shift) * 60000).getTimezoneOffset() !== before) return now;
+    if (shift < 0) return false;
+    if (now) return true;
+    const old = new Date(date.getTime() + before * 60000);   // the wall clock had it not moved
+    return cronMatchesFields(c, old.getUTCMinutes(), old.getUTCHours(), old.getUTCDate(), old.getUTCMonth() + 1, old.getUTCDay());
 }
 
 // ---------------------------------------------------------------------------
@@ -2526,6 +2595,7 @@ module.exports = {
     evalCondition,
     interpolate,
     cronMatches,
+    cronProblem,
     BUILTIN_NODE_TYPES,
     buildBuilderSystemPrompt,
     materializeWorkflow,
