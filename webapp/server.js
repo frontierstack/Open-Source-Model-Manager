@@ -3958,7 +3958,7 @@ app.post('/api/auth/register', authRateLimiter, async (req, res) => {
         // Check if this is the first user (becomes admin)
         const isFirstUser = !(await hasAnyUsers());
 
-        const user = await createUser({ username, email, password }, isFirstUser);
+        const user = await createUser({ username, email, password });
 
         res.status(201).json({
             success: true,
@@ -4252,9 +4252,10 @@ app.put('/api/me/preferences', requireAuth, async (req, res) => {
         const user = await getUserById(req.user.id);
         if (!user) return res.status(404).json({ error: 'User not found' });
         const app = resolveAppScope(req);
-        const merged = mergeScopedPrefs(user, app, sanitized);
-        await updateUser(req.user.id, { preferences: merged });
-        res.json({ preferences: readScopedPrefs({ preferences: merged }, app) });
+        // Merged against the record as it is at write time: both UIs save
+        // preferences, and a merge against an earlier read loses one of them.
+        const saved = await updateUser(req.user.id, (u) => ({ preferences: mergeScopedPrefs(u, app, sanitized) }));
+        res.json({ preferences: readScopedPrefs(saved, app) });
     } catch (err) {
         console.error('[preferences] put error:', err);
         res.status(500).json({ error: 'Failed to save preferences' });
