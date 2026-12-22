@@ -675,14 +675,15 @@ function urlBlockReason(urlString) {
     if (parts.length === 4 && parts.every(p => !isNaN(p)) && parts[0] === 169 && parts[1] === 254) {
         return PRIVATE_URL_MSG;
     }
+    const { isPrivateOrLocalIp, isInternalLookingHost, addressAllowed } = require('./services/egressProxy');
+    const bare = hostname.replace(/^\[|\]$/g, '');
+    if (require('net').isIP(bare) && !addressAllowed(bare)) return PRIVATE_URL_MSG; // its IPv6 spellings too
     // Admin opted into internal access → only the metadata floor + protocol check
     // apply; private LAN / loopback / docker-host are permitted.
     if (allowInternalNetwork()) return null;
     if (['localhost', '127.0.0.1', '::1', '0.0.0.0', 'host.docker.internal'].includes(hostname)) return PRIVATE_URL_MSG;
     // The sandbox proxy's rules, so both doors agree: all of 127/8 and 100.64/10,
     // IPv6 (which arrives in brackets), container names ("webapp"), .local & co.
-    const { isPrivateOrLocalIp, isInternalLookingHost } = require('./services/egressProxy');
-    const bare = hostname.replace(/^\[|\]$/g, '');
     if (require('net').isIP(bare) ? isPrivateOrLocalIp(bare) : isInternalLookingHost(bare.replace(/\.$/, ''))) return PRIVATE_URL_MSG;
     return null;
 }
@@ -690,6 +691,31 @@ function urlBlockReason(urlString) {
 function isPrivateUrl(urlString) {
     return urlBlockReason(urlString) !== null;
 }
+
+// The URL a tool was given is checked before the request; this covers where it
+// leads. Every redirect passes the same check, and with internal access on, a
+// name still may not resolve to the metadata address. Calls to this server's own
+// containers do not pass urlBlockReason and are left alone. (Names of public
+// sites that resolve to a private address are refused by webRoute's agents,
+// which check the address they connect to.)
+axios.interceptors.request.use(config => {
+    if (config.socketPath || config.beforeRedirect) return config;
+    let full;
+    try { full = new URL(config.url, config.baseURL || undefined).href; } catch { return config; }
+    if (urlBlockReason(full)) return config;
+    config.beforeRedirect = (options) => {
+        const why = urlBlockReason(options.href);
+        if (why) throw new Error(`Redirect refused: ${why}`);
+    };
+    if (allowInternalNetwork() && !config.lookup) {
+        config.lookup = (host, options, cb) => require('dns').lookup(host, options, (err, address, family) => {
+            const all = Array.isArray(address) ? address.map(a => a.address) : [address];
+            if (!err && !all.every(require('./services/egressProxy').addressAllowed)) err = new Error(PRIVATE_URL_MSG);
+            cb(err, address, family);
+        });
+    }
+    return config;
+});
 
 // Validate model name to prevent path traversal (e.g. ../../etc/passwd)
 // Docker's embedded DNS splits a container name on dots, and a DNS label may
