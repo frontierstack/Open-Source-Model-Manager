@@ -121,13 +121,18 @@ function toRecord({ episode, theme, convId = null, taskKey = null, approachText 
 // Store (one write queue per user)
 // ---------------------------------------------------------------------------
 
-async function readArchive(userId) {
+// `strict` (the read before a write): see coreMemory.readShard.
+async function readArchive(userId, strict = false) {
     try {
         const parsed = JSON.parse(await fsp.readFile(archivePath(userId), 'utf8'));
         if (!parsed || typeof parsed.episodes !== 'object' || !parsed.episodes) return { episodes: {}, backfilled: !!(parsed && parsed.backfilled) };
         return parsed;
     } catch (e) {
-        if (e.code !== 'ENOENT') log(`read failed for ${userIdSafe(userId)}: ${e.message}`);
+        if (e.code !== 'ENOENT') {
+            log(`read failed for ${userIdSafe(userId)}: ${e.message}`);
+            if (strict && !(e instanceof SyntaxError)) throw e;
+            if (strict) await fsp.copyFile(archivePath(userId), `${archivePath(userId)}.corrupt`).catch(() => {});
+        }
         return { episodes: {}, backfilled: false };
     }
 }
@@ -227,7 +232,7 @@ async function linkPrevious(userId, arc, rec) {
 /** One-time: link every archived task to its most similar earlier one. */
 async function backfillRepeatLinks(userId) {
     return serial(userId, async () => {
-        const arc = await readArchive(userId);
+        const arc = await readArchive(userId, true);
         const todo = Object.values(arc.episodes).filter(r => r.prevChecked !== REPEAT_MIN_SIM)
             .sort((a, b) => String(a.at).localeCompare(String(b.at)));
         if (!todo.length) return 0;
@@ -245,7 +250,7 @@ async function archiveEpisode(userId, { episode, theme, convId = null, taskKey =
     if (!userId) return null;
     const rec = toRecord({ episode, theme, convId, taskKey, approachText, tools });
     return serial(userId, async () => {
-        const arc = await readArchive(userId);
+        const arc = await readArchive(userId, true);
         const seeded = await ensureBackfilled(userId, arc);
         if (rec) {
             try { await linkPrevious(userId, arc, rec); } catch (_) { /* stats only */ }
@@ -273,7 +278,7 @@ async function recallSimilar(userId, { query, theme = null, excludeConvId = null
         let arc = await readArchive(userId);
         if (!arc.backfilled) {
             await serial(userId, async () => {
-                arc = await readArchive(userId);
+                arc = await readArchive(userId, true);
                 if (await ensureBackfilled(userId, arc)) await writeArchive(userId, arc);
             });
         }
@@ -341,7 +346,7 @@ function renderSimilar(matches, tokenBudget = 400, { standalone = false } = {}) 
 
 async function removeTheme(userId, theme) {
     return serial(userId, async () => {
-        const arc = await readArchive(userId);
+        const arc = await readArchive(userId, true);
         const ids = Object.values(arc.episodes).filter(r => r.theme === theme).map(r => r.id);
         for (const id of ids) {
             delete arc.episodes[id];
@@ -355,7 +360,7 @@ async function removeTheme(userId, theme) {
 
 async function clearAll(userId) {
     return serial(userId, async () => {
-        const arc = await readArchive(userId);
+        const arc = await readArchive(userId, true);
         const n = Object.keys(arc.episodes).length;
         await fsp.rm(userDir(userId), { recursive: true, force: true });
         await writeArchive(userId, { episodes: {}, backfilled: true });
@@ -368,7 +373,7 @@ async function listEpisodes(userId, { theme = null, limit = 500 } = {}) {
     let arc = await readArchive(userId);
     if (!arc.backfilled) {
         await serial(userId, async () => {
-            arc = await readArchive(userId);
+            arc = await readArchive(userId, true);
             if (await ensureBackfilled(userId, arc)) await writeArchive(userId, arc);
         });
     }
@@ -386,7 +391,7 @@ async function count(userId) {
 /** Re-theme archived episodes: `themeOf(record)` returns the new theme or null. */
 async function retheme(userId, themeOf) {
     return serial(userId, async () => {
-        const arc = await readArchive(userId);
+        const arc = await readArchive(userId, true);
         let n = 0;
         for (const r of Object.values(arc.episodes)) {
             const t = themeOf(r);

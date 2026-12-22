@@ -322,7 +322,9 @@ function shardPath(userId) { return path.join(STORE_DIR, `${userIdSafe(userId)}.
 
 function emptyShard(userId) { return { userId: String(userId), memories: [], cursors: {}, updatedAt: nowIso() }; }
 
-async function readShard(userId) {
+// `strict` (the read before a write): an unreadable file is an error, not an
+// empty memory, or the write that follows would replace everything learned.
+async function readShard(userId, strict = false) {
     try {
         const raw = relabelLegacyText(await fsp.readFile(shardPath(userId), 'utf8'));
         const parsed = JSON.parse(raw);
@@ -338,7 +340,11 @@ async function readShard(userId) {
         }
         return parsed;
     } catch (e) {
-        if (e.code !== 'ENOENT') log(`read failed for ${userIdSafe(userId)}: ${e.message} — starting empty`);
+        if (e.code !== 'ENOENT') {
+            log(`read failed for ${userIdSafe(userId)}: ${e.message}`);
+            if (strict && !(e instanceof SyntaxError)) throw e;
+            if (strict) await fsp.copyFile(shardPath(userId), `${shardPath(userId)}.corrupt`).catch(() => {});
+        }
         return emptyShard(userId);
     }
 }
@@ -367,7 +373,7 @@ function mutate(userId, fn) {
     const key = userIdSafe(userId);
     const prev = queues.get(key) || Promise.resolve();
     const run = prev.catch(() => {}).then(async () => {
-        const shard = await readShard(userId);
+        const shard = await readShard(userId, true);
         const out = await fn(shard);
         await writeShard(userId, shard);
         const changes = shard.__changes || [];
