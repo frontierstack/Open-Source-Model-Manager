@@ -33139,7 +33139,18 @@ app.post('/api/complete', requireAuth, async (req, res) => {
             max_tokens: safeMaxTokens
         };
 
-        const response = await axios.post(`http://${targetHost}:${targetPort}/v1/completions`, requestBody);
+        // Counted busy, and cancelled when the caller leaves, like /v1.
+        if (res.destroyed) return;
+        const upstreamAbort = new AbortController();
+        res.on('close', () => { if (!res.writableFinished) upstreamAbort.abort(); });
+        const busyName = targetInstance.modelName || targetModel;
+        modelBusyInc(busyName);
+        let response;
+        try {
+            response = await axios.post(`http://${targetHost}:${targetPort}/v1/completions`, requestBody, { signal: upstreamAbort.signal });
+        } finally {
+            modelBusyDec(busyName);
+        }
 
         // Simplify response
         const choice = response.data.choices[0];
@@ -33172,6 +33183,8 @@ app.post('/api/complete', requireAuth, async (req, res) => {
             tokens: response.data.usage
         });
     } catch (error) {
+        // The caller left and we cancelled: nobody to answer.
+        if (axios.isCancel(error)) return;
         console.error('Completion error:', error.message);
 
         // Check for specific error types
