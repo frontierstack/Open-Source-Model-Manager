@@ -20,21 +20,39 @@ async function ensureDataDir() {
     }
 }
 
+// Which accounts may be used, kept from the last read or save of the file, so an
+// API key's owner can be checked on every request without reading it again.
+let accountActive = null; // Map: user id -> true/false
+let saveCount = 0;
+function noteAccounts(users) {
+    accountActive = new Map(users.map(u => [u.id, u.disabled !== true && u.status !== 'disabled']));
+}
+
+/** False for a disabled account, and for one that no longer exists. */
+async function isAccountActive(id) {
+    if (!accountActive) await loadUsers();
+    return accountActive.get(id) === true;
+}
+
 /**
  * Load all users from the JSON file
  * @returns {Promise<Array>} Array of user objects
  */
 async function loadUsers() {
+    const savesBefore = saveCount;
     // A read can land while another request is saving. Saves are atomic now
     // (see saveUsers), and a half-written file from an older writer is read
     // again instead of failing the request with "Unexpected end of JSON input".
     for (let attempt = 0; ; attempt++) {
         try {
-            const data = await fs.readFile(USERS_FILE, 'utf8');
-            return JSON.parse(data);
+            const users = JSON.parse(await fs.readFile(USERS_FILE, 'utf8'));
+            // A read that overlapped a save may hold the older list.
+            if (savesBefore === saveCount) noteAccounts(users);
+            return users;
         } catch (error) {
             if (error.code === 'ENOENT') {
                 // File doesn't exist yet, return empty array
+                if (savesBefore === saveCount) noteAccounts([]);
                 return [];
             }
             if (error instanceof SyntaxError && attempt < 4) {
@@ -56,7 +74,10 @@ async function saveUsers(users) {
     // or the new one, never an empty or partial one.
     const tmp = `${USERS_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     await fs.writeFile(tmp, JSON.stringify(users, null, 2));
+    saveCount++;
     try { await fs.rename(tmp, USERS_FILE); } catch (e) { await fs.unlink(tmp).catch(() => {}); throw e; }
+    saveCount++;
+    noteAccounts(users);
 }
 
 // Every change is read-modify-write of the whole file, often with a slow bcrypt
@@ -522,6 +543,7 @@ module.exports = {
     disableUser: serialized(disableUser),
     enableUser: serialized(enableUser),
     getAllUsers,
+    isAccountActive,
     hasAnyUsers,
     changePassword: serialized(changePassword),
     adminResetPassword: serialized(adminResetPassword),

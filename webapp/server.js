@@ -3729,7 +3729,7 @@ async function knownCaller(req) {
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '');
     const key = bearer ? bearer[1] : req.headers['x-api-key'];
     if (!key) return false;
-    const match = (await loadApiKeys()).find(k => k.active && timingSafeCompare(k.key, key));
+    const match = (await loadUsableApiKeys()).find(k => timingSafeCompare(k.key, key));
     if (!match) return false;
     return bearer ? match.bearerOnly === true : timingSafeCompare(match.secret, req.headers['x-api-secret']);
 }
@@ -4021,6 +4021,7 @@ const ARCHIVE_TTL_MS = parseInt(process.env.ARCHIVE_TTL_MS || String(24 * 60 * 6
 const {
     createUser,
     getUserById,
+    isAccountActive,
     changePassword,
     getAllUsers,
     updateUser,
@@ -9444,6 +9445,16 @@ async function loadApiKeys() {
     }
 }
 
+// The keys that may be used now: switched on, and belonging to nobody or to an
+// account that is not disabled. Every sign-in with a key looks it up here.
+async function loadUsableApiKeys() {
+    const usable = [];
+    for (const k of await loadApiKeys()) {
+        if (k.active && (!k.userId || await isAccountActive(k.userId))) usable.push(k);
+    }
+    return usable;
+}
+
 async function saveApiKeys(keys) {
     await ensureDataDir();
     // Encrypt sensitive fields before saving
@@ -9587,8 +9598,8 @@ async function optionalAuth(req, res, next) {
 
     // If headers are provided, validate them
     try {
-        const keys = await loadApiKeys();
-        const keyData = keys.find(k => timingSafeCompare(k.key, apiKey) && timingSafeCompare(k.secret, apiSecret) && k.active);
+        const keys = await loadUsableApiKeys();
+        const keyData = keys.find(k => timingSafeCompare(k.key, apiKey) && timingSafeCompare(k.secret, apiSecret));
 
         if (!keyData) {
             return res.status(401).json({ error: 'Invalid or inactive API key' });
@@ -9698,8 +9709,8 @@ async function requireAuth(req, res, next) {
     if (authHeader && authHeader.startsWith('Bearer ')) {
         const bearerToken = authHeader.substring(7);
         try {
-            const keys = await loadApiKeys();
-            const keyData = keys.find(k => timingSafeCompare(k.key, bearerToken) && k.active && k.bearerOnly === true);
+            const keys = await loadUsableApiKeys();
+            const keyData = keys.find(k => timingSafeCompare(k.key, bearerToken) && k.bearerOnly === true);
 
             if (!keyData) {
                 return res.status(401).json({ error: 'Invalid or inactive Bearer token' });
@@ -9826,8 +9837,8 @@ async function requireAdmin(req, res, next) {
 
         // Check for admin permission
         try {
-            const keys = await loadApiKeys();
-            const keyData = keys.find(k => timingSafeCompare(k.key, apiKey) && timingSafeCompare(k.secret, apiSecret) && k.active);
+            const keys = await loadUsableApiKeys();
+            const keyData = keys.find(k => timingSafeCompare(k.key, apiKey) && timingSafeCompare(k.secret, apiSecret));
 
             if (!keyData) {
                 return res.status(401).json({ error: 'Invalid or inactive API key' });
