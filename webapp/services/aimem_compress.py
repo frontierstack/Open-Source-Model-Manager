@@ -74,22 +74,29 @@ def messages_to_entries(messages):
 
 
 def entries_to_messages(entries, original_messages):
-    """Map compressed entries back to message format, preserving roles."""
-    compressed = []
+    """Map compressed entries back to message format, preserving roles.
+
+    A message the compressor cannot read (a picture with its text, a tool call)
+    is not an entry; it goes back unchanged where it was instead of vanishing.
+    """
+    compressed = [
+        (i, msg) for i, msg in enumerate(original_messages)
+        if msg.get("content") and not isinstance(msg.get("content"), str)
+    ]
     # Build a source->role lookup from originals
     role_map = {}
     for i, msg in enumerate(original_messages):
         role = msg.get("role", "user")
-        role_map[f"{role}_{i}"] = role
+        role_map[f"{role}_{i}"] = (i, role)
 
     for entry in entries:
-        role = role_map.get(entry.source, "user")
-        compressed.append({
+        i, role = role_map.get(entry.source, (len(original_messages), "user"))
+        compressed.append((i, {
             "role": role,
             "content": entry.content,
-        })
+        }))
 
-    return compressed
+    return [msg for _, msg in sorted(compressed, key=lambda x: x[0])]
 
 
 def main():

@@ -50,7 +50,8 @@ def _get_enc(model: str = "gpt-4o") -> tiktoken.Encoding:
 
 
 def count_tokens(text: str, model: str = "gpt-4o") -> int:
-    return len(_get_enc(model).encode(text))
+    # Text that spells a special token ("<|endoftext|>") is plain text here.
+    return len(_get_enc(model).encode(text, disallowed_special=()))
 
 
 def estimate_cost(prompt_tokens: int, completion_tokens: int, model: str = "gpt-4o") -> float:
@@ -288,8 +289,10 @@ class LossyCompressor:
 class SymbolicShorthand:
     """
     Identifies frequently repeated multi-word phrases across all entries
-    and replaces them with short symbolic codes. Prepends a legend.
+    and replaces them with short symbolic codes. `legend` explains them.
     """
+
+    legend = ""
 
     def __init__(self, min_freq: int = 3, min_words: int = 2, max_words: int = 5):
         self.min_freq = min_freq
@@ -338,6 +341,7 @@ class SymbolicShorthand:
         return codebook
 
     def run(self, entries: list[MemoryEntry]) -> list[MemoryEntry]:
+        self.legend = ""
         codebook = self._build_codebook([e.content for e in entries])
         if not codebook:
             return entries
@@ -351,9 +355,7 @@ class SymbolicShorthand:
                 content=new_content, source=entry.source, importance=entry.importance,
             ))
 
-        legend = "[" + ", ".join(f"{c}={p}" for p, c in codebook.items()) + "]\n"
-        result[0].content = legend + result[0].content
-        result[0]._invalidate()
+        self.legend = "[" + ", ".join(f"{c}={p}" for p, c in codebook.items()) + "]\n"
         return result
 
 
@@ -439,6 +441,15 @@ class MemoryCompressor:
         # 4. Select most relevant entries within token budget
         if query:
             result = self.gate.run(query, result)
+
+        # The gate ranks by relevance; a conversation is read in its own order.
+        order = {e.source: i for i, e in enumerate(entries)}
+        result = sorted(result, key=lambda e: order.get(e.source, len(order)))
+
+        # Added last: on an entry the gate dropped, the codes had no legend.
+        if result and self.shorthand.legend:
+            result[0].content = self.shorthand.legend + result[0].content
+            result[0]._invalidate()
 
         return result
 
