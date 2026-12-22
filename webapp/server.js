@@ -15211,6 +15211,27 @@ app.get('/api/search', requireAuth, async (req, res) => {
 
 // Helper function to extract readable text content from HTML
 const UI_NOISE_LINE_RE = /^(?:-\s*)?(?:Uh oh!|Sorry, something went wrong\.?|There was an error while loading\. Please reload this page ?\.?|Loading(?:\.\.\.|…)?|Choose a tag to compare|Learn about vigilant mode ?\.|This (?:tag|commit) was signed with the committer’s verified signature ?\.|Collapse sidebar(?: .*)?)$/;
+// Replacing `<x>…</x>` pairs costs one scan to the end of the page per opening
+// tag that has no closing one, so only the part up to the last closing tag is
+// looked at: 200 KB of unclosed tags held the whole server for seconds.
+function upToLast(text, closeRe) {
+    let end = 0;
+    for (const m of text.matchAll(closeRe)) end = m.index + m[0].length;
+    return [text.slice(0, end), text.slice(end)];
+}
+function stripTags(s) {
+    const end = s.lastIndexOf('>') + 1;
+    return s.slice(0, end).replace(/<[^>]*>/g, ' ') + s.slice(end);
+}
+// The <meta>/<time> tags of a page, each on its own (attributes only).
+function tagPieces(html, name) {
+    return html.split(new RegExp(`(?=<${name}\\b)`, 'i')).filter((p) => p.slice(0, name.length + 1).toLowerCase() === `<${name}`).map((p) => p.slice(0, 4000));
+}
+function firstIn(pieces, re) {
+    for (const p of pieces) { const m = re.exec(p); if (m) return m; }
+    return null;
+}
+
 function extractTextFromHtml(html, maxLength = 5000) {
     if (!html) return '';
     // Ad containers out first (token-declared slots only, balanced-tag scan) so
@@ -15219,21 +15240,24 @@ function extractTextFromHtml(html, maxLength = 5000) {
     try { html = adBlockService.stripAdMarkup(html).html; } catch (_) { /* keep raw */ }
 
     // Remove script and style elements
-    let text = html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, ' ');
-    text = text.replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, ' ');
-    text = text.replace(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, ' ');
-    text = text.replace(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, ' ');
-    text = text.replace(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, ' ');
-    text = text.replace(/<header\b[^<]*(?:(?!<\/header>)<[^<]*)*<\/header>/gi, ' ');
-    text = text.replace(/<!--[\s\S]*?-->/g, ' ');
+    let text = html;
+    const drop = (re, closeRe) => { const [head, rest] = upToLast(text, closeRe); text = head.replace(re, ' ') + rest; };
+    drop(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, /<\/script>/gi);
+    drop(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, /<\/style>/gi);
+    drop(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, /<\/noscript>/gi);
+    drop(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, /<\/nav>/gi);
+    drop(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, /<\/footer>/gi);
+    drop(/<header\b[^<]*(?:(?!<\/header>)<[^<]*)*<\/header>/gi, /<\/header>/gi);
+    drop(/<!--[\s\S]*?-->/g, /-->/g);
 
     // Extract title
-    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const titleMatch = upToLast(html, /<\/title>/gi)[0].match(/<title[^>]*>([^<]+)<\/title>/i);
     const title = titleMatch ? titleMatch[1].trim() : '';
 
     // Extract meta description
-    const metaDescMatch = html.match(/<meta[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i) ||
-                          html.match(/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']description["']/i);
+    const metas = tagPieces(html, 'meta');
+    const metaDescMatch = firstIn(metas, /<meta[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i) ||
+                          firstIn(metas, /<meta[^>]*content=["']([^"']+)["'][^>]*name=["']description["']/i);
     const metaDesc = metaDescMatch ? metaDescMatch[1].trim() : '';
 
     // Extract article content (prioritize article, main, or content divs)
@@ -15241,21 +15265,21 @@ function extractTextFromHtml(html, maxLength = 5000) {
     // browser extractor's rule): a GitHub profile README is an <article> of
     // three lines inside a <main> holding the pinned repositories, and a
     // listing page wraps each card in its own <article>.
-    const textLenOf = (parts) => (parts || []).join(' ').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().length;
-    const articleParts = text.match(/<article[^>]*>([\s\S]*?)<\/article>/gi);
-    const mainParts = text.match(/<main[^>]*>([\s\S]*?)<\/main>/gi);
+    const textLenOf = (parts) => stripTags((parts || []).join(' ')).replace(/\s+/g, ' ').trim().length;
+    const articleParts = upToLast(text, /<\/article>/gi)[0].match(/<article[^>]*>([\s\S]*?)<\/article>/gi);
+    const mainParts = upToLast(text, /<\/main>/gi)[0].match(/<main[^>]*>([\s\S]*?)<\/main>/gi);
     const articleOk = articleParts && (!mainParts || (textLenOf(articleParts) >= 200 && textLenOf(articleParts) >= 0.4 * textLenOf(mainParts)));
     const articleMatch = (articleOk ? articleParts : null) ||
                          mainParts ||
                          articleParts ||
-                         text.match(/<div[^>]*(?:class|id)=["'][^"']*(?:content|article|post|story|body)[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi);
+                         upToLast(text, /<\/div>/gi)[0].match(/<div[^>]*(?:class|id)=["'][^"']*(?:content|article|post|story|body)[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi);
 
     let mainContent = '';
     if (articleMatch && articleMatch.length > 0) {
         mainContent = articleMatch.join(' ');
     } else {
         // Fall back to body content
-        const bodyMatch = text.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+        const bodyMatch = upToLast(text, /<\/body>/gi)[0].match(/<body[^>]*>([\s\S]*?)<\/body>/i);
         mainContent = bodyMatch ? bodyMatch[1] : text;
     }
 
@@ -15266,8 +15290,9 @@ function extractTextFromHtml(html, maxLength = 5000) {
     // (GitHub profile: five of six repository cards lost).
     const pRegex = /<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/gi;
     let pMatch;
-    while ((pMatch = pRegex.exec(mainContent)) !== null) {
-        const pText = pMatch[1].replace(/<[^>]*>/g, ' ').trim();
+    const closedPs = upToLast(mainContent, /<\/p>/gi)[0];   // </p> is optional in HTML
+    while ((pMatch = pRegex.exec(closedPs)) !== null) {
+        const pText = stripTags(pMatch[1]).trim();
         if (pText.length > 50) { // Only include substantial paragraphs
             paragraphs.push(pText);
         }
@@ -15277,8 +15302,9 @@ function extractTextFromHtml(html, maxLength = 5000) {
     const headings = [];
     const hRegex = /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi;
     let hMatch;
-    while ((hMatch = hRegex.exec(mainContent)) !== null) {
-        const hText = hMatch[1].replace(/<[^>]*>/g, ' ').trim();
+    const closedHs = upToLast(mainContent, /<\/h[1-6]>/gi)[0];
+    while ((hMatch = hRegex.exec(closedHs)) !== null) {
+        const hText = stripTags(hMatch[1]).trim();
         if (hText.length > 3) {
             headings.push(hText);
         }
@@ -15296,10 +15322,9 @@ function extractTextFromHtml(html, maxLength = 5000) {
     let listText = '';
     {
         const BLOCK_END = /<\/(?:li|div|p|tr|section|article|h[1-6]|dd|dt|td|th|figcaption|blockquote)>/gi;
-        const flat = mainContent
+        const flat = stripTags(mainContent
             .replace(BLOCK_END, '\n')
-            .replace(/<br\s*\/?>/gi, '\n')
-            .replace(/<[^>]*>/g, ' ');
+            .replace(/<br\s*\/?>/gi, '\n'));
         const seen = new Set();
         const lines = [];
         // Track the joined length incrementally. Re-joining the whole array on
@@ -15563,8 +15588,9 @@ function extractPublishedDate(html) {
         /"dateModified"\s*:\s*"([^"]{8,40})"/i,
         /<time[^>]+datetime=["']([^"']{8,40})["']/i,
     ];
+    const metas = tagPieces(h, 'meta'), times = tagPieces(h, 'time');
     for (const re of pats) {
-        const m = re.exec(h);
+        const m = re.source.startsWith('<meta') ? firstIn(metas, re) : re.source.startsWith('<time') ? firstIn(times, re) : re.exec(h);
         if (!m) continue;
         const iso = normalizeDateString(m[1]);
         if (iso) return iso;
