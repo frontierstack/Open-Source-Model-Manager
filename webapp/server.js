@@ -3458,16 +3458,25 @@ async function removeStaleContainerByName(name) {
 // Port allocation for sglang instances
 const BASE_PORT = 8001;
 
+// A port handed out stays taken while its container is being created: the instance
+// is only registered once it has started (minutes, with Docker's GPU setup), and a
+// second model loaded meanwhile got the same port and failed to start.
+const PORT_HOLD_MS = 5 * 60 * 1000;
+const heldPorts = new Map(); // port -> handed out at
 function allocatePort() {
     // Find the lowest available port starting from BASE_PORT
     const usedPorts = new Set(
         Array.from(modelInstances.values()).map(instance => instance.port)
     );
 
+    const now = Date.now();
+    for (const [p, at] of heldPorts) if (now - at > PORT_HOLD_MS) heldPorts.delete(p);
+
     let port = BASE_PORT;
-    while (usedPorts.has(port)) {
+    while (usedPorts.has(port) || heldPorts.has(port)) {
         port++;
     }
+    heldPorts.set(port, now);
     return port;
 }
 
@@ -5569,7 +5578,8 @@ app.post('/api/models/:modelName/load', requireAuth, async (req, res) => {
         // create path below can rebuild a fresh container.
         const existing = modelInstances.get(modelName);
         if (existing) {
-            if (existing.status === 'running' || existing.status === 'starting') {
+            // 'loading' too: loading again removed a big model's container minutes into its start.
+            if (['running', 'starting', 'loading'].includes(existing.status)) {
                 return res.status(400).json({ error: `Instance for ${modelName} already running` });
             }
             console.log(`[load] dropping stale ${existing.status} entry for ${modelName} before reload`);
