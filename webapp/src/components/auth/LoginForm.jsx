@@ -52,15 +52,16 @@ export function LoginForm({ onRegisterClick }) {
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                minHeight: '100vh',
+                minHeight: { xs: '100dvh', md: '100vh' },
                 backgroundColor: 'background.default'
             }}
         >
             <Paper
                 elevation={3}
                 sx={{
-                    p: 4,
-                    width: '100%',
+                    p: { xs: 3, md: 4 },
+                    mx: { xs: 2, md: 0 },
+                    width: { xs: 'calc(100% - 32px)', md: '100%' },
                     maxWidth: 400,
                     display: 'flex',
                     flexDirection: 'column',
@@ -84,6 +85,8 @@ export function LoginForm({ onRegisterClick }) {
                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                         <TextField
                             label="Username"
+                            autoComplete="username"
+                            inputProps={{ autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false }}
                             variant="outlined"
                             fullWidth
                             value={username}
@@ -95,6 +98,7 @@ export function LoginForm({ onRegisterClick }) {
                         <TextField
                             label="Password"
                             type="password"
+                            autoComplete="current-password"
                             variant="outlined"
                             fullWidth
                             value={password}

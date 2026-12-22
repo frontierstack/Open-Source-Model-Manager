@@ -867,7 +867,7 @@ export default function AppsPanel({
 }) {
     const externalApps = apps.filter((a) => !a.integrated);
     return (
-        <div className="flex flex-col gap-4">
+        <div className="ms-touch flex flex-col gap-4">
             {/* Admin: internal/private network access toggle (SSRF safeguard) */}
             <NetworkAccessCard />
             <TorRoutingCard />

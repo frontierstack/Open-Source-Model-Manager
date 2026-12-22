@@ -29,6 +29,7 @@ import { BookOpen as LucideBookOpen } from 'lucide-react';
 import { ContentCopyIcon, VisibilityOffIcon, VisibilityIcon, CheckCircleIcon, WarningIcon } from './Icons';
 import { compactTableSx } from './shared/tableSx';
 import { useKept } from './shared/useKept';
+import useBackClose from './shared/useBackClose';
 import { getApiCode } from './docs/apiCode';
 
 // Docs tab: section list, one open section, the API code builder and System reset.
@@ -46,15 +47,15 @@ const docSectionHeaderSx = {
     display: 'flex',
     alignItems: 'center',
     gap: 1.5,
-    px: 2.5,
-    py: 2,
+    px: { xs: 1.75, md: 2.5 },
+    py: { xs: 1.25, md: 2 },
     bgcolor: 'var(--bg-elevated)',
     borderBottom: '1px solid var(--border-primary)',
     borderLeft: '3px solid var(--accent-primary)',
 };
 const docSectionBodySx = {
-    px: 2.5,
-    py: 2.5,
+    px: { xs: 1.5, md: 2.5 },
+    py: { xs: 1.5, md: 2.5 },
     color: 'var(--text-primary)',
 };
 // Left-rail nav — vertical pill list. Active item gets accent border-left
@@ -137,6 +138,8 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
         [activeDocSection, baseUrl, apiBuilderEndpoint, apiBuilderLang, apiBuilderAuthType]
     );
 
+    useBackClose(isMobile && resetDialogOpen, () => setResetDialogOpen(false));
+
     const handleSystemReset = () => {
         if (!resetChecked || resetConfirmation !== 'RESET') {
             showSnackbar('Please confirm by checking the box and typing "RESET"', 'error');
@@ -174,7 +177,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                 Apps, My Models). The accordions below
                 inherit theme via Phase 3 MUI overrides. */}
             <div
-                className="flex items-center gap-3 rounded-xl border px-4 py-3"
+                className="ms-pagehead flex items-center gap-3 rounded-xl border px-4 py-3"
                 style={{
                     backgroundColor: 'var(--surface-primary)',
                     borderColor: 'var(--border-primary)',
@@ -196,9 +199,17 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                 </div>
             </div>
         <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 2.5, alignItems: 'flex-start' }}>
+            {isMobile && (
+                <label className="mpick">
+                    <span>Section</span>
+                    <select value={activeDocSection} onChange={(e) => { setActiveDocSection(e.target.value); window.scrollTo(0, 0); }}>
+                        {DOC_SECTIONS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+                    </select>
+                </label>
+            )}
             {/* Left rail — section list. Sticky on desktop so the
                 nav stays visible while the user reads a section. */}
-            <Box
+            {!isMobile && <Box
                 component="nav"
                 aria-label="Documentation sections"
                 sx={{
@@ -229,7 +240,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                         </Box>
                     );
                 })}
-            </Box>
+            </Box>}
 
             {/* Section pane — only the active section renders
                 below; everything else is unmounted. */}
@@ -622,7 +633,9 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                             borderRadius: 1,
                             position: 'relative',
                         }}>
-                            <IconButton
+                            {isMobile ? (
+                                <Button fullWidth variant="contained" startIcon={<ContentCopyIcon />} onClick={() => copyToClipboard(apiCode)} sx={{ mb: 1.5 }}>Copy code</Button>
+                            ) : <IconButton
                                 size="small"
                                 sx={{
                                     position: 'absolute', top: 8, right: 8,
@@ -635,14 +648,14 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                 onClick={() => copyToClipboard(apiCode)}
                             >
                                 <ContentCopyIcon sx={{ fontSize: 16 }} />
-                            </IconButton>
+                            </IconButton>}
                             <pre style={{
                                 margin: 0,
                                 color: 'var(--accent-primary)',
                                 fontSize: '0.75rem',
                                 fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
                                 overflow: 'auto',
-                                paddingRight: 40,
+                                paddingRight: isMobile ? 0 : 40,
                             }}>
                                 {apiCode}
                             </pre>

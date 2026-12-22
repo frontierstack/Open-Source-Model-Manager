@@ -25,6 +25,10 @@ import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
 import AppsPanel from './AppsPanel';
 import { ExpandMoreIcon, SearchIcon, ClearIcon } from './Icons';
+import ToolList from './ToolList';
+import MobileMore from './shared/MobileMore';
+import { okJson } from './shared/http';
+import useBackClose from './shared/useBackClose';
 import { useKept } from './shared/useKept';
 
 // Apps tab (admin): network settings (AppsPanel) and the tools library.
@@ -106,13 +110,34 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
         fetch(`/api/skills/${skillId}`, {
             method: 'DELETE',
         })
-            .then(res => res.json())
+            .then(okJson)
             .then(data => {
                 showSnackbar(data.message || 'Skill deleted successfully', 'success');
                 fetchSkills();
             })
-            .catch(error => showSnackbar('Failed to delete skill', 'error'));
+            .catch(error => showSnackbar(`Failed to delete skill: ${error.message}`, 'error'));
     };
+
+    const toggleTool = (skill, enabled) => {
+        fetch(`/api/skills/${skill.id}`, {
+            credentials: 'include',
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...skill, enabled })
+        })
+            .then(okJson)
+            .then(() => {
+                showSnackbar(`Tool ${enabled ? 'enabled' : 'disabled'}`, 'success');
+                fetchSkills();
+            })
+            .catch(error => showSnackbar(`Failed to update tool: ${error.message}`, 'error'));
+    };
+    const editTool = (skill) => {
+        setEditingSkill(skill);
+        setSkillFormData({ systemPrompt: '', ...skill });
+        setSkillDialogOpen(true);
+    };
+    useBackClose(isMobile && skillDialogOpen, () => { setSkillDialogOpen(false); setEditingSkill(null); });
 
     return (
         <>
@@ -236,13 +261,14 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                                             ),
                                                             endAdornment: toolsSearchQuery ? (
                                                                 <InputAdornment position="end">
-                                                                    <IconButton size="small" onClick={() => setToolsSearchQuery('')}>
+                                                                    <IconButton size="small" aria-label="Clear search" onClick={() => setToolsSearchQuery('')}>
                                                                         <ClearIcon fontSize="small" />
                                                                     </IconButton>
                                                                 </InputAdornment>
                                                             ) : null
                                                         }}
                                                     />
+                                                    <MobileMore isMobile={isMobile} label="Filters">
                                                     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
                                                         <ToggleButtonGroup
                                                             value={toolsEnabledFilter}
@@ -290,10 +316,13 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                                             </Box>
                                                         )}
                                                     </Box>
+                                                    </MobileMore>
                                                 </Box>
 
                                                 {filteredTools.length === 0 ? (
                                                     <Alert severity="info">No tools match the current filters.</Alert>
+                                                ) : isMobile ? (
+                                                    <ToolList tools={filteredTools} originOf={toolOrigin} onToggle={toggleTool} onEdit={editTool} onDelete={handleDeleteSkill} />
                                                 ) : (
                                                     <Box sx={{ maxHeight: 600, overflow: 'auto', pr: 0.5 }}>
                                                         <Grid container spacing={1.5}>
@@ -320,20 +349,7 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                                                                 </Box>
                                                                                 <Switch
                                                                                     checked={isEnabled}
-                                                                                    onChange={(e) => {
-                                                                                        fetch(`/api/skills/${skill.id}`, {
-                                                                                            credentials: 'include',
-                                                                                            method: 'PUT',
-                                                                                            headers: { 'Content-Type': 'application/json' },
-                                                                                            body: JSON.stringify({ ...skill, enabled: e.target.checked })
-                                                                                        })
-                                                                                            .then(res => res.json())
-                                                                                            .then(() => {
-                                                                                                showSnackbar(`Tool ${e.target.checked ? 'enabled' : 'disabled'}`, 'success');
-                                                                                                fetchSkills();
-                                                                                            })
-                                                                                            .catch(error => showSnackbar(`Failed to update tool: ${error.message}`, 'error'));
-                                                                                    }}
+                                                                                    onChange={(e) => toggleTool(skill, e.target.checked)}
                                                                                     size="small"
                                                                                 />
                                                                             </Box>
@@ -347,11 +363,7 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                                                         <CardActions sx={{ pt: 0, px: 1 }}>
                                                                             <Button
                                                                                 size="small"
-                                                                                onClick={() => {
-                                                                                    setEditingSkill(skill);
-                                                                                    setSkillFormData({ systemPrompt: '', ...skill });
-                                                                                    setSkillDialogOpen(true);
-                                                                                }}
+                                                                                onClick={() => editTool(skill)}
                                                                                 sx={{
                                                                                     color: 'var(--accent-primary)',
                                                                                     '&:hover': { bgcolor: 'var(--accent-muted)' },

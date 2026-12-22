@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { usePreferencesStore, PREFERENCES_OPTIONS } from '../stores/usePreferencesStore';
+import Drawer from '@mui/material/Drawer';
+import useMediaQuery from '@mui/material/useMediaQuery';
+import useBackClose, { PHONE_QUERY, isPhoneWidth } from './shared/useBackClose';
 
 // Theme display order + label.
 const THEME_META = [
@@ -47,12 +50,13 @@ export default function ThemePicker() {
     const setAccent = usePreferencesStore((s) => s.setAccent);
 
     const [open, setOpen] = useState(false);
+    const phone = useMediaQuery(PHONE_QUERY);
     const popRef = useRef(null);
     const btnRef = useRef(null);
 
     // Close on outside click
     useEffect(() => {
-        if (!open) return;
+        if (!open || isPhoneWidth()) return;
         function onDoc(e) {
             if (!popRef.current || !btnRef.current) return;
             if (popRef.current.contains(e.target) || btnRef.current.contains(e.target)) return;
@@ -61,6 +65,8 @@ export default function ThemePicker() {
         document.addEventListener('mousedown', onDoc);
         return () => document.removeEventListener('mousedown', onDoc);
     }, [open]);
+
+    useBackClose(open, () => setOpen(false));
 
     const currentMeta = THEME_META.find((t) => t.id === theme) || THEME_META[0];
 
@@ -94,7 +100,28 @@ export default function ThemePicker() {
                 <svg className="hidden sm:block h-3 w-3 opacity-60" viewBox="0 0 20 20" fill="currentColor"><path d="M5.516 7.548a.75.75 0 011.06 0L10 10.972l3.424-3.424a.75.75 0 111.06 1.06l-3.954 3.954a.75.75 0 01-1.06 0L5.516 8.608a.75.75 0 010-1.06z"/></svg>
             </button>
 
-            {open && (
+            {phone && (
+                <Drawer anchor="bottom" open={open} onClose={() => setOpen(false)} PaperProps={{ className: 'msheet', role: 'dialog', 'aria-label': 'Theme and accent' }}>
+                    <div className="msheet__grip" aria-hidden="true" />
+                    <h2 className="msheet__title">Theme</h2>
+                    <div className="msheet__body">
+                        <div className="mtheme" role="radiogroup" aria-label="Theme">
+                            {THEME_META.map((t) => (
+                                <button key={t.id} type="button" role="radio" aria-checked={theme === t.id} onClick={() => setTheme(t.id)}><i style={{ background: t.dot }} />{t.label}</button>
+                            ))}
+                        </div>
+                        <h3 className="mtheme__label">Accent</h3>
+                        <div className="maccent" role="radiogroup" aria-label="Accent">
+                            {ACCENT_META.map((a) => (
+                                <button key={a.id} type="button" role="radio" aria-checked={accent === a.id} aria-label={`accent ${a.id}`} onClick={() => setAccent(a.id)}><i style={{ background: a.swatch }} /></button>
+                            ))}
+                        </div>
+                        <p className="msheet__facts">Synced with the chat app through your account.</p>
+                    </div>
+                </Drawer>
+            )}
+
+            {open && !phone && (
                 <div
                     ref={popRef}
                     role="menu"

@@ -8,10 +8,13 @@ import {
     Pause as PauseIcon,
     Play as PlayIcon,
     Plus as PlusIcon,
+    ChevronLeft,
     History as HistoryIcon,
     FlaskConical as TestIcon,
 } from 'lucide-react';
+import useMediaQuery from '@mui/material/useMediaQuery';
 import MemoryStats from './MemoryStats';
+import useBackClose, { PHONE_QUERY } from './shared/useBackClose';
 
 // Memory tab — CORE MEMORY: one living memory per THEME of work (research,
 // coding, data analysis, documents, media, security analysis, automations).
@@ -101,6 +104,7 @@ function renderSteps(steps) {
 }
 
 export default function MemoryPanel() {
+    const isPhone = useMediaQuery(PHONE_QUERY);
     const [memories, setMemories] = React.useState([]);
     const [themes, setThemes] = React.useState([]);
     const [isAdmin, setIsAdmin] = React.useState(false);
@@ -275,14 +279,29 @@ export default function MemoryPanel() {
         } catch (e) { setTestResult({ error: e.message }); } finally { setTesting(false); }
     };
 
+    const refreshAll = () => { loadMemories(); setStatsKey((k) => k + 1); };
+    const showDetail = isPhone && view !== 'stats' && !!selected;
+    useBackClose(showDetail, () => setSelectedKey(null));
+    React.useEffect(() => { if (showDetail) window.scrollTo(0, 0); }, [showDetail]);
+
     const ownCount = rows.filter((r) => !r.ownerName && r.rec).length;
     const rec = selected?.rec || null;
     const stats = rec?.stats || null;
     const notesDirty = (notes || '') !== (rec?.notes || '');
 
     return (
-        <div className="flex flex-col" style={{ color: 'var(--text-primary)', height: 'calc(100vh - 140px)', minHeight: '460px' }}>
+        <div className="ms-touch flex flex-col" style={{ color: 'var(--text-primary)', ...(isPhone ? {} : { height: 'calc(100vh - 140px)', minHeight: '460px' }) }}>
             {/* Header */}
+            {isPhone ? !showDetail && (
+                <div className="mmem__head">
+                    <div className="mseg" role="tablist" aria-label="Core memory">
+                        {[['themes', 'Themes'], ['stats', 'Stats']].map(([k, l]) => (
+                            <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setView(k)}>{l}</button>
+                        ))}
+                    </div>
+                    <button type="button" className="mmem__icon" aria-label="Refresh" onClick={refreshAll}><RefreshIcon size={18} className={loading ? 'animate-spin' : ''} /></button>
+                </div>
+            ) : (
             <div className="flex flex-col items-stretch gap-3 px-1 pb-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex items-start gap-3">
                     <span className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg" style={{ backgroundColor: 'var(--accent-muted)', color: 'var(--accent-primary)' }}>
@@ -311,7 +330,7 @@ export default function MemoryPanel() {
                         ))}
                     </div>
                     <button
-                        type="button" onClick={() => { loadMemories(); setStatsKey((k) => k + 1); }} title="Refresh"
+                        type="button" onClick={refreshAll} title="Refresh"
                         className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition"
                         style={{ color: 'var(--text-secondary)', border: '1px solid var(--border-primary)' }}
                     >
@@ -328,6 +347,7 @@ export default function MemoryPanel() {
                     )}
                 </div>
             </div>
+            )}
 
             {error && (
                 <div className="mb-3 rounded-md border px-3 py-2 text-sm" style={{ borderColor: '#ef444455', backgroundColor: '#ef44441a', color: '#ef4444' }}>
@@ -338,7 +358,7 @@ export default function MemoryPanel() {
             {view === 'stats' ? <MemoryStats key={statsKey} /> : (
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">
                 {/* Theme list */}
-                <div className="flex min-h-0 flex-col rounded-lg border" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-secondary)' }}>
+                {!showDetail && <div className="flex min-h-0 flex-col rounded-lg border" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-secondary)' }}>
                     <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
                         {loading ? (
                             <div className="flex items-center gap-2 p-3 text-sm" style={{ color: 'var(--text-tertiary)' }}>
@@ -442,10 +462,13 @@ export default function MemoryPanel() {
                             </div>
                         )}
                     </div>
-                </div>
+                </div>}
+
+                {isPhone && !showDetail && ownCount > 0 && <button type="button" className="mmem__clear" onClick={clearAll}>Clear all core memories</button>}
 
                 {/* Detail */}
-                <div className="min-h-0 overflow-y-auto rounded-lg border p-4" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-secondary)' }}>
+                {isPhone && showDetail && <button type="button" className="mmem__back" onClick={() => setSelectedKey(null)}><ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" /> All themes</button>}
+                {(!isPhone || showDetail) && <div className="min-h-0 overflow-y-auto rounded-lg border p-4" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-secondary)' }}>
                     {!selected ? (
                         <div className="flex h-full flex-col items-center justify-center gap-2 text-sm" style={{ color: 'var(--text-tertiary)' }}>
                             <div>Select a theme to see its core memory.</div>
@@ -640,7 +663,7 @@ export default function MemoryPanel() {
                             </Section>
                         </>
                     )}
-                </div>
+                </div>}
             </div>
             )}
         </div>
