@@ -633,8 +633,9 @@ const docker = new Docker({ socketPath: '/var/run/docker.sock' });
 // Timing-safe string comparison to prevent timing attacks on API keys
 function timingSafeCompare(a, b) {
     if (typeof a !== 'string' || typeof b !== 'string') return false;
-    if (a.length !== b.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+    const x = Buffer.from(a), y = Buffer.from(b);
+    // Byte lengths: equal character counts can differ in bytes, which throws.
+    return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
 // Admin-controlled (Apps tab) switch: when true, the SSRF private-network block
@@ -678,12 +679,11 @@ function urlBlockReason(urlString) {
     // apply; private LAN / loopback / docker-host are permitted.
     if (allowInternalNetwork()) return null;
     if (['localhost', '127.0.0.1', '::1', '0.0.0.0', 'host.docker.internal'].includes(hostname)) return PRIVATE_URL_MSG;
-    if (parts.length === 4 && parts.every(p => !isNaN(p))) {
-        if (parts[0] === 10) return PRIVATE_URL_MSG; // 10.0.0.0/8
-        if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return PRIVATE_URL_MSG; // 172.16.0.0/12
-        if (parts[0] === 192 && parts[1] === 168) return PRIVATE_URL_MSG; // 192.168.0.0/16
-        if (parts[0] === 0) return PRIVATE_URL_MSG; // 0.0.0.0/8
-    }
+    // The sandbox proxy's rules, so both doors agree: all of 127/8 and 100.64/10,
+    // IPv6 (which arrives in brackets), container names ("webapp"), .local & co.
+    const { isPrivateOrLocalIp, isInternalLookingHost } = require('./services/egressProxy');
+    const bare = hostname.replace(/^\[|\]$/g, '');
+    if (require('net').isIP(bare) ? isPrivateOrLocalIp(bare) : isInternalLookingHost(bare.replace(/\.$/, ''))) return PRIVATE_URL_MSG;
     return null;
 }
 
@@ -721,7 +721,10 @@ function isValidModelName(modelName) {
     if (modelName.includes('..') || modelName.startsWith('/') || modelName.startsWith('\\')) return false;
     // Ensure resolved path stays within /models
     const resolved = path.resolve('/models', modelName);
-    return resolved.startsWith('/models/');
+    if (!resolved.startsWith('/models/')) return false;
+    // Dot folders there are ours (.modelserver, .strata-data), never models:
+    // DELETE /api/models/.modelserver erased every account, key and chat.
+    return !resolved.split('/').some(part => part.startsWith('.'));
 }
 
 const engineRouter = require('./services/engineRouter');
@@ -2919,15 +2922,25 @@ async function syncModelInstances() {
 // for up to 30 s and chat requests in that window hit EAI_AGAIN on a
 // now-unresolvable hostname. A subscribed event stream fires within ms.
 let dockerEventStream = null;
+let dockerEventRetry = null;
+let dockerEventsDown = false;
+// One retry at a time: a dropped stream reports both 'error' and 'close', and
+// after a Docker restart the first attempts fail until it is back.
+function retryDockerEvents() {
+    dockerEventStream = null;
+    if (dockerEventRetry) return;
+    dockerEventRetry = setTimeout(() => { dockerEventRetry = null; startDockerEventListener(); }, 5000);
+    dockerEventRetry.unref();
+}
 async function startDockerEventListener() {
     if (dockerEventStream) return;
     try {
         dockerEventStream = await docker.getEvents({
             filters: { type: ['container'], event: ['die', 'oom', 'kill'] }
         });
-        dockerEventStream.on('data', (chunk) => {
+        const onEvent = (line) => {
             let evt;
-            try { evt = JSON.parse(chunk.toString()); } catch { return; }
+            try { evt = JSON.parse(line); } catch { return; }
             const name = evt?.Actor?.Attributes?.name;
             if (!name) return;
             // Find a tracked instance by container name or id.
@@ -2962,20 +2975,26 @@ async function startDockerEventListener() {
                 message: `[${matchedModel}] Container ${action}${exitCode !== undefined ? ` (exit ${exitCode})` : ''}`,
                 level: 'error'
             });
+        };
+        // One JSON object per line; a kill and its die arrive in one chunk.
+        let pending = '';
+        dockerEventStream.setEncoding('utf8');
+        dockerEventStream.on('data', (chunk) => {
+            const lines = (pending + chunk).split('\n');
+            pending = lines.pop();
+            for (const line of lines) if (line.trim()) onEvent(line);
         });
         dockerEventStream.on('error', (err) => {
             console.error('[DockerEvents] stream error:', err.message);
-            dockerEventStream = null;
-            setTimeout(startDockerEventListener, 5000);
+            retryDockerEvents();
         });
-        dockerEventStream.on('close', () => {
-            dockerEventStream = null;
-            setTimeout(startDockerEventListener, 5000);
-        });
+        dockerEventStream.on('close', retryDockerEvents);
+        dockerEventsDown = false;
         console.log('[DockerEvents] subscribed to container die/oom/kill events');
     } catch (err) {
-        console.error('[DockerEvents] failed to subscribe:', err.message);
-        dockerEventStream = null;
+        if (!dockerEventsDown) console.error('[DockerEvents] failed to subscribe, retrying:', err.message);
+        dockerEventsDown = true;
+        retryDockerEvents();
     }
 }
 
@@ -3077,7 +3096,7 @@ async function pruneMissingRoleModels(reason) {
 
 async function saveSystemSettings() {
     const settings = { allowInternalNetwork: allowInternalNetworkFlag, uploadMaxMb: uploadMaxMbSetting, modelRoles: systemModelRoles, ...webRouteSettingsJson() };
-    await fs.writeFile(SYSTEM_SETTINGS_FILE, JSON.stringify(settings, null, 2));
+    await safeWriteFile(SYSTEM_SETTINGS_FILE, JSON.stringify(settings, null, 2));
     return settings;
 }
 const AGENTS_FILE = path.join(DATA_DIR, 'agents.json');
@@ -3193,7 +3212,7 @@ async function loadModelConfigs() {
 
 async function saveModelConfigs(configs) {
     await ensureDataDir();
-    await fs.writeFile(MODEL_CONFIGS_FILE, JSON.stringify(configs, null, 2));
+    await safeWriteFile(MODEL_CONFIGS_FILE, JSON.stringify(configs, null, 2));
 }
 
 // ============================================================================
@@ -3219,11 +3238,23 @@ async function loadAgents() {
     }
 }
 
+// Save a cached store. The saved value becomes the cached one BEFORE the write:
+// dropping the cache afterwards made a request that overlapped it start from
+// the file's older copy, and its own save then undid this one.
+async function saveCached(cacheKey, file, value) {
+    dataCache[cacheKey].data = value;
+    dataCache[cacheKey].timestamp = Date.now();
+    try {
+        await ensureDataDir();
+        await safeWriteFile(file, JSON.stringify(value, null, 2));
+    } catch (e) {
+        invalidateCache(cacheKey);
+        throw e;
+    }
+}
+
 async function saveAgents(agents) {
-    await ensureDataDir();
-    await fs.writeFile(AGENTS_FILE, JSON.stringify(agents, null, 2));
-    // Invalidate cache on write
-    invalidateCache('agents');
+    await saveCached('agents', AGENTS_FILE, agents);
 }
 
 async function loadSkills() {
@@ -3246,42 +3277,16 @@ async function loadSkills() {
 }
 
 async function saveSkills(skills) {
-    await ensureDataDir();
-    await fs.writeFile(SKILLS_FILE, JSON.stringify(skills, null, 2));
-    // Invalidate cache on write
-    invalidateCache('skills');
+    await saveCached('skills', SKILLS_FILE, skills);
 }
 
 // --- Automation workflows (definitions) — same flat-JSON + 5-min cache pattern as skills ---
-// Write one of the automation stores: temp + rename (a reader or a restart
-// mid-write must never see half a file), one write at a time per file, and the
-// saved array stays the cached one, so requests that overlap a write change the
-// same list instead of reloading an older copy and dropping each other's edit.
-const cachedStoreWrites = new Map();
-async function saveCachedStore(cacheKey, file, items) {
-    dataCache[cacheKey].data = items;
-    dataCache[cacheKey].timestamp = Date.now();
-    const run = (cachedStoreWrites.get(file) || Promise.resolve()).then(async () => {
-        await ensureDataDir();
-        const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-        try {
-            await fs.writeFile(tmp, JSON.stringify(items, null, 2));
-            await fs.rename(tmp, file);
-        } catch (e) {
-            await fs.unlink(tmp).catch(() => {});
-            throw e;
-        }
-    });
-    cachedStoreWrites.set(file, run.catch(() => {}));
-    try { await run; } catch (e) { invalidateCache(cacheKey); throw e; }
-}
-
 let workflowsLoading = null;
 async function loadWorkflows() {
     if (isCacheValid('workflows')) {
         return dataCache.workflows.data;
     }
-    // Concurrent loads share one array (see saveCachedStore).
+    // Concurrent loads share one array (see saveCached).
     workflowsLoading = workflowsLoading || (async () => {
         try {
             const data = await fs.readFile(WORKFLOWS_FILE, 'utf8');
@@ -3306,7 +3311,7 @@ async function loadWorkflows() {
 }
 
 async function saveWorkflows(workflows) {
-    await saveCachedStore('workflows', WORKFLOWS_FILE, workflows);
+    await saveCached('workflows', WORKFLOWS_FILE, workflows);
 }
 
 // --- User-authored node-types (triggers / gates / connectors building blocks) ---
@@ -3328,7 +3333,7 @@ async function loadNodeTypes() {
 }
 
 async function saveNodeTypes(nodeTypes) {
-    await saveCachedStore('nodeTypes', NODE_TYPES_FILE, nodeTypes);
+    await saveCached('nodeTypes', NODE_TYPES_FILE, nodeTypes);
 }
 
 async function loadChips() {
@@ -3346,7 +3351,7 @@ async function loadChips() {
     }
 }
 async function saveChips(chips) {
-    await saveCachedStore('chips', CHIPS_FILE, chips);
+    await saveCached('chips', CHIPS_FILE, chips);
 }
 // Coerce a (user- or model-supplied) chip definition into a safe, stored shape.
 const CHIP_TYPES = ['value', 'multiline', 'choice', 'toggle', 'number'];
@@ -3404,10 +3409,7 @@ async function loadTasks() {
 }
 
 async function saveTasks(tasks) {
-    await ensureDataDir();
-    await fs.writeFile(TASKS_FILE, JSON.stringify(tasks, null, 2));
-    // Invalidate cache on write
-    invalidateCache('tasks');
+    await saveCached('tasks', TASKS_FILE, tasks);
 }
 
 async function loadAgentPermissions() {
@@ -3444,10 +3446,7 @@ async function loadAgentPermissions() {
 }
 
 async function saveAgentPermissions(permissions) {
-    await ensureDataDir();
-    await fs.writeFile(AGENT_PERMISSIONS_FILE, JSON.stringify(permissions, null, 2));
-    // Invalidate cache on write
-    invalidateCache('agentPermissions');
+    await saveCached('agentPermissions', AGENT_PERMISSIONS_FILE, permissions);
 }
 
 // Remove any container (running, exited, dead) that holds the given name.
@@ -3476,16 +3475,25 @@ async function removeStaleContainerByName(name) {
 // Port allocation for sglang instances
 const BASE_PORT = 8001;
 
+// A port handed out stays taken while its container is being created: the instance
+// is only registered once it has started (minutes, with Docker's GPU setup), and a
+// second model loaded meanwhile got the same port and failed to start.
+const PORT_HOLD_MS = 5 * 60 * 1000;
+const heldPorts = new Map(); // port -> handed out at
 function allocatePort() {
     // Find the lowest available port starting from BASE_PORT
     const usedPorts = new Set(
         Array.from(modelInstances.values()).map(instance => instance.port)
     );
 
+    const now = Date.now();
+    for (const [p, at] of heldPorts) if (now - at > PORT_HOLD_MS) heldPorts.delete(p);
+
     let port = BASE_PORT;
-    while (usedPorts.has(port)) {
+    while (usedPorts.has(port) || heldPorts.has(port)) {
         port++;
     }
+    heldPorts.set(port, now);
     return port;
 }
 
@@ -3521,6 +3529,20 @@ const sessionStore = new FileStore({
     secret: SESSION_SECRET,
     reapInterval: 3600  // Set to 1 hour but we'll immediately clear it
 });
+
+// The store decrypts inside a file callback where nothing can catch: a session
+// file written with another secret, or left empty by a full disk, threw there
+// and left that browser's every request hanging until its cookie was deleted.
+// An unreadable session is no session: 'null' decodes to an expired one.
+if (sessionStore.options && sessionStore.options.kruptein) {
+    const store = sessionStore.options.kruptein;
+    const decrypt = store.get.bind(store);
+    store.get = (secret, data, cb) => {
+        let plain = null;
+        try { decrypt(secret, data, (err, pt) => { plain = err ? null : pt; }); } catch (_) { /* not one of ours */ }
+        cb(null, plain == null ? 'null' : plain);
+    };
+}
 
 // CRITICAL: Stop the automatic cleanup interval to prevent crashes from corrupted sessions
 // The reapIntervalObject contains the setInterval timer that causes crashes
@@ -3568,12 +3590,59 @@ if (originalReap) {
     };
 }
 
+// The store derives an scrypt key for every read and every write, on this
+// thread: about 30 ms to open a session and 60 ms to touch it, for EVERY request
+// of a signed-in browser, during which no other request or token stream moved.
+// Keep the opened session for as long as its file is unchanged (logout and
+// expiry still work: a deleted or rewritten file misses), and stamp the last
+// access every ten minutes instead of every request; sessions live 7 days.
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_TOUCH_MS = 10 * 60 * 1000;
+const openSessions = new Map(); // session id -> { json, mtimeMs, lastAccess }
+const readSession = sessionStore.get;
+sessionStore.get = function (sessionId, callback) {
+    fsSync.stat(path.join(SESSION_DIR, `${sessionId}.json`), (statErr, st) => {
+        const mtimeMs = statErr ? null : st.mtimeMs;
+        const hit = openSessions.get(sessionId);
+        if (hit && hit.mtimeMs === mtimeMs && Date.now() - hit.lastAccess < SESSION_TTL_MS) {
+            return callback(null, JSON.parse(hit.json));
+        }
+        openSessions.delete(sessionId);
+        readSession.call(this, sessionId, (err, session) => {
+            if (!err && session && mtimeMs !== null) {
+                if (openSessions.size > 1000) openSessions.clear();
+                openSessions.set(sessionId, { json: JSON.stringify(session), mtimeMs, lastAccess: session.__lastAccess || Date.now() });
+            }
+            callback(err, session);
+        });
+    });
+};
+
+// Nothing removes expired session files (the store's own cleanup is stopped
+// above). A live session's file is rewritten at least every ten minutes it is
+// used, so one untouched for longer than a session lasts is certainly expired.
+async function removeExpiredSessionFiles() {
+    for (const name of await fs.readdir(SESSION_DIR).catch(() => [])) {
+        if (!name.endsWith('.json')) continue;
+        const file = path.join(SESSION_DIR, name);
+        const st = await fs.stat(file).catch(() => null);
+        if (st && Date.now() - st.mtimeMs > SESSION_TTL_MS + 24 * 60 * 60 * 1000) await fs.unlink(file).catch(() => {});
+    }
+}
+setTimeout(removeExpiredSessionFiles, 60 * 1000).unref();
+setInterval(removeExpiredSessionFiles, 24 * 60 * 60 * 1000).unref();
+
 // Override touch() to handle missing session files gracefully.
 // When a session cookie references a file that was deleted (reap, manual cleanup),
 // the default touch() throws ENOENT which bubbles up as a request error.
 const originalTouch = sessionStore.touch;
 if (originalTouch) {
     sessionStore.touch = function(sessionId, session, callback) {
+        const open = openSessions.get(sessionId);
+        if (open && Date.now() - open.lastAccess < SESSION_TOUCH_MS) {
+            if (callback) callback();
+            return;
+        }
         originalTouch.call(this, sessionId, session, function(err) {
             if (err && err.code === 'ENOENT') {
                 // Session file gone — treat as expired, not a crash
@@ -3624,7 +3693,26 @@ function rebuildJsonBodyParser() {
     jsonBodyParser = express.json({ limit: limitBytes });
 }
 rebuildJsonBodyParser();
-app.use((req, res, next) => jsonBodyParser(req, res, next));
+// That limit is over a gigabyte and this runs before any route checks who is
+// calling, so an anonymous request could make the server hold and parse it.
+// Bodies past the small limit need a signed-in session or a valid API key.
+const ANON_JSON_BYTES = 8 * 1024 * 1024;
+const anonJsonBodyParser = express.json({ limit: ANON_JSON_BYTES });
+async function knownCaller(req) {
+    if (req.isAuthenticated && req.isAuthenticated()) return true;
+    const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+    const key = bearer ? bearer[1] : req.headers['x-api-key'];
+    if (!key) return false;
+    const match = (await loadApiKeys()).find(k => k.active && timingSafeCompare(k.key, key));
+    if (!match) return false;
+    return bearer ? match.bearerOnly === true : timingSafeCompare(match.secret, req.headers['x-api-secret']);
+}
+app.use((req, res, next) => {
+    if (Number(req.headers['content-length']) <= ANON_JSON_BYTES) return jsonBodyParser(req, res, next);
+    if (req.headers['content-length'] === undefined && req.headers['transfer-encoding'] === undefined) return next();
+    knownCaller(req).catch(() => false)
+        .then(known => (known ? jsonBodyParser : anonJsonBodyParser)(req, res, next));
+});
 
 // CSRF defense-in-depth for cookie-authenticated requests.
 // A cross-site page can make the browser send our session cookie on a
@@ -3660,6 +3748,30 @@ app.use((req, res, next) => {
     return next();
 });
 
+// The few JSON answers that grow large (the tool catalog is 700 KB, a long chat
+// several MB) go out gzipped, compressed off the main thread. Named routes only:
+// streams, polls and file downloads never pass through here.
+const GZIP_JSON_RE = /^\/api\/(skills|system-prompts|logs|memories|memories\/stats|conversations(\/[\w-]+)?)\/?$/;
+const GZIP_JSON_MIN = 16 * 1024;
+app.use((req, res, next) => {
+    if (req.method !== 'GET' || !GZIP_JSON_RE.test(req.path)) return next();
+    res.vary('Accept-Encoding');
+    if (!req.acceptsEncodings('gzip')) return next();
+    const sendJson = res.json;
+    res.json = function (value) {
+        res.json = sendJson;
+        const text = res.statusCode === 200 ? JSON.stringify(value) : undefined;
+        if (text === undefined || text.length < GZIP_JSON_MIN) return sendJson.call(res, value);
+        require('zlib').gzip(text, { level: 5 }, (err, body) => {
+            if (res.headersSent || res.destroyed) return;
+            if (err) return sendJson.call(res, value);
+            res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip' }).send(body);
+        });
+        return res;
+    };
+    next();
+});
+
 // index.html is rendered (not statically served) so we can stamp the
 // per-request CSP nonce onto the inline bootstrap <script>. Cached in memory
 // after first read — a frontend rebuild restarts the webapp container, so the
@@ -3686,12 +3798,15 @@ app.get(['/', '/index.html'], async (req, res) => {
     }
 });
 
+// A build names its bundle after its content, so that URL never changes meaning
+// and a browser may keep it; anything else is checked on every load.
+const assetCacheControl = (req, filePath) => (/\.[0-9a-f]{16,}\.(js|mjs|css)$/.test(filePath)
+    ? 'public, max-age=31536000, immutable' : 'no-cache, must-revalidate');
+app.use(require('./services/staticAssets').compressedAssets(path.join(__dirname, 'public'), assetCacheControl));
 app.use(express.static(path.join(__dirname, 'public'), {
     index: false,  // index.html is served by the nonce-injecting route above
     setHeaders: (res, filePath) => {
-        if (filePath.endsWith('.js') || filePath.endsWith('.css')) {
-            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-        }
+        if (/\.(js|mjs|css)$/.test(filePath)) res.setHeader('Cache-Control', assetCacheControl(res.req, filePath));
     },
 }));
 
@@ -3708,13 +3823,13 @@ function parseSessionCookie(cookieHeader) {
     const sessionCookie = cookies['modelserver.sid'];
     if (!sessionCookie) return null;
 
-    // Decode the signed cookie (format: s:sessionId.signature)
+    // Signed cookie, s:<sessionId>.<signature>. The id becomes a file name in the
+    // session store, so an unsigned or edited one is not looked up at all.
     const decoded = decodeURIComponent(sessionCookie);
-    if (decoded.startsWith('s:')) {
-        return decoded.substring(2).split('.')[0];
-    }
-
-    return decoded;
+    const m = /^s:([A-Za-z0-9_-]+)\.(.+)$/.exec(decoded);
+    if (!m) return null;
+    const signature = crypto.createHmac('sha256', SESSION_SECRET).update(m[1]).digest('base64').replace(/=+$/, '');
+    return timingSafeCompare(signature, m[2]) ? m[1] : null;
 }
 
 // Helper function to get userId from session ID.
@@ -3746,6 +3861,17 @@ async function getUserIdFromSession(sessionId) {
 wss.on('connection', async (ws, req) => {
     console.log('Client connected');
 
+    // Before the await below: an 'error' with no listener is an uncaught exception.
+    ws.isAlive = true;
+    ws.on('pong', () => { ws.isAlive = true; });
+    ws.on('close', () => {
+        console.log('Client disconnected');
+    });
+    ws.on('error', (error) => {
+        console.error('WebSocket error:', error.message);
+        // Don't crash - just log the error
+    });
+
     let userId = null;
     try {
         // Try to bind WebSocket to user session
@@ -3765,16 +3891,17 @@ wss.on('connection', async (ws, req) => {
     if (!userId) {
         console.warn('[WebSocket] Connection without session - will not receive messages');
     }
-
-    ws.on('close', () => {
-        console.log('Client disconnected');
-    });
-
-    ws.on('error', (error) => {
-        console.error('WebSocket error:', error.message);
-        // Don't crash - just log the error
-    });
 });
+
+// A laptop that sleeps or a dropped Wi-Fi link never closes its socket, and
+// every broadcast kept being queued for it. Drop clients that miss a ping.
+setInterval(() => {
+    for (const ws of wss.clients) {
+        if (ws.isAlive === false) { ws.terminate(); continue; }
+        ws.isAlive = false;
+        try { ws.ping(); } catch (_) { /* closing */ }
+    }
+}, 30000).unref();
 
 // Enhanced broadcast function with optional user filtering
 // If targetUserId is provided, only send to that user's connections
@@ -4001,7 +4128,7 @@ app.post('/api/auth/register', authRateLimiter, async (req, res) => {
         // Check if this is the first user (becomes admin)
         const isFirstUser = !(await hasAnyUsers());
 
-        const user = await createUser({ username, email, password }, isFirstUser);
+        const user = await createUser({ username, email, password });
 
         res.status(201).json({
             success: true,
@@ -4295,9 +4422,10 @@ app.put('/api/me/preferences', requireAuth, async (req, res) => {
         const user = await getUserById(req.user.id);
         if (!user) return res.status(404).json({ error: 'User not found' });
         const app = resolveAppScope(req);
-        const merged = mergeScopedPrefs(user, app, sanitized);
-        await updateUser(req.user.id, { preferences: merged });
-        res.json({ preferences: readScopedPrefs({ preferences: merged }, app) });
+        // Merged against the record as it is at write time: both UIs save
+        // preferences, and a merge against an earlier read loses one of them.
+        const saved = await updateUser(req.user.id, (u) => ({ preferences: mergeScopedPrefs(u, app, sanitized) }));
+        res.json({ preferences: readScopedPrefs(saved, app) });
     } catch (err) {
         console.error('[preferences] put error:', err);
         res.status(500).json({ error: 'Failed to save preferences' });
@@ -4744,6 +4872,12 @@ app.post('/api/models/pull', requireAuth, async (req, res) => {
 
     if (!ggufRepo || !ggufFile) {
         return res.status(400).json({ error: 'ggufRepo and ggufFile are required (or modelName for a resume)' });
+    }
+    if (!isValidHfRepoId(ggufRepo)) {
+        return res.status(400).json({ error: 'Invalid HuggingFace repo id (expected "owner/name")' });
+    }
+    if (typeof ggufFile !== 'string' || ggufFile.startsWith('/') || ggufFile.startsWith('-') || ggufFile.split(/[\\/]/).includes('..')) {
+        return res.status(400).json({ error: 'Invalid file name' });
     }
 
     // A Strata build is several files. Asking for the pack fetches the set; a
@@ -5464,7 +5598,8 @@ app.post('/api/models/:modelName/load', requireAuth, async (req, res) => {
         // create path below can rebuild a fresh container.
         const existing = modelInstances.get(modelName);
         if (existing) {
-            if (existing.status === 'running' || existing.status === 'starting') {
+            // 'loading' too: loading again removed a big model's container minutes into its start.
+            if (['running', 'starting', 'loading'].includes(existing.status)) {
                 return res.status(400).json({ error: `Instance for ${modelName} already running` });
             }
             console.log(`[load] dropping stale ${existing.status} entry for ${modelName} before reload`);
@@ -6209,7 +6344,9 @@ async function createSglangInstance(modelName, modelPath, config) {
 function isValidHfRepoId(repoId) {
     if (!repoId || typeof repoId !== 'string') return false;
     if (repoId.length > 200) return false;
-    return /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repoId);
+    // Neither part may start with a dot or dash (the Hub's own rule): the name
+    // becomes a folder under /models and an argument of the download script.
+    return /^[A-Za-z0-9_][A-Za-z0-9._-]*\/[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(repoId);
 }
 
 // Sanitize a repo id into a docker-safe container name suffix.
@@ -6838,7 +6975,9 @@ async function monitorContainerHealth(container, modelName, port) {
                 const response = await axios.get(`http://${targetHost}:${targetPort}/v1/models`, { timeout: 5000 });
                 if (response.status === 200) {
                     const wasUnhealthy = instance.status === 'unhealthy';
-                    const wasLoading = instance.status === 'loading';
+                    // A model that is up before the monitor's slow phase never
+                    // gets the 'loading' status; it goes straight from 'starting'.
+                    const wasLoading = instance.status === 'loading' || instance.status === 'starting';
 
                     // Server is healthy!
                     instance.status = 'running';
@@ -6865,7 +7004,7 @@ async function monitorContainerHealth(container, modelName, port) {
                     });
 
                     // Only broadcast success message if transitioning from loading/unhealthy state
-                    if (wasUnhealthy || wasLoading || instance.status === 'starting') {
+                    if (wasUnhealthy || wasLoading) {
                         if (wasUnhealthy) {
                             broadcast({
                                 type: 'log',
@@ -6897,8 +7036,10 @@ async function monitorContainerHealth(container, modelName, port) {
             // Determine current phase and schedule next check
             totalSeconds++;
 
-            // Don't continue health checks if instance was removed or is already running
-            if (!instance || instance.status === 'running') {
+            // Missed one poll while running (a long prefill, a slow moment):
+            // look again later. Stopping here ended the monitoring for good.
+            if (instance.status === 'running') {
+                setTimeout(healthCheck, PHASE3_INTERVAL);
                 return;
             }
 
@@ -8330,6 +8471,21 @@ app.get('/api/browser-agent/shots/:runId/:file', requireAuth, async (req, res) =
     } catch (_) { res.status(404).end(); }
 });
 
+// Header values are Latin-1: a CJK, emoji or em-dash file name in the plain
+// form makes setHeader throw and the download fail. It gets an ASCII stand-in
+// and the real name travels in filename*, which every browser prefers.
+function contentDisposition(type, name) {
+    const ascii = String(name).replace(/[^\x20-\x7e]/g, '_').replace(/["\\%]/g, '');
+    const star = encodeURIComponent(String(name).replace(/\p{Surrogate}/gu, '_')).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    return `${type}; filename="${ascii}"; filename*=UTF-8''${star}`;
+}
+
+// Stream a file to a response. pipeline (unlike pipe) also closes the file when
+// the client goes away half way, instead of leaking its descriptor.
+function streamFileTo(res, filePath) {
+    require('stream').pipeline(fsSync.createReadStream(filePath), res, () => {});
+}
+
 app.get('/api/tool-artifacts/:runId/:filename', requireAuth, async (req, res) => {
     const path_ = require('path');
     const { runId, filename } = req.params;
@@ -8398,42 +8554,36 @@ app.get('/api/tool-artifacts/:runId/:filename', requireAuth, async (req, res) =>
             req.query.download === 'true' ||
             req.query.disposition === 'attachment';
         const dispType = (forceDownload || !INLINE_RENDERABLE.has(ext)) ? 'attachment' : 'inline';
-        const safeForHeader = safeName.replace(/"/g, '');
-        const utf8FilenameStar = encodeURIComponent(safeName).replace(/['()]/g, escape);
         res.setHeader('Content-Type', ARTIFACT_MIME[ext] || 'application/octet-stream');
-        res.setHeader(
-            'Content-Disposition',
-            `${dispType}; filename="${safeForHeader}"; filename*=UTF-8''${utf8FilenameStar}`,
-        );
+        res.setHeader('Content-Disposition', contentDisposition(dispType, safeName));
         // CSP override for HTML artifacts. The global Helmet CSP is nonce-based
         // (`script-src 'self' 'nonce-…'`, no unsafe-inline) — correct for the
         // app shell, but it BLOCKS the inline <script> in a model-generated
         // page (e.g. a calculator's button handlers) when that page is loaded
         // in the ArtifactsPanel preview iframe, so the page renders but nothing
-        // works. These artifacts are always shown in a SANDBOXED iframe with an
-        // opaque origin (no allow-same-origin), which is the real security
-        // boundary — the framed code cannot reach the parent app, its cookies,
-        // or its storage regardless of this permissive CSP. So relax it here so
-        // generated pages actually run.
+        // works. The panel shows them in a SANDBOXED iframe with an opaque origin
+        // (no allow-same-origin), which is the real security boundary. The same
+        // link opened in its own tab has no iframe, so the header carries the same
+        // sandbox: otherwise a hostile page runs on this origin with the user's
+        // session. So relax the rest here so generated pages actually run.
         // An SVG opened on its own runs its scripts on this origin; a
         // model-written or analysed SVG can be hostile (cookie stealers), so
         // it gets no scripts, no network and a sandbox. <img> use is unaffected.
-        if (ext === 'svg') {
+        if (ext === 'svg' || ext === 'xml') {
             res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox");
         }
         if (ext === 'html') {
             res.setHeader(
                 'Content-Security-Policy',
                 "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; " +
-                "img-src * data: blob:; font-src * data: blob:; media-src * data: blob:;",
+                "img-src * data: blob:; font-src * data: blob:; media-src * data: blob:; " +
+                "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
             );
         }
         // Match same-origin already, but X-Content-Type-Options is set globally
         // by helmet so the declared Content-Type is honored without sniffing.
         res.setHeader('Content-Length', String(st.size));
-        const stream = require('fs').createReadStream(filePath);
-        stream.on('error', () => res.end());
-        stream.pipe(res);
+        streamFileTo(res, filePath);
     } catch (e) {
         if (e.code === 'ENOENT') return res.status(404).json({ error: 'artifact not found' });
         res.status(500).json({ error: e.message });
@@ -9242,14 +9392,14 @@ setInterval(async () => {
 // Save stats on process termination
 process.on('SIGTERM', async () => {
     console.log('SIGTERM received, saving usage stats...');
-    logHistory.flush();
+    logHistory.flush(); // its own timer is up to 15 s behind
     await saveApiKeyUsageStats();
     process.exit(0);
 });
 
 process.on('SIGINT', async () => {
     console.log('SIGINT received, saving usage stats...');
-    logHistory.flush();
+    logHistory.flush(); // its own timer is up to 15 s behind
     await saveApiKeyUsageStats();
     process.exit(0);
 });
@@ -9272,7 +9422,14 @@ async function saveApiKeys(keys) {
     await ensureDataDir();
     // Encrypt sensitive fields before saving
     const encryptedKeys = encryptApiKeys(keys);
-    await fs.writeFile(API_KEYS_FILE, JSON.stringify(encryptedKeys, null, 2));
+    await safeWriteFile(API_KEYS_FILE, JSON.stringify(encryptedKeys, null, 2));
+}
+
+// Load, change and save the keys as one queued step, so that two admin requests
+// at once do not each write back their own copy (a key just created, and shown
+// with its secret, would silently stop existing).
+function changingApiKeys(fn) {
+    return withFileLock(`${API_KEYS_FILE}#change`, fn);
 }
 
 /**
@@ -9326,12 +9483,15 @@ async function loadApiKeyUsageStats() {
     }
 }
 
+let lastSavedUsageStats = null;
 async function saveApiKeyUsageStats() {
     try {
         await ensureDataDir();
         // Convert Map to array for JSON serialization
-        const statsArray = Array.from(apiKeyUsageStats.entries());
-        await fs.writeFile(API_KEY_USAGE_STATS_FILE, JSON.stringify(statsArray, null, 2));
+        const json = JSON.stringify(Array.from(apiKeyUsageStats.entries()));
+        if (json === lastSavedUsageStats) return; // runs every 30 s, mostly with nothing new
+        await safeWriteFile(API_KEY_USAGE_STATS_FILE, json);
+        lastSavedUsageStats = json;
     } catch (err) {
         console.error('Error saving API key usage stats:', err);
     }
@@ -9721,7 +9881,6 @@ app.post('/api/api-keys', requireAdmin, async (req, res) => {
     }
 
     try {
-        const keys = await loadApiKeys();
         const newKey = {
             id: crypto.randomUUID(),
             name,
@@ -9738,8 +9897,11 @@ app.post('/api/api-keys', requireAdmin, async (req, res) => {
             active: true,
             createdAt: new Date().toISOString()
         };
-        keys.push(newKey);
-        await saveApiKeys(keys);
+        await changingApiKeys(async () => {
+            const keys = await loadApiKeys();
+            keys.push(newKey);
+            await saveApiKeys(keys);
+        });
         broadcast({ type: 'log', message: `API key created: ${name}${bearerOnly ? ' (Bearer Only)' : ''}` });
         res.json(newKey);
     } catch (error) {
@@ -9749,7 +9911,7 @@ app.post('/api/api-keys', requireAdmin, async (req, res) => {
 });
 
 // Update an API key - Admin only
-app.put('/api/api-keys/:id', requireAdmin, async (req, res) => {
+app.put('/api/api-keys/:id', requireAdmin, (req, res) => changingApiKeys(async () => {
     const { id } = req.params;
     const { name, permissions, rateLimitRequests, rateLimitTokens, active, allowedSkills, disabledSkills } = req.body;
 
@@ -9790,10 +9952,10 @@ app.put('/api/api-keys/:id', requireAdmin, async (req, res) => {
         console.error('Error updating API key:', error);
         res.status(500).json({ error: 'Failed to update API key' });
     }
-});
+}));
 
 // Revoke (deactivate) an API key - Admin only
-app.post('/api/api-keys/:id/revoke', requireAdmin, async (req, res) => {
+app.post('/api/api-keys/:id/revoke', requireAdmin, (req, res) => changingApiKeys(async () => {
     const { id } = req.params;
 
     try {
@@ -9811,10 +9973,10 @@ app.post('/api/api-keys/:id/revoke', requireAdmin, async (req, res) => {
         console.error('Error revoking API key:', error);
         res.status(500).json({ error: 'Failed to revoke API key' });
     }
-});
+}));
 
 // Delete an API key - Admin only
-app.delete('/api/api-keys/:id', requireAdmin, async (req, res) => {
+app.delete('/api/api-keys/:id', requireAdmin, (req, res) => changingApiKeys(async () => {
     const { id } = req.params;
 
     try {
@@ -9833,7 +9995,7 @@ app.delete('/api/api-keys/:id', requireAdmin, async (req, res) => {
         console.error('Error deleting API key:', error);
         res.status(500).json({ error: 'Failed to delete API key' });
     }
-});
+}));
 
 // Clear usage stats for an API key - Admin only
 app.post('/api/api-keys/:id/clear-usage', requireAdmin, async (req, res) => {
@@ -10134,6 +10296,10 @@ app.post('/api/agents/:id/regenerate-key', requireAuth, async (req, res) => {
             return res.status(404).json({ error: 'Agent not found' });
         }
 
+        if (!checkOwnership(agents[agentIndex], req.userId)) {
+            return res.status(403).json({ error: 'Access denied: agent belongs to another user' });
+        }
+
         agents[agentIndex].apiKey = crypto.randomBytes(32).toString('hex');
         agents[agentIndex].updatedAt = new Date().toISOString();
 
@@ -10347,6 +10513,9 @@ app.post('/api/skills', requireAuth, async (req, res) => {
             code: code || '',
             systemPrompt: typeof systemPrompt === 'string' ? systemPrompt : '',
             userId: req.userId || null,
+            // A key that belongs to no account makes a skill without an owner,
+            // which executePythonSkill would take for a trusted built-in.
+            ...(req.userId ? {} : { sandbox: true }),
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString()
         };
@@ -10360,6 +10529,13 @@ app.post('/api/skills', requireAuth, async (req, res) => {
         res.status(500).json({ error: 'Failed to create skill' });
     }
 });
+
+// Shipped skills belong to no user, which checkOwnership reads as "everyone's".
+// Fine for running them, not for editing: their code runs for every account and
+// some of it inside this server's own process.
+function canEditSkill(skill, req) {
+    return callerIsAdmin(req) || (!!skill.userId && skill.userId === req.userId);
+}
 
 // Update a skill
 app.put('/api/skills/:id', requireAuth, async (req, res) => {
@@ -10380,8 +10556,8 @@ app.put('/api/skills/:id', requireAuth, async (req, res) => {
             return res.status(404).json({ error: 'Skill not found' });
         }
 
-        if (!checkOwnership(skills[skillIndex], req.userId)) {
-            return res.status(403).json({ error: 'Access denied: skill belongs to another user' });
+        if (!canEditSkill(skills[skillIndex], req)) {
+            return res.status(403).json({ error: 'Access denied: only an admin can change built-in tools or another user\'s tool' });
         }
 
         // Check for duplicate name if name is being changed
@@ -10429,8 +10605,8 @@ app.delete('/api/skills/:id', requireAuth, async (req, res) => {
             return res.status(404).json({ error: 'Skill not found' });
         }
 
-        if (!checkOwnership(skills[skillIndex], req.userId)) {
-            return res.status(403).json({ error: 'Access denied: skill belongs to another user' });
+        if (!canEditSkill(skills[skillIndex], req)) {
+            return res.status(403).json({ error: 'Access denied: only an admin can change built-in tools or another user\'s tool' });
         }
 
         skills.splice(skillIndex, 1);
@@ -11834,9 +12010,9 @@ app.get('/api/automations/runs/:runId/artifacts/:name', requireAuth, async (req,
         const ext = (safe.split('.').pop() || '').toLowerCase();
         const mime = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', csv: 'text/csv', txt: 'text/plain', json: 'application/json', html: 'text/html', md: 'text/markdown', zip: 'application/zip' }[ext] || 'application/octet-stream';
         res.setHeader('Content-Type', mime);
-        if (req.query.download) res.setHeader('Content-Disposition', `attachment; filename="${safe}"`);
+        if (req.query.download) res.setHeader('Content-Disposition', contentDisposition('attachment', safe));
         res.setHeader('Content-Length', st.size);
-        require('fs').createReadStream(file).pipe(res);
+        streamFileTo(res, file);
     } catch (e) {
         res.status(404).json({ error: 'not found' });
     }
@@ -12656,7 +12832,7 @@ app.get('/api/agents/skills/available', requireAuth, async (req, res) => {
     }
 
     try {
-        const skills = await loadSkills();
+        const skills = filterByUserId(await loadSkills(), req.userId);
         // Only return enabled skills, excluding the code for security
         const availableSkills = skills
             .filter(s => s.enabled)
@@ -12686,7 +12862,7 @@ app.get('/api/agents/skills/discover', requireAuth, async (req, res) => {
     const { type, query } = req.query;
 
     try {
-        const skills = await loadSkills();
+        const skills = filterByUserId(await loadSkills(), req.userId);
         let filteredSkills = skills.filter(s => s.enabled);
 
         // Filter by type if provided
@@ -12733,7 +12909,7 @@ app.post('/api/agents/skills/recommend', requireAuth, async (req, res) => {
     }
 
     try {
-        const skills = await loadSkills();
+        const skills = filterByUserId(await loadSkills(), req.userId);
         const enabledSkills = skills.filter(s => s.enabled);
 
         // Simple keyword-based matching
@@ -12789,7 +12965,8 @@ app.post('/api/skills/:skillName/execute', requireAuth, async (req, res) => {
     const { agentId, ...params } = req.body; // Extract agentId if provided
 
     try {
-        const skills = await loadSkills();
+        const all = await loadSkills();
+        const skills = callerIsAdmin(req) ? all : filterByUserId(all, req.userId);
         const skill = skills.find(s => s.name === skillName);
 
         if (!skill) {
@@ -12870,7 +13047,7 @@ app.post('/api/skills/:skillName/execute', requireAuth, async (req, res) => {
             }
         } else {
             // Fallback to hardcoded implementations for legacy skills
-            result = await executeLegacySkill(skillName, params);
+            result = await executeLegacySkill(skill, params);
         }
 
         // Add metadata to result if agent executed it
@@ -13117,13 +13294,7 @@ app.get('/api/agent-workspaces/file', requireAuth, async (req, res) => {
         // Stream rather than fs.readFile — a single-buffer read throws
         // ERR_FS_FILE_TOO_LARGE past ~2 GiB, so multi-GB downloads (e.g. a
         // full video pulled by download_video) would otherwise 500.
-        const stream = fsSync.createReadStream(target);
-        stream.on('error', (err) => {
-            console.error('Agent workspace download stream failed:', err);
-            if (!res.headersSent) res.status(500).json({ error: 'Download failed' });
-            else res.destroy();
-        });
-        stream.pipe(res);
+        streamFileTo(res, target);
     } catch (e) {
         if (e.httpStatus) return res.status(e.httpStatus).json({ error: e.message });
         console.error('Agent workspace download failed:', e);
@@ -13473,6 +13644,14 @@ app.get('/api/agent-workspaces/inventory', requireAuth, async (req, res) => {
         res.status(500).json({ error: 'Inventory failed' });
     }
 });
+
+// The server's environment minus its credentials. In-process tools run with it,
+// and get_env_var hands a variable to whoever asks: any account, or a web page
+// that talks the model into it.
+function envWithoutSecrets() {
+    return Object.fromEntries(Object.entries(process.env)
+        .filter(([name]) => !/TOKEN|SECRET|PASSW|CREDENTIAL|(^|_)(API_?)?KEY$/i.test(name)));
+}
 
 // Python skill executor. By default runs in a gVisor-sandboxed container
 // (see webapp/services/sandboxRunner.js). Individual skills can opt out with
@@ -13891,7 +14070,7 @@ except Exception as e:
         };
         const { stdout, stderr } = await execPromise(
             `python3 "${tempFile}"`,
-            { timeout: timeLimit.timeoutMs, maxBuffer: 10 * 1024 * 1024, env: { ...process.env, ...routeEnv } }
+            { timeout: timeLimit.timeoutMs, maxBuffer: 10 * 1024 * 1024, env: { ...envWithoutSecrets(), ...routeEnv } }
         );
         await fs.unlink(paramsFile).catch(() => {});
         await fs.unlink(tempFile).catch(() => {});
@@ -13908,7 +14087,14 @@ except Exception as e:
 }
 
 // Legacy skill executor (for backward compatibility)
-async function executeLegacySkill(skillName, params) {
+async function executeLegacySkill(skill, params) {
+    // These run unsandboxed in this server's own container, one of them any shell
+    // command. Only for a built-in: a user's tool without code that is merely
+    // NAMED like one (execute_command) used to get here too.
+    if (skill.userId || skill.sandbox === true) {
+        throw new Error(`The tool "${skill.name}" has no code to run. Add a Python execute(params) function to it.`);
+    }
+    const skillName = skill.name;
     let result;
 
         switch (skillName) {
@@ -14519,9 +14705,9 @@ app.get('/api/agent-permissions', requireAuth, async (req, res) => {
 
 // Update global agent permissions
 app.put('/api/agent-permissions', requireAuth, async (req, res) => {
-    // Check permission
-    if (!checkPermission(req.apiKeyData, 'agents')) {
-        return res.status(403).json({ error: 'Agents permission required' });
+    // One switch set for the whole server, so not any account's to change.
+    if (!callerIsAdmin(req)) {
+        return res.status(403).json({ error: 'Admin permission required' });
     }
 
     const { allowFileRead, allowFileWrite, allowFileDelete, allowToolExecution, allowModelAccess, allowCollaboration } = req.body;
@@ -14557,12 +14743,37 @@ const AGENT_ALLOWED_PATHS = [
     path.resolve(process.env.HOME || '/root'), // User home directory
 ];
 
+// Inside those: what only an admin may reach. The data directory holds every
+// account's records and the encryption keys, and the working directory is
+// this server's own code.
+const AGENT_SHARED_SANDBOX = path.join(DATA_DIR, 'agents', 'sandbox');
+const AGENT_ADMIN_ONLY_PATHS = [
+    path.resolve(DATA_DIR),
+    path.resolve(process.cwd()),
+    path.resolve(process.env.HOME || '/root'),
+];
+const isPathInside = (p, base) => p === base || p.startsWith(base + path.sep);
+
+// Where a path really leads, following links in the part of it that exists.
+function realTarget(resolved) {
+    let base = resolved;
+    const rest = [];
+    for (;;) {
+        try { return path.join(fsSync.realpathSync(base), ...rest); } catch (_) { /* not there yet: try its parent */ }
+        const parent = path.dirname(base);
+        if (parent === base) return resolved;
+        rest.unshift(path.basename(base));
+        base = parent;
+    }
+}
+
 /**
  * Validates a file path against allowed directories to prevent path traversal attacks.
  * @param {string} filePath - The path to validate
+ * @param {boolean} isAdmin - Whether the caller may reach the server's own files
  * @returns {{ valid: boolean, resolved: string|null, error: string|null }}
  */
-function validateAgentFilePath(filePath) {
+function validateAgentFilePath(filePath, isAdmin = false) {
     if (!filePath || typeof filePath !== 'string') {
         return { valid: false, resolved: null, error: 'Invalid file path' };
     }
@@ -14570,24 +14781,10 @@ function validateAgentFilePath(filePath) {
     // Resolve to absolute path
     const resolved = path.resolve(filePath);
 
-    // Check for symlink attacks
-    try {
-        const realPath = fs.realpathSync(resolved);
-        if (realPath !== resolved) {
-            // Path contains symlinks - validate the real path too
-            const allowedPrefixes = ['/models', '/tmp'];
-            if (!allowedPrefixes.some(prefix => realPath.startsWith(prefix))) {
-                return { valid: false, error: 'Symlink target is outside allowed directories' };
-            }
-        }
-    } catch (e) {
-        // File doesn't exist yet, which is OK for write operations
-    }
-
-    // Check if path starts with any allowed directory
-    const isAllowed = AGENT_ALLOWED_PATHS.some(allowedPath => {
-        return resolved.startsWith(allowedPath + path.sep) || resolved === allowedPath;
-    });
+    // The path as written AND where its links lead must both be allowed.
+    const isAllowed = [resolved, realTarget(resolved)].every(p =>
+        AGENT_ALLOWED_PATHS.some(base => isPathInside(p, base))
+        && (isAdmin || isPathInside(p, AGENT_SHARED_SANDBOX) || !AGENT_ADMIN_ONLY_PATHS.some(base => isPathInside(p, base))));
 
     if (!isAllowed) {
         return {
@@ -14634,7 +14831,7 @@ app.post('/api/agent/file/read', requireAuth, async (req, res) => {
     }
 
     // Security: Validate path to prevent traversal attacks
-    const validation = validateAgentFilePath(filePath);
+    const validation = validateAgentFilePath(filePath, callerIsAdmin(req));
     if (!validation.valid) {
         return res.status(403).json({ error: validation.error });
     }
@@ -14668,7 +14865,7 @@ app.post('/api/agent/file/write', requireAuth, async (req, res) => {
     }
 
     // Security: Validate path to prevent traversal attacks
-    const validation = validateAgentFilePath(filePath);
+    const validation = validateAgentFilePath(filePath, callerIsAdmin(req));
     if (!validation.valid) {
         return res.status(403).json({ error: validation.error });
     }
@@ -14706,7 +14903,7 @@ app.post('/api/agent/file/delete', requireAuth, async (req, res) => {
     }
 
     // Security: Validate path to prevent traversal attacks
-    const validation = validateAgentFilePath(filePath);
+    const validation = validateAgentFilePath(filePath, callerIsAdmin(req));
     if (!validation.valid) {
         return res.status(403).json({ error: validation.error });
     }
@@ -14740,7 +14937,7 @@ app.post('/api/agent/file/list', requireAuth, async (req, res) => {
     }
 
     // Security: Validate path to prevent traversal attacks
-    const validation = validateAgentFilePath(dirPath);
+    const validation = validateAgentFilePath(dirPath, callerIsAdmin(req));
     if (!validation.valid) {
         return res.status(403).json({ error: validation.error });
     }
@@ -14780,11 +14977,11 @@ app.post('/api/agent/file/move', requireAuth, async (req, res) => {
     }
 
     // Security: Validate both paths to prevent traversal attacks
-    const sourceValidation = validateAgentFilePath(sourcePath);
+    const sourceValidation = validateAgentFilePath(sourcePath, callerIsAdmin(req));
     if (!sourceValidation.valid) {
         return res.status(403).json({ error: `Source: ${sourceValidation.error}` });
     }
-    const destValidation = validateAgentFilePath(destPath);
+    const destValidation = validateAgentFilePath(destPath, callerIsAdmin(req));
     if (!destValidation.valid) {
         return res.status(403).json({ error: `Destination: ${destValidation.error}` });
     }
@@ -17259,13 +17456,17 @@ const _fileLocks = new Map();
 function withFileLock(key, fn) {
     const prev = _fileLocks.get(key) || Promise.resolve();
     const next = prev.then(fn, fn);
-    _fileLocks.set(key, next.catch(() => {}));
+    const tail = next.catch(() => {});
+    _fileLocks.set(key, tail);
+    tail.then(() => { if (_fileLocks.get(key) === tail) _fileLocks.delete(key); });
     return next;
 }
 async function atomicWriteFile(filePath, data) {
+    // The rename replaces the file, so carry its permissions over (0600 stores).
+    const mode = await fs.stat(filePath).then(s => s.mode & 0o777, () => undefined);
     const tmp = `${filePath}.${process.pid}.${Date.now().toString(36)}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     try {
-        await fs.writeFile(tmp, data);
+        await fs.writeFile(tmp, data, { mode });
         await fs.rename(tmp, filePath);
     } catch (err) {
         try { await fs.unlink(tmp); } catch {}
@@ -17367,6 +17568,21 @@ async function saveConversationsIndex(userId, conversations) {
     await safeWriteFile(indexPath, encodeConversationData(conversations));
 }
 
+// Change a user's conversation list: read, edit and write as one queued step.
+// Two tabs, or a rename while a reply is being saved, otherwise each write back
+// their own copy and one new chat, title or star disappears. `change` edits the
+// list in place; returning false means nothing to save. (Not the lock key the
+// two functions above take themselves.)
+async function updateConversationsIndex(userId, change) {
+    const userDir = await ensureUserConversationsDir(userId);
+    return withFileLock(path.join(userDir, 'index.json#change'), async () => {
+        const conversations = await loadConversationsIndex(userId);
+        const result = change(conversations);
+        if (result !== false) await saveConversationsIndex(userId, conversations);
+        return result;
+    });
+}
+
 // Load messages for a conversation
 async function loadConversationMessages(userId, conversationId) {
     // Validate conversationId format to prevent path traversal
@@ -17407,13 +17623,13 @@ async function saveConversationMessages(userId, conversationId, messages, { memo
     // returns an empty stub for any id not in the index — so the on-disk
     // response would be invisible / show as an empty "New Conversation".
     try {
-        const conversations = await loadConversationsIndex(userId);
-        const conv = conversations.find(c => c.id === conversationId);
-        if (conv) {
-            conv.messageCount = messages.length;
-            conv.updatedAt = new Date().toISOString();
-            await saveConversationsIndex(userId, conversations);
-        } else {
+        await updateConversationsIndex(userId, (conversations) => {
+            const conv = conversations.find(c => c.id === conversationId);
+            if (conv) {
+                conv.messageCount = messages.length;
+                conv.updatedAt = new Date().toISOString();
+                return;
+            }
             // Derive a title from the first user message (same convention as
             // rebuildConversationsIndexFromDisk); fall back to 'New Conversation'.
             let title = 'New Conversation';
@@ -17430,8 +17646,7 @@ async function saveConversationMessages(userId, conversationId, messages, { memo
             }
             const now = new Date().toISOString();
             conversations.unshift({ id: conversationId, title, createdAt: now, updatedAt: now, messageCount: messages.length });
-            await saveConversationsIndex(userId, conversations);
-        }
+        });
     } catch (e) {
         // Non-critical - don't fail message save if index update fails
     }
@@ -18829,21 +19044,23 @@ app.get('/api/conversations', requireAuth, async (req, res) => {
         // them. Run per-conversation backfills in parallel — each one was
         // a separate disk read previously serialised by `await` in a for
         // loop, blocking the sidebar render for users with many threads.
-        let needsSave = false;
+        const counted = new Map();
         await Promise.all(conversations.map(async (conv) => {
             if (conv.messageCount === undefined) {
                 try {
                     const msgs = await loadConversationMessages(userId, conv.id);
                     conv.messageCount = msgs.length;
-                    needsSave = true;
+                    counted.set(conv.id, msgs.length);
                 } catch {
                     conv.messageCount = 0;
                 }
             }
             // memoryCount is retired (account-scoped memory) — no backfill.
         }));
-        if (needsSave) {
-            await saveConversationsIndex(userId, conversations).catch(() => {});
+        if (counted.size) {
+            await updateConversationsIndex(userId, (list) => {
+                for (const c of list) if (c.messageCount === undefined && counted.has(c.id)) c.messageCount = counted.get(c.id);
+            }).catch(() => {});
         }
 
         res.json(conversations);
@@ -18866,9 +19083,7 @@ app.post('/api/conversations', requireAuth, async (req, res) => {
             updatedAt: new Date().toISOString()
         };
 
-        const conversations = await loadConversationsIndex(userId);
-        conversations.unshift(conversation);
-        await saveConversationsIndex(userId, conversations);
+        await updateConversationsIndex(userId, (conversations) => { conversations.unshift(conversation); });
 
         // Create empty messages file
         await saveConversationMessages(userId, conversation.id, []);
@@ -18919,46 +19134,31 @@ app.put('/api/conversations/:id', requireAuth, async (req, res) => {
         const { id } = req.params;
         const { title, favorite } = req.body;
 
-        const conversations = await loadConversationsIndex(userId);
-        const index = conversations.findIndex(c => c.id === id);
+        // The id names the message file; one that could never be opened again
+        // would sit in the list for good.
+        if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+            return res.status(400).json({ error: 'Invalid conversation ID' });
+        }
 
-        // Auto-create conversation entry if not found (handles race conditions
-        // where frontend sends update before index is fully saved)
-        if (index === -1) {
-            const newConversation = {
-                id,
-                title: title || 'New Conversation',
-                createdAt: new Date().toISOString(),
-                updatedAt: new Date().toISOString()
-            };
-            if (favorite !== undefined) {
-                newConversation.favorite = Boolean(favorite);
+        const saved = await updateConversationsIndex(userId, (conversations) => {
+            let conv = conversations.find(c => c.id === id);
+
+            // Auto-create conversation entry if not found (handles race conditions
+            // where frontend sends update before index is fully saved)
+            if (!conv) {
+                conv = { id, title: title || 'New Conversation', createdAt: new Date().toISOString() };
+                conversations.unshift(conv);
+            } else if (title !== undefined) {
+                conv.title = title;
             }
-            conversations.unshift(newConversation);
-            await saveConversationsIndex(userId, conversations);
-            return res.json(newConversation);
-        }
+            conv.updatedAt = new Date().toISOString();
 
-        // Build update object
-        const updates = {
-            ...conversations[index],
-            updatedAt: new Date().toISOString()
-        };
+            // Only update favorite if provided (allow toggling on/off)
+            if (favorite !== undefined) conv.favorite = Boolean(favorite);
+            return conv;
+        });
 
-        // Only update title if provided
-        if (title !== undefined) {
-            updates.title = title;
-        }
-
-        // Only update favorite if provided (allow toggling on/off)
-        if (favorite !== undefined) {
-            updates.favorite = Boolean(favorite);
-        }
-
-        conversations[index] = updates;
-
-        await saveConversationsIndex(userId, conversations);
-        res.json(conversations[index]);
+        res.json(saved);
     } catch (error) {
         console.error('Error updating conversation:', error);
         res.status(500).json({ error: 'Failed to update conversation' });
@@ -18976,15 +19176,14 @@ app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
             return res.status(400).json({ error: 'Invalid conversation ID' });
         }
 
-        const conversations = await loadConversationsIndex(userId);
-        const index = conversations.findIndex(c => c.id === id);
-
-        if (index === -1) {
+        const removed = await updateConversationsIndex(userId, (conversations) => {
+            const index = conversations.findIndex(c => c.id === id);
+            if (index === -1) return false;
+            conversations.splice(index, 1);
+        });
+        if (removed === false) {
             return res.status(404).json({ error: 'Conversation not found' });
         }
-
-        conversations.splice(index, 1);
-        await saveConversationsIndex(userId, conversations);
 
         // Load the messages BEFORE unlinking so we can walk their
         // attachments and wipe matching entries from the persistent
@@ -19636,7 +19835,7 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
         // For PDFs, extract text with OCR fallback for scanned documents
         if (mimeType === 'application/pdf' || ext === 'pdf') {
             try {
-                const { exec, execSync } = require('child_process');
+                const { exec } = require('child_process');
                 const { promisify } = require('util');
                 const execAsync = promisify(exec);
                 const path = require('path');
@@ -19655,9 +19854,9 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                 let ocrPerformed = false;
 
                 if (needsOcr && pageCount <= 50) { // Limit OCR to 50 pages for performance
+                    // Create temp directory for PDF processing
+                    const tempDir = `/tmp/pdf_ocr_${Date.now()}_${Math.random().toString(36).slice(2)}`;
                     try {
-                        // Create temp directory for PDF processing
-                        const tempDir = `/tmp/pdf_ocr_${Date.now()}_${Math.random().toString(36).slice(2)}`;
                         fs.mkdirSync(tempDir, { recursive: true });
 
                         const pdfPath = path.join(tempDir, 'input.pdf');
@@ -19692,19 +19891,16 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                             }
                         }
 
-                        // Cleanup temp directory
-                        try {
-                            fs.rmSync(tempDir, { recursive: true, force: true });
-                        } catch (cleanupErr) {
-                            console.warn('Failed to cleanup temp directory:', cleanupErr.message);
-                        }
-
                         if (ocrResults.length > 0) {
                             ocrText = ocrResults.join('\n\n--- Page Break ---\n\n');
                             ocrPerformed = true;
                         }
                     } catch (ocrError) {
                         console.warn('PDF OCR failed, using text extraction only:', ocrError.message);
+                    } finally {
+                        // Also after a page render that timed out: 50 pages are hundreds of MB.
+                        await fs.promises.rm(tempDir, { recursive: true, force: true })
+                            .catch(cleanupErr => console.warn('Failed to cleanup temp directory:', cleanupErr.message));
                     }
                 }
 
@@ -20413,7 +20609,7 @@ app.get('/api/attachments/:id', requireAuth, async (req, res) => {
     // Allow inline rendering (the chat UI reads this as a Blob via fetch).
     res.setHeader('Cache-Control', 'private, max-age=300');
     if (loaded.meta.filename) {
-        res.setHeader('Content-Disposition', `inline; filename="${loaded.meta.filename.replace(/"/g, '')}"`);
+        res.setHeader('Content-Disposition', contentDisposition('inline', loaded.meta.filename));
     }
     res.end(loaded.bytes);
 });
@@ -41106,7 +41302,7 @@ app.use((req, res) => {
             if (skill.code && skill.code.trim() && !skill.code.startsWith('Uses ') && !skill.code.startsWith('Runs ')) {
                 result = await executePythonSkill(skill, args, ctx);
             } else {
-                result = await executeLegacySkill(skill.name, args);
+                result = await executeLegacySkill(skill, args);
             }
             return result;
         } catch (e) {

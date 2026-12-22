@@ -59,6 +59,19 @@ async function saveUsers(users) {
     try { await fs.rename(tmp, USERS_FILE); } catch (e) { await fs.unlink(tmp).catch(() => {}); throw e; }
 }
 
+// Every change is read-modify-write of the whole file, often with a slow bcrypt
+// hash in between. Without a queue two overlapping requests (a preferences save
+// and a login stamp, say) each write their own copy and the last one drops the
+// other's change. The mutators are wrapped in this at the exports below.
+let writeQueue = Promise.resolve();
+function serialized(fn) {
+    return (...args) => {
+        const run = writeQueue.then(() => fn(...args));
+        writeQueue = run.catch(() => {});
+        return run;
+    };
+}
+
 /**
  * Get user by ID
  * @param {string} id - User ID
@@ -76,7 +89,7 @@ async function getUserById(id) {
  */
 async function getUserByUsername(username) {
     const users = await loadUsers();
-    return users.find(user => user.username.toLowerCase() === username.toLowerCase()) || null;
+    return users.find(user => user.username && user.username.toLowerCase() === username.toLowerCase()) || null;
 }
 
 /**
@@ -86,7 +99,7 @@ async function getUserByUsername(username) {
  */
 async function getUserByEmail(email) {
     const users = await loadUsers();
-    return users.find(user => user.email.toLowerCase() === email.toLowerCase()) || null;
+    return users.find(user => user.email && user.email.toLowerCase() === email.toLowerCase()) || null;
 }
 
 /**
@@ -195,10 +208,9 @@ async function completeRegistration(email, username, password) {
  * @param {string} userData.email - Email address (required)
  * @param {string} userData.password - Plain text password (required)
  * @param {string} userData.role - User role (optional, defaults to 'user')
- * @param {boolean} isFirstUser - If true, bypasses email pre-registration requirement
  * @returns {Promise<Object>} Created user object (without password)
  */
-async function createUser({ username, email, password, role = 'user' }, isFirstUser = false) {
+async function createUser({ username, email, password, role = 'user' }) {
     // Validate required fields
     if (!username || !email || !password) {
         throw new Error('Username, email, and password are required');
@@ -206,8 +218,9 @@ async function createUser({ username, email, password, role = 'user' }, isFirstU
 
     const users = await loadUsers();
 
-    // If not first user, check if email was pre-registered (pending user)
-    if (!isFirstUser && users.length > 0) {
+    // Only the very first account may skip the invite. Decided from the list
+    // itself: a caller's earlier check let two simultaneous sign-ups both in.
+    if (users.length > 0) {
         const pendingUser = users.find(u => u.email.toLowerCase() === email.toLowerCase() && u.status === 'pending');
         if (pendingUser) {
             // Complete the pending registration
@@ -260,7 +273,7 @@ async function createUser({ username, email, password, role = 'user' }, isFirstU
 /**
  * Update user
  * @param {string} id - User ID
- * @param {Object} updates - Fields to update
+ * @param {Object|Function} updates - Fields to update, or (current user) => fields
  * @returns {Promise<Object>} Updated user object (without password)
  */
 async function updateUser(id, updates) {
@@ -270,6 +283,8 @@ async function updateUser(id, updates) {
     if (index === -1) {
         throw new Error('User not found');
     }
+
+    if (typeof updates === 'function') updates = updates(users[index]);
 
     // Don't allow changing id or createdAt
     delete updates.id;
@@ -483,7 +498,10 @@ async function enableUser(id) {
         throw new Error('User not found');
     }
 
-    users[index].status = 'active';
+    // An invited user who never registered has no password: back to pending, so
+    // the invite works. `disabled` is the older flag PUT /api/users/:id sets.
+    users[index].status = users[index].passwordHash ? 'active' : 'pending';
+    users[index].disabled = false;
     users[index].updatedAt = new Date().toISOString();
 
     await saveUsers(users);
@@ -496,18 +514,18 @@ module.exports = {
     getUserById,
     getUserByUsername,
     getUserByEmail,
-    createUser,
-    createPendingUser,
-    completeRegistration,
-    updateUser,
-    deleteUser,
-    disableUser,
-    enableUser,
+    createUser: serialized(createUser),
+    createPendingUser: serialized(createPendingUser),
+    completeRegistration: serialized(completeRegistration),
+    updateUser: serialized(updateUser),
+    deleteUser: serialized(deleteUser),
+    disableUser: serialized(disableUser),
+    enableUser: serialized(enableUser),
     getAllUsers,
     hasAnyUsers,
-    changePassword,
-    adminResetPassword,
-    selfServicePasswordReset,
+    changePassword: serialized(changePassword),
+    adminResetPassword: serialized(adminResetPassword),
+    selfServicePasswordReset: serialized(selfServicePasswordReset),
     loadUsers,
     saveUsers
 };

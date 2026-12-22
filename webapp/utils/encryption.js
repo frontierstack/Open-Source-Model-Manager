@@ -48,16 +48,19 @@ function getEncryptionKey() {
         return encryptionKey;
     }
 
-    // Check for stored key file
+    // Check for stored key file. One that is there but cannot be used must never
+    // be replaced: a new key would make every stored API key unreadable for good.
+    let keyHex = null;
     try {
-        if (fs.existsSync(KEY_FILE)) {
-            const keyHex = fs.readFileSync(KEY_FILE, 'utf8').trim();
-            encryptionKey = Buffer.from(keyHex, 'hex');
-            console.log('[Encryption] Using stored encryption key');
-            return encryptionKey;
-        }
+        keyHex = fs.readFileSync(KEY_FILE, 'utf8').trim();
     } catch (err) {
-        console.error('[Encryption] Error reading key file:', err.message);
+        if (err.code !== 'ENOENT') throw new Error(`Cannot read the encryption key ${KEY_FILE}: ${err.message}`);
+    }
+    if (keyHex !== null) {
+        if (!/^[0-9a-fA-F]{64}$/.test(keyHex)) throw new Error(`The encryption key file ${KEY_FILE} is damaged`);
+        encryptionKey = Buffer.from(keyHex, 'hex');
+        console.log('[Encryption] Using stored encryption key');
+        return encryptionKey;
     }
 
     // Generate new key
