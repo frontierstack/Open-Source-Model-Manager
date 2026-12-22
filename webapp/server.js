@@ -498,6 +498,29 @@ const authRateLimiter = rateLimit({
     skipSuccessfulRequests: false, // Count all requests
 });
 
+// Password guesses (sign-in and self-service reset). Only failures count, and per
+// account name + IP: everyone using the chat app arrives from the chat server's
+// one IP, so a shared count let one person's typos lock all of them out. The
+// per-IP cap stops trying many names; it runs second, so a name that is already
+// blocked does not use it up.
+const failedLoginLimit = (max, keyGenerator) => rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max,
+    keyGenerator,
+    validate: false,
+    message: { error: 'Too many login attempts, please try again later' },
+    standardHeaders: true,
+    legacyHeaders: false,
+    skipSuccessfulRequests: true,
+});
+const loginRateLimiter = [
+    failedLoginLimit(10, (req) => {
+        const name = typeof req.body?.username === 'string' ? req.body.username.toLowerCase() : '';
+        return `${req.ip}|${crypto.createHash('sha256').update(name).digest('hex')}`;
+    }),
+    failedLoginLimit(100, (req) => req.ip),
+];
+
 // Security: General API rate limiting. Mounted on /api/* (see the global gate
 // after the CSRF middleware). Real-time endpoints are exempted so the limit
 // never breaks live updates: the chat background-streaming status poll fires
@@ -675,14 +698,15 @@ function urlBlockReason(urlString) {
     if (parts.length === 4 && parts.every(p => !isNaN(p)) && parts[0] === 169 && parts[1] === 254) {
         return PRIVATE_URL_MSG;
     }
+    const { isPrivateOrLocalIp, isInternalLookingHost, addressAllowed } = require('./services/egressProxy');
+    const bare = hostname.replace(/^\[|\]$/g, '');
+    if (require('net').isIP(bare) && !addressAllowed(bare)) return PRIVATE_URL_MSG; // its IPv6 spellings too
     // Admin opted into internal access → only the metadata floor + protocol check
     // apply; private LAN / loopback / docker-host are permitted.
     if (allowInternalNetwork()) return null;
     if (['localhost', '127.0.0.1', '::1', '0.0.0.0', 'host.docker.internal'].includes(hostname)) return PRIVATE_URL_MSG;
     // The sandbox proxy's rules, so both doors agree: all of 127/8 and 100.64/10,
     // IPv6 (which arrives in brackets), container names ("webapp"), .local & co.
-    const { isPrivateOrLocalIp, isInternalLookingHost } = require('./services/egressProxy');
-    const bare = hostname.replace(/^\[|\]$/g, '');
     if (require('net').isIP(bare) ? isPrivateOrLocalIp(bare) : isInternalLookingHost(bare.replace(/\.$/, ''))) return PRIVATE_URL_MSG;
     return null;
 }
@@ -690,6 +714,31 @@ function urlBlockReason(urlString) {
 function isPrivateUrl(urlString) {
     return urlBlockReason(urlString) !== null;
 }
+
+// The URL a tool was given is checked before the request; this covers where it
+// leads. Every redirect passes the same check, and with internal access on, a
+// name still may not resolve to the metadata address. Calls to this server's own
+// containers do not pass urlBlockReason and are left alone. (Names of public
+// sites that resolve to a private address are refused by webRoute's agents,
+// which check the address they connect to.)
+axios.interceptors.request.use(config => {
+    if (config.socketPath || config.beforeRedirect) return config;
+    let full;
+    try { full = new URL(config.url, config.baseURL || undefined).href; } catch { return config; }
+    if (urlBlockReason(full)) return config;
+    config.beforeRedirect = (options) => {
+        const why = urlBlockReason(options.href);
+        if (why) throw new Error(`Redirect refused: ${why}`);
+    };
+    if (allowInternalNetwork() && !config.lookup) {
+        config.lookup = (host, options, cb) => require('dns').lookup(host, options, (err, address, family) => {
+            const all = Array.isArray(address) ? address.map(a => a.address) : [address];
+            if (!err && !all.every(require('./services/egressProxy').addressAllowed)) err = new Error(PRIVATE_URL_MSG);
+            cb(err, address, family);
+        });
+    }
+    return config;
+});
 
 // Validate model name to prevent path traversal (e.g. ../../etc/passwd)
 // Docker's embedded DNS splits a container name on dots, and a DNS label may
@@ -3724,7 +3773,7 @@ async function knownCaller(req) {
     const bearer = /^Bearer (.+)$/.exec(req.headers.authorization || '');
     const key = bearer ? bearer[1] : req.headers['x-api-key'];
     if (!key) return false;
-    const match = (await loadApiKeys()).find(k => k.active && timingSafeCompare(k.key, key));
+    const match = (await loadUsableApiKeys()).find(k => timingSafeCompare(k.key, key));
     if (!match) return false;
     return bearer ? match.bearerOnly === true : timingSafeCompare(match.secret, req.headers['x-api-secret']);
 }
@@ -4016,6 +4065,7 @@ const ARCHIVE_TTL_MS = parseInt(process.env.ARCHIVE_TTL_MS || String(24 * 60 * 6
 const {
     createUser,
     getUserById,
+    isAccountActive,
     changePassword,
     getAllUsers,
     updateUser,
@@ -4169,7 +4219,7 @@ app.post('/api/auth/register', authRateLimiter, async (req, res) => {
 });
 
 // Self-service password reset (requires username, email, and current password)
-app.post('/api/auth/reset-password', authRateLimiter, async (req, res) => {
+app.post('/api/auth/reset-password', loginRateLimiter, async (req, res) => {
     try {
         const { username, email, currentPassword, newPassword } = req.body;
 
@@ -4193,7 +4243,7 @@ app.post('/api/auth/reset-password', authRateLimiter, async (req, res) => {
 });
 
 // Login user (rate limited to prevent brute force)
-app.post('/api/auth/login', authRateLimiter, (req, res, next) => {
+app.post('/api/auth/login', loginRateLimiter, (req, res, next) => {
     passport.authenticate('local', async (err, user, info) => {
         if (err) {
             return res.status(500).json({ error: 'Authentication error' });
@@ -4512,6 +4562,15 @@ app.put('/api/users/:id', requireAuth, async (req, res) => {
 
         // Whitelist allowed fields to prevent mass assignment
         const { email, disabled, role, allowedSkills } = req.body;
+        if (email !== undefined && (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+            return res.status(400).json({ error: 'Invalid email format' });
+        }
+        if (role !== undefined && role !== 'admin' && role !== 'user') {
+            return res.status(400).json({ error: 'role must be "admin" or "user"' });
+        }
+        if (disabled !== undefined && typeof disabled !== 'boolean') {
+            return res.status(400).json({ error: 'disabled must be true or false' });
+        }
         const updates = {};
         if (email !== undefined) updates.email = email;
         if (disabled !== undefined) updates.disabled = disabled;
@@ -9439,6 +9498,16 @@ async function loadApiKeys() {
     }
 }
 
+// The keys that may be used now: switched on, and belonging to nobody or to an
+// account that is not disabled. Every sign-in with a key looks it up here.
+async function loadUsableApiKeys() {
+    const usable = [];
+    for (const k of await loadApiKeys()) {
+        if (k.active && (!k.userId || await isAccountActive(k.userId))) usable.push(k);
+    }
+    return usable;
+}
+
 async function saveApiKeys(keys) {
     await ensureDataDir();
     // Encrypt sensitive fields before saving
@@ -9582,8 +9651,8 @@ async function optionalAuth(req, res, next) {
 
     // If headers are provided, validate them
     try {
-        const keys = await loadApiKeys();
-        const keyData = keys.find(k => timingSafeCompare(k.key, apiKey) && timingSafeCompare(k.secret, apiSecret) && k.active);
+        const keys = await loadUsableApiKeys();
+        const keyData = keys.find(k => timingSafeCompare(k.key, apiKey) && timingSafeCompare(k.secret, apiSecret));
 
         if (!keyData) {
             return res.status(401).json({ error: 'Invalid or inactive API key' });
@@ -9693,8 +9762,8 @@ async function requireAuth(req, res, next) {
     if (authHeader && authHeader.startsWith('Bearer ')) {
         const bearerToken = authHeader.substring(7);
         try {
-            const keys = await loadApiKeys();
-            const keyData = keys.find(k => timingSafeCompare(k.key, bearerToken) && k.active && k.bearerOnly === true);
+            const keys = await loadUsableApiKeys();
+            const keyData = keys.find(k => timingSafeCompare(k.key, bearerToken) && k.bearerOnly === true);
 
             if (!keyData) {
                 return res.status(401).json({ error: 'Invalid or inactive Bearer token' });
@@ -9821,8 +9890,8 @@ async function requireAdmin(req, res, next) {
 
         // Check for admin permission
         try {
-            const keys = await loadApiKeys();
-            const keyData = keys.find(k => timingSafeCompare(k.key, apiKey) && timingSafeCompare(k.secret, apiSecret) && k.active);
+            const keys = await loadUsableApiKeys();
+            const keyData = keys.find(k => timingSafeCompare(k.key, apiKey) && timingSafeCompare(k.secret, apiSecret));
 
             if (!keyData) {
                 return res.status(401).json({ error: 'Invalid or inactive API key' });
@@ -17627,13 +17696,16 @@ async function loadConversationMessages(userId, conversationId) {
 }
 
 // Save messages for a conversation
-async function saveConversationMessages(userId, conversationId, messages, { memoryUserId = userId } = {}) {
+// `turn` is the running reply this save belongs to: once its chat was deleted
+// (turn.chatDeleted) nothing is saved, whichever of the two finishes first.
+async function saveConversationMessages(userId, conversationId, messages, { memoryUserId = userId, turn = null } = {}) {
     // Validate conversationId format to prevent path traversal
     if (!/^[a-zA-Z0-9_-]+$/.test(conversationId)) {
         throw new Error('Invalid conversation ID format');
     }
     const userDir = await ensureUserConversationsDir(userId);
     const messagesPath = path.join(userDir, `${conversationId}.json`);
+    if (turn && turn.chatDeleted) return;
     await safeWriteFile(messagesPath, encodeConversationData(messages));
 
     // Update messageCount in conversations index — and CREATE the entry when
@@ -17645,6 +17717,7 @@ async function saveConversationMessages(userId, conversationId, messages, { memo
     // response would be invisible / show as an empty "New Conversation".
     try {
         await updateConversationsIndex(userId, (conversations) => {
+            if (turn && turn.chatDeleted) return false;
             const conv = conversations.find(c => c.id === conversationId);
             if (conv) {
                 conv.messageCount = messages.length;
@@ -17671,6 +17744,7 @@ async function saveConversationMessages(userId, conversationId, messages, { memo
     } catch (e) {
         // Non-critical - don't fail message save if index update fails
     }
+    if (turn && turn.chatDeleted) await fs.unlink(messagesPath).catch(() => {});
 
     // Memory no longer extracts facts from saved turns. The model's memory is
     // the per-theme CORE MEMORY (services/coreMemory.js), fed by
@@ -19191,6 +19265,19 @@ app.delete('/api/conversations/:id', requireAuth, async (req, res) => {
             return res.status(400).json({ error: 'Invalid conversation ID' });
         }
 
+        // Stop the replies still being written for it, and keep them from being saved.
+        const running = activeStreamingJobs.get(id);
+        if (running && running.userId === userId) {
+            running.chatDeleted = true;
+            running.abortController.abort();
+            activeStreamingJobs.delete(id);
+        }
+        for (const [jobId, job] of sidecarTurns) {
+            if (job.conversationId !== id || job.userId !== userId) continue;
+            job.abortController.abort();
+            sidecarTurns.delete(jobId);
+        }
+
         const removed = await updateConversationsIndex(userId, (conversations) => {
             const index = conversations.findIndex(c => c.id === id);
             if (index === -1) return false;
@@ -19407,7 +19494,7 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
                     stoppedByUser: true
                 };
                 conversationMsgs.push(assistantMessage);
-                await saveConversationMessages(job.userId, id, conversationMsgs, { memoryUserId: job.memoryUserId || job.userId });
+                await saveConversationMessages(job.userId, id, conversationMsgs, { memoryUserId: job.memoryUserId || job.userId, turn: job });
                 console.log(`[Chat Stream] Cancelled stream for conversation ${id}, partial response saved (${job.content.length} chars)`);
             } catch (saveErr) {
                 console.error(`[Chat Stream] Failed to save partial response on cancel:`, saveErr);
@@ -23882,7 +23969,7 @@ const chatStreamHandlerInner = async (req, res) => {
                                 responseTime: Date.now() - streamStartTime,
                                 backgroundCompleted: true,
                             });
-                            await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId });
+                            await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId, turn: req._streamingJob });
                             console.log(`[Chat Stream] Map-reduce background response saved to conversation ${streamingConversationId}`);
                         } catch (saveErr) {
                             console.error(`[Chat Stream] Failed to save map-reduce background response:`, saveErr);
@@ -31545,12 +31632,12 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         answerRepeated: priorAnswerHits ? priorAnswerHits : undefined,
                     };
                     conversationMsgs.push(assistantMessage);
-                    await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId });
+                    await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId, turn: req._streamingJob });
                     console.log(`[Chat Stream] Response saved to ${streamingConversationId} (clientConnected=${clientConnected})`);
                     try { if (toolCtx && toolCtx._assistantJobs) toolCtx._assistantJobs._closed = true; } catch (_) { /* */ }
                     try {
                         const b = toolCtx && toolCtx._convBoard;
-                        if (b && !req.delegate) {
+                        if (b && !req.delegate && !req._streamingJob?.chatDeleted) {
                             const entries = b.since(toolCtx._turnStartSeq || 0);
                             if (entries.length) workLog.recordTurn(workLogOwner(req), streamingConversationId, { ask: leadHandoff.cleanAsk(latestUserText || ''), entries }).catch(() => {});
                         }

@@ -20,21 +20,39 @@ async function ensureDataDir() {
     }
 }
 
+// Which accounts may be used, kept from the last read or save of the file, so an
+// API key's owner can be checked on every request without reading it again.
+let accountActive = null; // Map: user id -> true/false
+let saveCount = 0;
+function noteAccounts(users) {
+    accountActive = new Map(users.map(u => [u.id, u.disabled !== true && u.status !== 'disabled']));
+}
+
+/** False for a disabled account, and for one that no longer exists. */
+async function isAccountActive(id) {
+    if (!accountActive) await loadUsers();
+    return accountActive.get(id) === true;
+}
+
 /**
  * Load all users from the JSON file
  * @returns {Promise<Array>} Array of user objects
  */
 async function loadUsers() {
+    const savesBefore = saveCount;
     // A read can land while another request is saving. Saves are atomic now
     // (see saveUsers), and a half-written file from an older writer is read
     // again instead of failing the request with "Unexpected end of JSON input".
     for (let attempt = 0; ; attempt++) {
         try {
-            const data = await fs.readFile(USERS_FILE, 'utf8');
-            return JSON.parse(data);
+            const users = JSON.parse(await fs.readFile(USERS_FILE, 'utf8'));
+            // A read that overlapped a save may hold the older list.
+            if (savesBefore === saveCount) noteAccounts(users);
+            return users;
         } catch (error) {
             if (error.code === 'ENOENT') {
                 // File doesn't exist yet, return empty array
+                if (savesBefore === saveCount) noteAccounts([]);
                 return [];
             }
             if (error instanceof SyntaxError && attempt < 4) {
@@ -56,7 +74,10 @@ async function saveUsers(users) {
     // or the new one, never an empty or partial one.
     const tmp = `${USERS_FILE}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     await fs.writeFile(tmp, JSON.stringify(users, null, 2));
+    saveCount++;
     try { await fs.rename(tmp, USERS_FILE); } catch (e) { await fs.unlink(tmp).catch(() => {}); throw e; }
+    saveCount++;
+    noteAccounts(users);
 }
 
 // Every change is read-modify-write of the whole file, often with a slow bcrypt
@@ -270,6 +291,16 @@ async function createUser({ username, email, password, role = 'user' }) {
     return userWithoutPassword;
 }
 
+// Without an admin who can sign in, nobody can manage users, keys or settings.
+function hasActiveAdmin(users) {
+    return users.some(u => u.role === 'admin' && u.disabled !== true && u.status !== 'disabled' && u.status !== 'pending');
+}
+function assertAdminLeft(before, after) {
+    if (hasActiveAdmin(before) && !hasActiveAdmin(after)) {
+        throw new Error('This is the only active admin account. Make another user an admin first.');
+    }
+}
+
 /**
  * Update user
  * @param {string} id - User ID
@@ -289,6 +320,11 @@ async function updateUser(id, updates) {
     // Don't allow changing id or createdAt
     delete updates.id;
     delete updates.createdAt;
+
+    if (updates.email !== undefined && users.some((u, i) => i !== index && u.email && u.email.toLowerCase() === updates.email.toLowerCase())) {
+        throw new Error('Email already exists');
+    }
+    assertAdminLeft(users, users.map((u, i) => (i === index ? { ...u, ...updates } : u)));
 
     // If updating password, hash it
     if (updates.password) {
@@ -323,6 +359,7 @@ async function deleteUser(id) {
     if (filtered.length === users.length) {
         throw new Error('User not found');
     }
+    assertAdminLeft(users, filtered);
 
     await saveUsers(filtered);
     return true;
@@ -468,13 +505,7 @@ async function disableUser(id) {
         throw new Error('User not found');
     }
 
-    // Can't disable the last admin
-    if (users[index].role === 'admin') {
-        const activeAdmins = users.filter(u => u.role === 'admin' && u.status === 'active');
-        if (activeAdmins.length <= 1) {
-            throw new Error('Cannot disable the only admin account');
-        }
-    }
+    assertAdminLeft(users, users.filter((u, i) => i !== index));
 
     users[index].status = 'disabled';
     users[index].updatedAt = new Date().toISOString();
@@ -512,6 +543,7 @@ async function enableUser(id) {
 
 module.exports = {
     getUserById,
+    isAccountActive,
     getUserByUsername,
     getUserByEmail,
     createUser: serialized(createUser),
