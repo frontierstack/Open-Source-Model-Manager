@@ -3564,12 +3564,59 @@ if (originalReap) {
     };
 }
 
+// The store derives an scrypt key for every read and every write, on this
+// thread: about 30 ms to open a session and 60 ms to touch it, for EVERY request
+// of a signed-in browser, during which no other request or token stream moved.
+// Keep the opened session for as long as its file is unchanged (logout and
+// expiry still work: a deleted or rewritten file misses), and stamp the last
+// access every ten minutes instead of every request; sessions live 7 days.
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_TOUCH_MS = 10 * 60 * 1000;
+const openSessions = new Map(); // session id -> { json, mtimeMs, lastAccess }
+const readSession = sessionStore.get;
+sessionStore.get = function (sessionId, callback) {
+    fsSync.stat(path.join(SESSION_DIR, `${sessionId}.json`), (statErr, st) => {
+        const mtimeMs = statErr ? null : st.mtimeMs;
+        const hit = openSessions.get(sessionId);
+        if (hit && hit.mtimeMs === mtimeMs && Date.now() - hit.lastAccess < SESSION_TTL_MS) {
+            return callback(null, JSON.parse(hit.json));
+        }
+        openSessions.delete(sessionId);
+        readSession.call(this, sessionId, (err, session) => {
+            if (!err && session && mtimeMs !== null) {
+                if (openSessions.size > 1000) openSessions.clear();
+                openSessions.set(sessionId, { json: JSON.stringify(session), mtimeMs, lastAccess: session.__lastAccess || Date.now() });
+            }
+            callback(err, session);
+        });
+    });
+};
+
+// Nothing removes expired session files (the store's own cleanup is stopped
+// above). A live session's file is rewritten at least every ten minutes it is
+// used, so one untouched for longer than a session lasts is certainly expired.
+async function removeExpiredSessionFiles() {
+    for (const name of await fs.readdir(SESSION_DIR).catch(() => [])) {
+        if (!name.endsWith('.json')) continue;
+        const file = path.join(SESSION_DIR, name);
+        const st = await fs.stat(file).catch(() => null);
+        if (st && Date.now() - st.mtimeMs > SESSION_TTL_MS + 24 * 60 * 60 * 1000) await fs.unlink(file).catch(() => {});
+    }
+}
+setTimeout(removeExpiredSessionFiles, 60 * 1000).unref();
+setInterval(removeExpiredSessionFiles, 24 * 60 * 60 * 1000).unref();
+
 // Override touch() to handle missing session files gracefully.
 // When a session cookie references a file that was deleted (reap, manual cleanup),
 // the default touch() throws ENOENT which bubbles up as a request error.
 const originalTouch = sessionStore.touch;
 if (originalTouch) {
     sessionStore.touch = function(sessionId, session, callback) {
+        const open = openSessions.get(sessionId);
+        if (open && Date.now() - open.lastAccess < SESSION_TOUCH_MS) {
+            if (callback) callback();
+            return;
+        }
         originalTouch.call(this, sessionId, session, function(err) {
             if (err && err.code === 'ENOENT') {
                 // Session file gone — treat as expired, not a crash
