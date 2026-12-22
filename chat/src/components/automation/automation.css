@@ -1237,4 +1237,6 @@
     .auto-iconrail { width: 60px; flex-direction: column; justify-content: center; padding: 4px 2px; border-top: 0; border-right: 1px solid var(--rule); padding-left: env(safe-area-inset-left); }
     .auto-iconrail__btn { flex: 0 1 50px; width: 58px; }
     .auto-toolbar { min-height: 48px; }
+    .automation-flow .react-flow__controls { flex-direction: row; }
+    .auto-iconrail__lbl { font-size: 11px; }
 }

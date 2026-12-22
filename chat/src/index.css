@@ -6412,6 +6412,8 @@ textarea.set-input.tpl-code { font-family: ui-monospace, SFMono-Regular, Menlo, 
     .artifact-card .ui-icon-btn { width: 44px; height: 44px; }
     .artifact-card .ui-icon-btn svg { width: 18px; height: 18px; }
     .srcx-bar.bar-style, .tool-chip-header { min-height: 44px; }
+    .srcx-site a { min-height: 40px; align-items: center; }
+    .team-goal-more { min-height: 40px; }
 
     /* --- Composer: compact, no status line unless the context runs full --- */
     .composer-wrapper { padding: 6px 10px 8px; }
@@ -6511,4 +6513,21 @@ textarea.set-input.tpl-code { font-family: ui-monospace, SFMono-Regular, Menlo, 
 @media (prefers-reduced-motion: reduce) {
     .sheet, .sheet-scrim { animation: none; }
     .sb-drawer, .sb-scrim { transition: none !important; }
+}
+/* Tablets: the desktop layout, with targets a finger can hit. */
+@media (min-width: 768px) and (min-height: 500.02px) and (hover: none) and (pointer: coarse) {
+    .app-toolbar .ctl-icon-md, .app-toolbar .ctl-chip { min-width: 40px; height: 40px; min-height: 40px; }
+    .composer-chip-persona, .composer-chip-model, .composer-chip-effort { height: 40px !important; }
+    .composer-chip-caret { display: none; }
+    .composer-bottom-row button[aria-label="Attach files"],
+    .composer-bottom-row button[aria-label="Send"],
+    .composer-bottom-row button[aria-label="Queue message"],
+    .composer-bottom-row button[aria-label="Stop"] { width: 40px !important; height: 40px !important; }
+    .msg-attach-chip, .srcx-bar.bar-style, .tool-chip-header { min-height: 40px; }
+    .code-block .code-header { height: 40px; }
+    .code-hbtn { width: 38px !important; height: 38px !important; }
+    .artifact-card .ui-icon-btn, .artifacts-panel .ui-icon-btn, .dlg .ui-icon-btn { width: 40px; height: 40px; }
+    .sb-row { min-height: 42px; }
+    .sb-row:hover .sb-row-title { padding-right: 0; }
+    .chat-composer-textarea, .sb-search input { font-size: 16px !important; }
 }
