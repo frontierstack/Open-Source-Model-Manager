@@ -18,6 +18,8 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { defaultEngineForm, EngineHint, EnginePicker, EngineLoadForm } from './EnginesCard';
 import GpuSelector from './shared/GpuSelector';
+import MobileMore from './shared/MobileMore';
+import useBackClose from './shared/useBackClose';
 import {
     useGpuInventory, useHfLoadConfig, useHfLoadDialog, useLibraryLoadDialog, useLlamacppConfig,
 } from './shared/loadState';
@@ -31,6 +33,10 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
     const [llamacppLoadDialog, setLlamacppLoadDialog] = useLibraryLoadDialog();
     const [llamacppLoading, setLlamacppLoading] = useState(false);
     const [llamacppConfig, setLlamacppConfig] = useLlamacppConfig();
+    const closeHf = () => !hfLoading && setHfLoadDialog({ open: false, repoId: '', format: '' });
+    const closeLibrary = () => !llamacppLoading && setLlamacppLoadDialog({ open: false, modelName: '' });
+    useBackClose(hfLoadDialog.open, closeHf);
+    useBackClose(llamacppLoadDialog.open, closeLibrary);
     // N-gram table facts + the server's auto placement for the model in the
     // load dialog (null = not fetched / model has none).
     const [ngramInfo, setNgramInfo] = useState(null);
@@ -269,9 +275,10 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
             {/* Load HuggingFace repo via sglang (non-GGUF formats) */}
             <Dialog
                 open={hfLoadDialog.open}
-                onClose={() => !hfLoading && setHfLoadDialog({ open: false, repoId: '', format: '' })}
+                onClose={closeHf}
                 maxWidth="sm"
                 fullWidth
+                fullScreen={isMobile}
             >
                 <DialogTitle sx={{ pb: 1 }}>
                     Load from Hugging Face
@@ -419,9 +426,10 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                 "configure and launch" pattern for both backends. */}
             <Dialog
                 open={llamacppLoadDialog.open}
-                onClose={() => !llamacppLoading && setLlamacppLoadDialog({ open: false, modelName: '' })}
+                onClose={closeLibrary}
                 maxWidth="sm"
                 fullWidth
+                fullScreen={isMobile}
             >
                 <DialogTitle sx={{ pb: 1 }}>
                     Load model
@@ -619,6 +627,7 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                             </Select>
                         </FormControl>
 
+                        <MobileMore isMobile={isMobile} label="More settings">
                         <FormControl size="small">
                             <InputLabel>KV cache K</InputLabel>
                             <Select
@@ -827,6 +836,7 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                                 />
                             </Tooltip>
                         </Box>
+                        </MobileMore>
                         </>)}
                     </Box>
                 </DialogContent>

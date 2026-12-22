@@ -30,9 +30,22 @@ function jump(id) {
     }, 30);
 }
 
-export default function MyModelsPanel({ instancesLoaded = 0, modelsCount = 0, diskBytes = 0, hasHfCache = false, children }) {
+export default function MyModelsPanel({ instancesLoaded = 0, modelsCount = 0, diskBytes = 0, hasHfCache = false, isMobile = false, children }) {
     const disk = diskBytes > 0 ? `${(diskBytes / 1024 ** 3).toFixed(diskBytes > 100 * 1024 ** 3 ? 0 : 1)} GB` : '—';
     const links = LINKS.filter(([id]) => (id === 'running' ? instancesLoaded > 0 : id === 'hf-cache' ? hasHfCache : true));
+    if (isMobile) {
+        return (
+            <div className="mmod">
+                <p className="mmod__facts">
+                    <b>{instancesLoaded}</b> running <i>·</i> <b>{modelsCount}</b> downloaded <i>·</i> <b>{disk}</b> on disk
+                </p>
+                <nav className="mmod__jumps" aria-label="My Models sections">
+                    {links.map(([id, label]) => <button key={id} type="button" onClick={() => jump(id)}>{id === 'roles' ? 'Agents' : label}</button>)}
+                </nav>
+                {children}
+            </div>
+        );
+    }
     return (
         <div className="flex flex-col gap-4">
             <div

@@ -3,6 +3,7 @@ import { Cpu as MemoryIcon, Square as StopIcon } from 'lucide-react';
 import Tooltip from '@mui/material/Tooltip';
 import { useLiveFeed } from '../stores/liveFeed';
 import ModelsSection from './ModelsSection';
+import MobileMore from './shared/MobileMore';
 
 // Running instances on the My Models page. Each card shows the model, its
 // engine and port, then every setting it was loaded with as a label/value
@@ -119,8 +120,10 @@ function Spark({ values }) {
     );
 }
 
-function LiveStats({ stats, gpus, instance }) {
-    if (!stats) return <div className="mm-live mm-live--empty">Collecting live statistics…</div>;
+// `more` (phones): the load settings, folded together with the detail rows so a
+// running model fits one screen.
+function LiveStats({ stats, gpus, instance, more }) {
+    if (!stats) return <><div className="mm-live mm-live--empty">Collecting live statistics…</div>{more}</>;
     const generating = stats.live?.liveTps > 0 || (stats.busy > 0);
     const decodeNow = stats.live?.liveTps;
     const last = stats.last;
@@ -157,6 +160,7 @@ function LiveStats({ stats, gpus, instance }) {
                     <span className="mm-live__sub">{stats.totals ? `${fmtNum(stats.totals.requests)} requests · ${fmtNum(stats.totals.genTokens)} tokens out` : '—'}</span>
                 </div>
             </div>
+            <MobileMore isMobile={!!more} label="Details and load settings">
             <dl className="mm-live__rows">
                 {last && (
                     <div><dt>Last request</dt><dd>{fmtNum(last.promptTokens)} in{last.reusedTokens ? ` (${fmtNum(last.reusedTokens)} cached)` : ''} · {fmtNum(last.genTokens)} out{last.genMs ? ` · ${fmtSpan((last.promptMs || 0) + last.genMs)}` : ''}</dd></div>
@@ -180,14 +184,28 @@ function LiveStats({ stats, gpus, instance }) {
                     ))}
                 </div>
             )}
+            {more}
+            </MobileMore>
         </div>
     );
 }
 
-function InstanceCard({ instance, onStop, stats, gpus }) {
+function InstanceCard({ instance, onStop, stats, gpus, isMobile }) {
     const engine = ENGINE_LABEL[instance.backend] || 'llama.cpp';
     const status = instance.status || 'running';
     const ready = status === 'running';
+    const specs = (
+        <dl className="mm-specs grid border-t px-4 py-3" style={{ borderColor: 'var(--border-primary)' }}>
+            {specsFor(instance).map(([label, value, tip, on]) => (
+                <Tooltip key={label} title={tip || ''} placement="top" disableInteractive>
+                    <div className="min-w-0">
+                        <dt className="truncate text-[0.68rem]" style={{ color: 'var(--text-tertiary)' }}>{label}</dt>
+                        <dd className="m-0 truncate text-[0.8rem] font-medium tabular-nums" style={{ color: on ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{value}</dd>
+                    </div>
+                </Tooltip>
+            ))}
+        </dl>
+    );
     return (
         <div className="mm-instance flex flex-col rounded-xl border" style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border-primary)' }}>
             <div className="flex items-center gap-3 px-4 pt-3.5 pb-3">
@@ -217,17 +235,8 @@ function InstanceCard({ instance, onStop, stats, gpus }) {
                     </button>
                 </Tooltip>
             </div>
-            {(instance.status || 'running') === 'running' && <LiveStats stats={stats} gpus={gpus} instance={instance} />}
-            <dl className="mm-specs grid border-t px-4 py-3" style={{ borderColor: 'var(--border-primary)' }}>
-                {specsFor(instance).map(([label, value, tip, on]) => (
-                    <Tooltip key={label} title={tip || ''} placement="top" disableInteractive>
-                        <div className="min-w-0">
-                            <dt className="truncate text-[0.68rem]" style={{ color: 'var(--text-tertiary)' }}>{label}</dt>
-                            <dd className="m-0 truncate text-[0.8rem] font-medium tabular-nums" style={{ color: on ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{value}</dd>
-                        </div>
-                    </Tooltip>
-                ))}
-            </dl>
+            {ready && <LiveStats stats={stats} gpus={gpus} instance={instance} more={isMobile ? specs : null} />}
+            {!(ready && isMobile) && specs}
         </div>
     );
 }
@@ -320,7 +329,7 @@ function ImageInstanceCard({ instance, onStop }) {
     );
 }
 
-export default function RunningInstancesPanel({ instances = [], imageInstances = [], onStop }) {
+export default function RunningInstancesPanel({ instances = [], imageInstances = [], onStop, isMobile = false }) {
     const gpus = useLiveFeed((s) => s.systemStats?.gpus);
     // Live statistics, every 2 s while the page is visible.
     const [live, setLive] = useState(null);
@@ -347,7 +356,7 @@ export default function RunningInstancesPanel({ instances = [], imageInstances =
         >
             <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
                 {instances.map((instance) => (
-                    <InstanceCard key={instance.name} instance={instance} onStop={onStop} stats={live?.[instance.name]} gpus={gpus} />
+                    <InstanceCard key={instance.name} instance={instance} onStop={onStop} stats={live?.[instance.name]} gpus={gpus} isMobile={isMobile} />
                 ))}
                 {imageInstances.map((instance) => (
                     <ImageInstanceCard key={`image:${instance.name}`} instance={instance} onStop={onStop} />

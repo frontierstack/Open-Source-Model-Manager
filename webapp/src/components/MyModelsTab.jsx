@@ -18,11 +18,12 @@ import ModelsSection from './ModelsSection';
 import MyModelsPanel from './MyModelsPanel';
 import RunningInstancesPanel from './RunningInstancesPanel';
 import { formatBytes, extractParameterSize } from './shared/modelFiles';
+import LibraryRow from './LibraryRow';
 import { useKept } from './shared/useKept';
 import { openHfLoadDialog, openLibraryLoadDialog } from './shared/loadState';
 
 // My Models tab: running models, library, Hugging Face cache, engines, routing.
-function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, handleStopInstance, activeDownloads, onOpenDiscover, handleCancelDownload, handleResumeDownload, resumingModel, handleDeleteModel, user, fetchModels, fetchInstances, instances }) {
+function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, handleStopInstance, activeDownloads, onOpenDiscover, handleCancelDownload, handleResumeDownload, resumingModel, handleDeleteModel, user, fetchModels, fetchInstances, instances, isMobile }) {
     const [copyStarting, setCopyStarting] = useKept('models.copyStarting', null);
     const [hfCacheEntries, setHfCacheEntries] = useKept('models.hfCacheEntries', []);
     const [hfCacheTotalBytes, setHfCacheTotalBytes] = useKept('models.hfCacheTotalBytes', 0);
@@ -71,6 +72,7 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
             modelsCount={models.filter(m => !m.externalInstance).length}
             diskBytes={models.filter(m => !m.externalInstance).reduce((n, m) => n + (Number(m.fileSize) || 0), 0)}
             hasHfCache={hfCacheEntries.length > 0}
+            isMobile={isMobile}
         >
         <Grid container spacing={1.5}>
             {/* Running Instances — Phase 7 Tailwind port */}
@@ -80,6 +82,7 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
                         instances={liveInstances}
                         imageInstances={imageInstances}
                         onStop={handleStopInstance}
+                        isMobile={isMobile}
                     />
                 </Grid>
             )}
@@ -110,11 +113,11 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
                                 </Button>
                             </Box>
                         ) : (
-                            <Grid container spacing={2}>
+                            <Grid container spacing={isMobile ? 0 : 2} className={isMobile ? 'lib' : undefined}>
                                 {activeDownloads
                                     .filter(d => (d.status === 'downloading' || d.status === 'starting') && !models.some(m => m.name === d.modelName))
                                     .map(d => (
-                                        <Grid item xs={12} sm={6} md={4} key={`dl-${d.downloadId}`}>
+                                        <Grid item xs={12} sm={6} md={4} key={`dl-${d.downloadId}`} className="lib__dl">
                                             <Card variant="outlined" className="mm-card-downloading">
                                                 <CardContent sx={{ p: 2, '&:last-child': { pb: 2 } }}>
                                                     <Typography variant="h6" sx={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', mb: 0.5 }}>{d.modelName || d.ggufRepo}</Typography>
@@ -165,6 +168,39 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
                                     })() : null;
                                     const liveDownload = trackedDownload || manifestDownload;
                                     const canResumeModel = isIncomplete && ds.resumable !== false && !liveDownload;
+                                    if (isMobile) {
+                                        // The list's own contextSize is only a default for models that are not loaded.
+                                        const loadedCtx = isRunning ? ((engineInstance || liveInstances.find(i => i.name === model.name))?.config?.contextSize || 0) : 0;
+                                        const state = liveDownload ? ['Downloading', 'info']
+                                            : isIncomplete ? [incompleteLabel, 'warn']
+                                            : isCrashed ? [model.status, 'bad']
+                                            : isRunning ? [`Running${engineCopies > 1 ? ` ×${engineCopies}` : ''}`, 'ok']
+                                            : isLoading ? [model.status, 'info']
+                                            : null;
+                                        return (
+                                            <LibraryRow
+                                                key={model.name}
+                                                name={model.name}
+                                                state={state}
+                                                facts={[
+                                                    model.kind === 'image' && 'Image',
+                                                    model.quantization,
+                                                    paramSize,
+                                                    model.fileSize && `${(model.fileSize / 1024 ** 3).toFixed(1)} GB`,
+                                                    loadedCtx >= 1024 && `${Math.round(loadedCtx / 1024)}K context`,
+                                                ].filter(Boolean)}
+                                                action={canResumeModel
+                                                    ? { label: missingFiles ? 'Get files' : 'Resume', busy: resumingModel === model.name, run: () => handleResumeDownload(model.name) }
+                                                    : (!isRunning && !isLoading && !liveDownload && !isIncomplete)
+                                                        ? { label: 'Load', run: () => openLibraryLoadDialog(model.name) }
+                                                        : null}
+                                                onCopy={canCopy ? () => handleRunCopy(engineInstance.name) : null}
+                                                onDelete={() => handleDeleteModel(model.name)}
+                                            >
+                                                {liveDownload && <LibraryDownload download={liveDownload} onCancel={trackedDownload ? handleCancelDownload : null} />}
+                                            </LibraryRow>
+                                        );
+                                    }
                                     return (
                                         <Grid item xs={12} sm={6} md={4} key={model.name}>
                                             <Card variant="outlined" className={liveDownload ? 'mm-card-downloading' : undefined} sx={{

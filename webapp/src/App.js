@@ -926,6 +926,7 @@ const App = () => {
                                         handleResumeDownload={onResumeDownload}
                                         handleDiscardPartial={onDiscardPartial}
                                         handleCancelDownload={onCancelDownload}
+                                        isMobile={isMobile}
                                     />
                                 )}
                                 {activeId === 1 && (
@@ -945,6 +946,7 @@ const App = () => {
                                         handleCancelDownload={onCancelDownload}
                                         handleResumeDownload={onResumeDownload}
                                         onOpenDiscover={openDiscover}
+                                        isMobile={isMobile}
                                     />
                                 )}
                                 {activeId === 2 && <UsersTab user={user} showSnackbar={showSnackbar} isMobile={isMobile} />}
