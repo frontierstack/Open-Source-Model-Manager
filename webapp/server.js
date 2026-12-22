@@ -9231,12 +9231,14 @@ setInterval(async () => {
 // Save stats on process termination
 process.on('SIGTERM', async () => {
     console.log('SIGTERM received, saving usage stats...');
+    logHistory.flush();
     await saveApiKeyUsageStats();
     process.exit(0);
 });
 
 process.on('SIGINT', async () => {
     console.log('SIGINT received, saving usage stats...');
+    logHistory.flush();
     await saveApiKeyUsageStats();
     process.exit(0);
 });
