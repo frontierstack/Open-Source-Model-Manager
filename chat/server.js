@@ -53,6 +53,10 @@ app.use(express.static(path.join(__dirname, 'public'), {
     },
 }));
 
+// A tab from before an update asks for a chunk that is gone: say so, instead of
+// answering with the page below, which the browser would try to run as a script.
+app.use('/chunks', (req, res) => res.status(404).end());
+
 // Proxy all /api/* requests to the main webapp
 const apiProxy = createProxyMiddleware({
     target: WEBAPP_URL,
