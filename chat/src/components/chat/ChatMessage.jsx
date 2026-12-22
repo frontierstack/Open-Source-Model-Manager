@@ -9,14 +9,16 @@ import ToolIconStack, { ToolTile } from './ToolIconStack';
 import { PREVIEWABLE_LANGS } from '../../utils/toolCodeArtifacts';
 import SmoothCollapse from './SmoothCollapse';
 import { distinctTools } from '../../utils/toolIcons';
-import FilePreviewModal, { isAttachmentPreviewable } from './FilePreviewModal';
-import ChartBlock from './ChartBlock';
+import { isAttachmentPreviewable } from '../../utils/attachments';
+import { lazyPart } from '../../utils/lazyPart';
+import ChartBlock from './LazyChart';
 import ImageBlock from './ImageBlock';
 import VideoBlock from './VideoBlock';
 import ArtifactList from './ArtifactList';
 import { useChatStore } from '../../stores/useChatStore';
 import { splitNarration, totalToolMs } from '../../utils/narrationSegments';
 import { modelDisplayName } from '../../utils/modelDisplayName';
+const FilePreviewModal = lazyPart(() => import(/* webpackChunkName: "file-preview" */ './FilePreviewModal'));
 
 // Short model names in the pairing UI; the full id always rides in title=.
 const shortModel = (name) => modelDisplayName(name) || String(name || '');

@@ -1,5 +1,4 @@
 import React, { useState, useRef, useEffect } from 'react';
-import Hls from 'hls.js';
 
 // Inline video renderer for the find_video native tool result. Receives the
 // videoSpec object the server returned in tool_result.result.videoSpec:
@@ -60,17 +59,21 @@ function HlsVideo({ src, poster, streamType, style }) {
             try { video.src = src; const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch (_) { /* ignore */ }
         };
         // Safari/iOS play HLS natively; everywhere else use hls.js (MSE).
-        if (isHls && !video.canPlayType('application/vnd.apple.mpegurl') && Hls && Hls.isSupported()) {
-            hls = new Hls({ enableWorker: true });
-            hls.loadSource(src);
-            hls.attachMedia(video);
-            hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (isHls && !video.canPlayType('application/vnd.apple.mpegurl')) {
+            import(/* webpackChunkName: "hls" */ 'hls.js').then(({ default: Hls }) => {
                 if (cancelled) return;
-                const p = video.play(); if (p && p.catch) p.catch(() => {});
-            });
-            hls.on(Hls.Events.ERROR, (_evt, data) => {
-                if (data && data.fatal) { try { hls.destroy(); } catch (_) { /* ignore */ } hls = null; if (!cancelled) playNative(); }
-            });
+                if (!Hls.isSupported()) { playNative(); return; }
+                hls = new Hls({ enableWorker: true });
+                hls.loadSource(src);
+                hls.attachMedia(video);
+                hls.on(Hls.Events.MANIFEST_PARSED, () => {
+                    if (cancelled) return;
+                    const p = video.play(); if (p && p.catch) p.catch(() => {});
+                });
+                hls.on(Hls.Events.ERROR, (_evt, data) => {
+                    if (data && data.fatal) { try { hls.destroy(); } catch (_) { /* ignore */ } hls = null; if (!cancelled) playNative(); }
+                });
+            }).catch(() => { if (!cancelled) playNative(); });
         } else {
             playNative();
         }
