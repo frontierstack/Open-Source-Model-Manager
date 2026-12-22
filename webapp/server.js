@@ -41334,17 +41334,22 @@ app.use((req, res) => {
             try {
                 const refs = new Set();
                 for (const t of taken) {
-                    for (const m of String(t.task).matchAll(/\/workspace\/[A-Za-z0-9._\/-]+/g)) refs.add(m[0]);
-                }
-                if (refs.size) {
-                    const ws = await sandboxRunner.describeWorkspaceBucket(ctx.userId, ctx.workspaceBucket).catch(() => null);
-                    const present = new Set();
-                    if (ws) {
-                        for (const f of (ws.files || [])) present.add(`/workspace/${f.rel}`);
-                        for (const d of (ws.dirs || [])) present.add(`/workspace/${d.rel}`);
-                        for (const r of (ws.repos || [])) present.add(`/workspace/${r.rel}`);
+                    for (const m of String(t.task).matchAll(/\/workspace\/[A-Za-z0-9._\/-]+/g)) {
+                        // "save it to /workspace/x" names the job's own output.
+                        if (/\b(?:sav|writ|stor|put|creat|output|export|download)\w*\b[^.\n]{0,80}\b(?:to|as|in|into|at|under)\s+[`"']?$/i.test(String(t.task).slice(0, m.index))) continue;
+                        const ref = m[0].replace(/[.\/-]+$/, '');
+                        if (ref !== '/workspace') refs.add(ref);
                     }
-                    const missing = [...refs].filter(r => ![...present].some(p => p === r || p.startsWith(r + '/') || r.startsWith(p + '/')));
+                }
+                const bucketDir = refs.size ? require('./services/sandboxRunner').workspaceBucketDir(ctx.userId, ctx.workspaceBucket) : null;
+                if (bucketDir) {
+                    // Present = the path itself, or a folder it would sit in.
+                    const exists = async (r) => {
+                        const parts = path.posix.normalize(r).split('/').slice(2);
+                        return !parts.length || !!(await fs.stat(path.join(bucketDir, parts[0])).catch(() => null));
+                    };
+                    const missing = [];
+                    for (const r of refs) if (!(await exists(r))) missing.push(r);
                     if (missing.length && missing.length === refs.size) {
                         return {
                             error: 'not_written_yet',
