@@ -217,7 +217,7 @@ function DiscoverPanel({ showSnackbar, partialDownloads, resumingModel, handleRe
                     const data = await res.json();
                     setRepoSizes(prev => ({
                         ...prev,
-                        [id]: { totalBytes: data.totalBytes, weightBytes: data.weightBytes, kvBytesPerToken: data.kvBytesPerToken }
+                        [id]: { totalBytes: data.totalBytes, weightBytes: data.weightBytes }
                     }));
                 } catch (err) {
                     setRepoSizes(prev => ({ ...prev, [id]: { error: err.message } }));
