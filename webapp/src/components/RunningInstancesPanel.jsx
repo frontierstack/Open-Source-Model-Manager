@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Cpu as MemoryIcon, Square as StopIcon } from 'lucide-react';
 import Tooltip from '@mui/material/Tooltip';
+import { useLiveFeed } from '../stores/liveFeed';
 import ModelsSection from './ModelsSection';
 
 // Running instances on the My Models page. Each card shows the model, its
@@ -319,7 +320,8 @@ function ImageInstanceCard({ instance, onStop }) {
     );
 }
 
-export default function RunningInstancesPanel({ instances = [], imageInstances = [], onStop, gpus }) {
+export default function RunningInstancesPanel({ instances = [], imageInstances = [], onStop }) {
+    const gpus = useLiveFeed((s) => s.systemStats?.gpus);
     // Live statistics, every 2 s while the page is visible.
     const [live, setLive] = useState(null);
     useEffect(() => {
