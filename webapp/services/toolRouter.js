@@ -131,6 +131,8 @@ const INTENT_RULES = [
     // (generate_image is only built then). Ahead of find_image, which is for
     // existing pictures from the web.
     [/\b(generate|draw|paint|sketch|illustrate|render|design|create|make|produce|imagine|whip up)\b[^.\n]{0,60}\b(image|picture|pic|photo|illustration|drawing|painting|artwork|art|logo|icon|wallpaper|poster|portrait|avatar|sticker|meme|banner|cover art|concept art)s?\b|\b(draw|paint|sketch|illustrate)\b (me |us )?(a|an|the|some|my)\b|\b(text[- ]to[- ]image|image generation|img2img)\b|\b(edit|change|modify|restyle|retouch|recolou?r) (this|the|that|my) (image|picture|photo|pic)\b/i, ['generate_image']],
+    // The same wish without a drawing verb: "I need a logo for my bakery".
+    [/\b(?:need|want|would like|looking for|come up with|give me)\b[^.\n]{0,40}\b(?:logo|icon|illustration|drawing|painting|artwork|wallpaper|poster|avatar|sticker|banner|cover art|concept art|mascot)s?\b/i, ['generate_image']],
     [/\b(picture|image|photo|drawing|logo|icon) of\b|show me (a|an) (picture|image|photo)/i, ['find_image']],
     // Image EXTRACTION from a page ("extract/grab the main image from <url>")
     // and screenshot asks — without these the model flails with generic

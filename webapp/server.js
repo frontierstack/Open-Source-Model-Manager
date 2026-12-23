@@ -21874,6 +21874,23 @@ const IMAGE_ORIGINAL_RE = /\b(the )?(original|first|very first|initial) (image|p
 const IMAGE_SIZE_TOKENS_RE = /\b(?:in|at|as|to|into)?\s*\b(?:4k|uhd|2k|1440p|1080p|full ?hd|hi(?:gh)?[- ]?res(?:olution)?)\b(?:\s+(?:resolution|quality|version|size))?|\b\d{3,4}\s*[x×]\s*\d{3,4}\b(?:\s*(?:px|pixels))?|\b\d{1,2}:\d{1,2}\b(?:\s+aspect(?:\s+ratio)?)?|\b[2-4]\s+(?:images|pictures|variations|versions|options)\b(?:\s+of)?|\b(?:best|high(?:est)?|max(?:imum)?)[- ]quality\b|\b35 steps\b/gi;
 const IMAGE_UPSCALE_RE = /\b(upscale[ds]?|upscaling|up-?res|upsize|enlarge|enhance (the )?resolution|increase (the )?(resolution|size)|(higher|more|bigger|larger) resolution|make (it|this|that|the (image|picture|photo)) (bigger|larger|sharper|higher res\w*))\b/i;
 const IMAGE_FILLER_RE = /\b(please|now|and|then|ok|okay|can|could|you|would|just|make|convert|turn|give|me|get|want|i|it|this|that|the|a|an|to|in|into|at|as|of|for|with|image|picture|photo|one|version|resolution|quality|size|same|again|previous|last|original|first|keeping|keep|everything|else|is|as-is|exactly|without|changing|anything|change|changes|no|nothing|don'?t|do|not|bigger|larger|sharper|higher|more|up|scale|x[24]|[24]x)\b/gi;
+// Save a generated picture under a name no earlier picture has: a reused seed
+// with a reworded prompt used to overwrite the first one. Returns the name.
+async function saveNewPicture(dir, base, buffer) {
+    for (let n = 1; ; n++) {
+        const name = `${base}${n > 1 ? `-${n}` : ''}.png`;
+        const file = path.join(dir, name);
+        try {
+            await fs.writeFile(file, buffer, { flag: 'wx' });
+        } catch (e) {
+            if (e.code === 'EEXIST' && n < 1000) continue;
+            throw e;
+        }
+        await fs.chmod(file, 0o666).catch(() => {});
+        await fs.chown(file, 1000, 1000).catch(() => {});
+        return name;
+    }
+}
 async function imageChatTurn(req, res, modelName) {
     const { messages, message, conversationId } = req.body || {};
     const list = Array.isArray(messages) && messages.length ? messages : [{ role: 'user', content: message }];
@@ -21992,10 +22009,7 @@ async function imageChatTurn(req, res, modelName) {
             const slug = args.prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
             const convQ = conversationId ? `?conv=${encodeURIComponent(conversationId)}` : '';
             for (const im of out.images) {
-                const name = `${slug}-${im.seed || Date.now().toString(36)}.png`;
-                await fs.writeFile(path.join(artifactsDir, name), im.buffer);
-                await fs.chmod(path.join(artifactsDir, name), 0o666).catch(() => {});
-                await fs.chown(path.join(artifactsDir, name), 1000, 1000).catch(() => {});
+                const name = await saveNewPicture(artifactsDir, `${slug}-${im.seed || Date.now().toString(36)}`, im.buffer);
                 const runId = crypto.randomBytes(8).toString('hex');
                 artifacts.push({ name, size: im.buffer.length, url: `/api/tool-artifacts/${runId}/${encodeURIComponent(name)}${convQ}`, runId });
                 saved.push({ path: `/workspace/artifacts/${name}`, width: im.width, height: im.height, seed: im.seed });
@@ -38754,11 +38768,9 @@ app.use((req, res) => {
                 type: 'function',
                 function: {
                     name: 'generate_image',
-                    description: 'Create a NEW image from a text description, or edit an image the user supplied, with the local image model; use for draw / generate / make / design requests. ' +
-                        'The image is shown to the user in the chat and saved under /workspace/artifacts/. You cannot see it. ' +
-                        'Write the prompt as a full visual description: subject, setting, style, lighting, composition, and any text to render in quotes. ' +
-                        (pub.supportsEdit ? 'To edit or restyle an existing picture pass its /workspace path in images and describe the change. ' : '') +
-                        'For an existing real photo from the web use find_image instead.',
+                    description: `Create a NEW image from a description${pub.supportsEdit ? ', or change a picture the user supplied (pass its /workspace path in images)' : ''}: every draw, paint, design or "make a picture of" request. The finished image appears in the chat by itself. For an existing photo from the web use find_image.\n\n` +
+                        'The file is also saved under /workspace/artifacts/. You cannot see the image. ' +
+                        'Write the prompt as a full visual description: subject, setting, style, lighting, composition, and any text to render in quotes.',
                     parameters: {
                         type: 'object',
                         properties: {
@@ -38837,10 +38849,7 @@ app.use((req, res) => {
                     const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'image';
                     const convQ = chatScope.convQuery(ctx);
                     for (const im of out.images) {
-                        const name = `${slug}-${im.seed || Date.now().toString(36)}.png`;
-                        await fs.writeFile(path.join(dir, name), im.buffer);
-                        await fs.chmod(path.join(dir, name), 0o666).catch(() => {});
-                        await fs.chown(path.join(dir, name), 1000, 1000).catch(() => {});
+                        const name = await saveNewPicture(dir, `${slug}-${im.seed || Date.now().toString(36)}`, im.buffer);
                         const runId = crypto.randomBytes(8).toString('hex');
                         artifacts.push({ name, size: im.buffer.length, url: `/api/tool-artifacts/${runId}/${encodeURIComponent(name)}${convQ}`, runId });
                         saved.push({ path: `/workspace/artifacts/${name}`, width: im.width, height: im.height, seed: im.seed });
@@ -38854,7 +38863,7 @@ app.use((req, res) => {
                 model: out.model, quality: out.modeLabel, steps: out.steps, seconds: out.seconds,
                 shownToUser: artifacts.length > 0,
                 note: artifacts.length
-                    ? 'The image is shown to the user in the chat. You cannot see it: say in one or two sentences what you asked the model for, and do not paste the path or a markdown image. To change it, call generate_image again with images set to its path and the change as the prompt.'
+                    ? 'Done: the image is already in the chat with its own download button, so do not call make_downloadable and do not paste its path or a markdown image. You cannot see it: say in one or two sentences what you asked for. To change it, call generate_image again with images set to its path and the change as the prompt.'
                     : 'The image was generated but could not be saved to the workspace, so it is not shown.',
                 ...(artifacts.length ? { _artifacts: artifacts } : {}),
             };
