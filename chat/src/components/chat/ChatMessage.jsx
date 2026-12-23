@@ -60,6 +60,8 @@ const TOOL_VERBS = {
     render_chart: 'Rendering chart',
     take_screenshot: 'Taking a screenshot',
     generate_image: 'Generating an image',
+    create_tool: 'Making a tool',
+    update_tool: 'Improving a tool',
     fetch_timeseries: 'Fetching data',
     read_file: 'Reading file',
     head_file: 'Reading file',

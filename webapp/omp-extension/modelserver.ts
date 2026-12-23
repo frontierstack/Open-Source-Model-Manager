@@ -1274,7 +1274,7 @@ export default async function (ompApi: ExtensionAPI) {
         }
 
         // Native routes manage their own time; a Python skill's limit can be raised per call.
-        const params = toTypeboxSchema(nativeRoute ? (skill.parameters || {}) : { ...(skill.parameters || {}), timeoutSeconds: "number?" });
+        const params = toTypeboxSchema(nativeRoute ? (skill.parameters || {}) : { ...(skill.parameters || {}), timeoutSeconds: "number?" }, (skill as any).hints);
         const baseDescription = skill.description
             || (skill.systemPrompt ? skill.systemPrompt.split(/[.\n]/)[0] : skill.name);
         // Sandbox skills whose chat-written prompt pushes /workspace or
@@ -2347,24 +2347,26 @@ function isPrivateOrLoopbackUrl(u: string): boolean {
     }
 }
 
-function toTypeboxSchema(params: SkillParam) {
+function toTypeboxSchema(params: SkillParam, hints?: Record<string, string>) {
     const props: Record<string, any> = {};
     for (const [key, decl] of Object.entries(params)) {
         const typeName = (typeof decl === "string" ? decl : decl?.type || "string").toLowerCase().replace(/\?$/, "").replace(/^(array|list)<\w+>$/, "$1");
+        // The server's one-line hint for this argument, when it has one.
+        const o: any = hints && typeof hints[key] === "string" && hints[key] ? { description: hints[key] } : undefined;
         let t: any;
         switch (typeName) {
             case "number":
             case "integer":
             case "int":
-            case "float": t = Type.Number(); break;
+            case "float": t = Type.Number(o); break;
             case "boolean":
-            case "bool": t = Type.Boolean(); break;
+            case "bool": t = Type.Boolean(o); break;
             case "array":
-            case "list": t = Type.Array(Type.Any()); break;
+            case "list": t = Type.Array(Type.Any(), o); break;
             case "object":
             case "dict":
-            case "map": t = Type.Object({}); break;
-            default: t = Type.String();
+            case "map": t = Type.Object({}, o); break;
+            default: t = Type.String(o);
         }
         props[key] = Type.Optional(t);
     }

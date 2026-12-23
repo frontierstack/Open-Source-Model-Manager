@@ -42,6 +42,9 @@ const KMAX = () => num('TOOL_ROUTER_KMAX', 48);
 const SEM_STRONG = () => num('ROUTER_SEM_STRONG', 0.45);
 const SEM_KEEP = () => num('ROUTER_SEM_KEEP', 0.28);   // calibrated on measured potion cosines; do NOT raise to 0.35
 const SEM_FLOOR_N = () => num('ROUTER_SEM_FLOOR_N', 6);
+// The best few get in below SEM_KEEP, but not whatever their score: "TCP vs UDP"
+// used to come with convert_image, hex_convert and ping_host.
+const SEM_FLOOR_MIN = () => num('ROUTER_SEM_FLOOR_MIN', 0.2);
 const DIFFUSION_K = () => num('TOOL_ROUTER_DIFFUSION_K', 7);
 const DIFFUSION_MAX_TOK = () => num('TOOL_ROUTER_DIFFUSION_MAX_TOK', 1100);
 
@@ -54,7 +57,6 @@ function estTokens(s) { return Math.ceil(String(s || '').length / 4); }
 const CORE = [
     'web',                    // the one consolidated retrieval tool — highest per-turn utility
     'base64_decode',          // UNCONDITIONAL: the pre-flight relies on it staying callable for a slipped blob
-    'load_skill',             // progressive disclosure of the whole skill catalog at ~1 tool's cost
     'record_learning',        // only present when memory enabled (build() null-gates it)
     'make_downloadable',      // systemPrompt mandates it for file delivery
     // The sandbox INTERPRETERS. Core for the same reason make_downloadable is:
@@ -71,6 +73,9 @@ const CORE = [
     // Measured cost: ~130 tok, 2.7% of the 4500-tok max catalog budget.
     'run_python',
     'run_node',
+    // The way out when no tool fits, and it has to be in reach at that moment:
+    // added mid-turn it would make the backend re-read the whole prompt.
+    'create_tool',
     // Parallel worker agents. Load-bearing the same way the interpreters are:
     // the model must be able to fan a multi-part request out on its own, and
     // "research X and Y" embeds nowhere near a tool called delegate.
@@ -144,7 +149,12 @@ const INTENT_RULES = [
     [/^(?=[\s\S]*\b(html|page|canvas|animat\w*|browser|react|webpage|web ?app|playwright|puppeteer|chrome|chromium|headless|console)\b)[\s\S]*(\b(test|check|verify|preview|render|open|load|run|debug|try)\b[^.\n]{0,50}\b(in (a |the |my |an? )?(browser|playwright|puppeteer|chrome|chromium|headless)|html (file|page)|\.html\b|web ?page)|\b(isn'?t|not|doesn'?t|won'?t|nothing|no longer|still not|fails? to) (displaying|rendering|showing|loading|working|shows?|renders?|displays?|appears?|loads?|works?)\b|\b(blank|black|empty|white) (page|screen|canvas)\b|\b(page|screen|canvas|animation|animator|app) (is|looks|stays|remains|appears|renders|comes up) (blank|black|empty|white|frozen|dead)\b|\bconsole (error|log|warning)s?\b|\buncaught\b|\breferenceerror\b|\btypeerror\b)/i, ['preview_html']],
     // Saving working code as a reusable tool ("save that as a tool", "add it
     // to the tools library", "make this a skill so you can reuse it").
-    [/\b(save|keep|store|add|turn|make|register|create)\b[^.\n]{0,40}\b(as |into |to |in )?(a |an |the |my |your )?(new )?(reusable )?(tool|skill)s?\b(?! ?(call|calls|use|output|result))|\b(tools?|skills?) (library|catalog)\b/i, ['save_tool']],
+    [/\b(save|keep|store|add|turn|make|register|create)\b[^.\n]{0,40}\b(as |into |to |in )?(a |an |the |my |your )?(new )?(reusable )?(tool|skill)s?\b(?! ?(call|calls|use|output|result))|\b(tools?|skills?) (library|catalog)\b/i, ['create_tool']],
+    // A written procedure asked for by name (load_skill lists them).
+    [/\b(use|load|follow|apply|run)\b[^.\n]{0,50}\b(skill|procedure|playbook)\b/i, ['load_skill']],
+    // Improving a tool the model made earlier ("your calendar tool misses
+    // all-day events, fix it").
+    [/\b(fix|improve|update|change|extend|modify|edit|adjust|correct|repair|upgrade|rewrite)\b[^.\n]{0,60}\b(tools?|skills?)\b|\b(your|my|the|that|this) [\w-]+ (tool|skill)\b[^.\n]{0,60}\b(fails?|wrong|broken|misses|missing|should|needs?|doesn'?t|does not|can'?t)\b/i, ['update_tool', 'create_tool']],
     // Downloading a video ("give me a downloadable link for <youtube url>",
     // "download this video", "save it as mp4"). Without this the router never
     // offered download_video and the model hand-rolled yt-dlp in run_python /
@@ -224,6 +234,12 @@ const INTENT_RULES = [
     // SQLite / a .db file — read-only SELECTs. Otherwise the model opens it with
     // sqlite3 in run_python.
     [/\b(\.sqlite3?|\.db)\b|\bsqlite\b|\b(query|select from|read|dump|inspect|list)\b[\s\S]{0,25}?\b(database|\.db\b|sqlite|table)\b|\bSELECT\b[\s\S]{0,30}?\bFROM\b/i, ['query_sqlite']],
+    // Everyday file work named in a few words, which the embedding ranks too low
+    // ("Rename draft.txt to final.txt" scored under 0.2 for move_file).
+    [/\b(rename|move)\b[^\n]{0,80}?(?:[\w-]\.[a-z][a-z0-9]{0,5}\b|\b(files?|folder|director(y|ies))\b)/i, ['move_file']],
+    [/\b(change|replace|swap|set|update|edit|fix|correct|remove|delete|bump|add)\b[^\n]{0,100}?\b(in|inside|from|of|to)\s+(the (file )?)?[`"']?[\w./-]*[\w-]\.[a-z][a-z0-9]{0,5}\b/i, ['search_replace_file', 'replace_lines', 'read_file']],
+    [/\b(diff\w*|compare|changed|changes)\b[^\n]{0,60}?[\w-]\.[a-z][a-z0-9]{0,5}\b[^\n]{0,30}?\b(and|vs\.?|with|to|against)\b[^\n]{0,30}?[\w-]\.[a-z][a-z0-9]{0,5}\b/i, ['diff_files']],
+    [/\bcommit\s+[0-9a-f]{6,40}\b/i, ['git_show_commit', 'git_log']],
     // Clone a git repo to inspect it — git_clone_shallow lands it under
     // /workspace/gh-clones for the other file tools; otherwise the model shells
     // out to `git clone` in run_python (or reaches for download_file).
@@ -241,15 +257,16 @@ const INTENT_RULES = [
 // capability is unavailable") — which lived in sentence three — was never
 // visible to a routed model. That is why a model missing an interpreter wrote
 // 44 wrapper scripts instead of asking for one. Mechanics move to sentence two.
-const FIND_TOOLS_DESC = 'Find a tool that is missing from this list — use it BEFORE improvising a workaround, ' +
-    'writing a wrapper, or saying something is impossible. ' +
-    'Describe what you want to do; returns matching tool names + one-line descriptions, and makes them ' +
-    'available to call on your next step.';
+const FIND_TOOLS_DESC = 'Search all tools by what you need to do, when none of the tools listed here fits. ' +
+    'Use it before a workaround, a wrapper script or saying something is impossible.\n\n' +
+    'Returns the matching tools with a one-line description; they can be called on your next step.';
 const FIND_TOOLS_PARAMS = {
     type: 'object',
     properties: { need: { type: 'string', description: 'what you want to do, e.g. "convert an image to grayscale"' } },
     required: ['need'],
 };
+const MAKERS = new Set(['create_tool', 'update_tool']);
+const FIND_KEEP = 0.25;   // below: not worth showing
 async function findToolsExecute(args, ctx) {
     const need = String(args?.need || '').trim();
     const full = (ctx && ctx.fullToolCatalog) || [];
@@ -259,12 +276,22 @@ async function findToolsExecute(args, ctx) {
     if (sem && sem.size) ranked = [...sem.entries()];
     else ranked = [...toolIndex.keywordScore(full, need).entries()];
     ranked.sort((a, b) => b[1] - a[1]);
-    const names = ranked.slice(0, 8).map(([n]) => n);
     const byName = new Map(full.map(d => [d.function.name, d]));
-    if (ctx && ctx._forcedToolNames) names.forEach(n => ctx._forcedToolNames.add(n));
+    const aboutTools = /\b(tool|skill)s?\b/i.test(need);
+    ranked = ranked.filter(([n]) => byName.has(n) && n !== 'find_tools' && (aboutTools || !MAKERS.has(n)));
+    if (aboutTools) for (const n of MAKERS) if (byName.has(n)) ranked = [[n, 1], ...ranked.filter(([x]) => x !== n)];
+    // Each hit is added to the prompt, so a long tail of weak ones costs a
+    // re-read of the conversation and buries the right one.
+    const best = ranked.length ? ranked[0][1] : 0;
+    const names = ranked.filter(([, s], i) => i < 2 || s >= Math.max(sem ? FIND_KEEP : 0, best * 0.55)).slice(0, 6).map(([n]) => n);
+    const canMake = byName.has('create_tool');
+    if (ctx && ctx._forcedToolNames) { names.forEach(n => ctx._forcedToolNames.add(n)); if (canMake) ctx._forcedToolNames.add('create_tool'); }
     return {
-        tools: names.map(n => ({ name: n, description: toolIndex.trimDescription(byName.get(n)?.function?.description) })),
-        note: 'These tools are now available to call on your next step.',
+        tools: names.map(n => ({ name: n, description: toolIndex.leadText(byName.get(n)?.function?.description) })),
+        // The score cannot tell "the right tool" from "the nearest wrong one"
+        // (a short ask scores 0.40 on both), so the model is told to judge.
+        note: (names.length ? 'You can call these on your next step. Use one only if its description really covers the job. If none does' : 'No tool matches') +
+            (canMake ? ', write it yourself: run_python for a one-time job, create_tool when the same need will come up again (a file format, a website, an API, a conversion). The test run of create_tool on your real input gives you the result.' : ', do it with a script in run_python.'),
     };
 }
 // OpenAI schema — what selectForTurn ADVERTISES (compactSchema reads {type,function}).
@@ -286,10 +313,7 @@ const findToolsTool = {
 // ---------------------------------------------------------------------------
 // Schema compaction — SHALLOW COPY, never mutates the registry def.
 // ---------------------------------------------------------------------------
-function firstSentence(s, cap) {
-    let t = toolIndex.trimDescription(s);
-    return t.length > cap ? t.slice(0, cap).replace(/\s+\S*$/, '') : t;
-}
+const PARAM_HINT_CAP = 140;
 
 /** level: 'off' (verbatim) | 'light' | 'aggressive'. Returns a new def object. */
 function compactSchema(def, level) {
@@ -303,7 +327,7 @@ function compactSchema(def, level) {
         const nv = { type: v && v.type ? v.type : 'string' };
         if (v && v.enum) nv.enum = v.enum;                         // enums are load-bearing — keep verbatim
         if (level === 'light' && v && typeof v.description === 'string') {
-            nv.description = firstSentence(v.description, 80);       // light keeps a short param hint
+            nv.description = toolIndex.clipSentences(v.description, PARAM_HINT_CAP);   // light keeps a short param hint
         }
         if (v && v.items && v.type === 'array') nv.items = v.items.type ? { type: v.items.type } : {};
         newProps[k] = nv;
@@ -312,7 +336,7 @@ function compactSchema(def, level) {
     if (Array.isArray(params.required)) newParams.required = params.required;  // NEVER drop required names
     return {
         type: 'function',
-        function: { name: fn.name, description: firstSentence(fn.description, descCap), parameters: newParams },
+        function: { name: fn.name, description: level === 'aggressive' ? toolIndex.clipText(toolIndex.trimDescription(fn.description), descCap) : toolIndex.leadText(fn.description, descCap), parameters: newParams },
     };
 }
 
@@ -426,6 +450,7 @@ async function selectForTurn(opts) {
         fullCatalog = [], query = '', contextSize = 4096, profile = 'balanced',
         isDiffusion = false, stickyNames = new Set(), forcedNames = new Set(),
         hardCeilingTok = null, convId = null, intentText = null, semanticTail = 'all',
+        companions = null,
     } = opts || {};
     // Intent rules match against the user query PLUS (optionally) the system
     // prompt, so a persona ("you are to download a copy, then grep_code the
@@ -480,7 +505,7 @@ async function selectForTurn(opts) {
         if (seen.has(n)) return;
         if (s >= SEM_STRONG()) strong.push(n);
         else if (s >= SEM_KEEP()) keep.push(n);
-        else if (i < SEM_FLOOR_N()) floor.push(n);
+        else if (i < SEM_FLOOR_N() && (mode !== 'semantic' || s >= SEM_FLOOR_MIN())) floor.push(n);
     });
 
     // 5) fill under budget: mandatory first (honor hard ceiling), then strong, keep, floor.
@@ -508,11 +533,14 @@ async function selectForTurn(opts) {
     };
     mandatory.forEach(n => take(n, true));
     strong.forEach(n => take(n, false));
+    // {names, add}: when one of `names` is offered, `add` is offered with it.
+    const pairUp = () => { if (companions && companions.add && (companions.names || []).some(n => chosenSet.has(n))) take(companions.add, true); };
     // semanticTail 'strong': mandatory tiers + strong semantic picks only.
     if (semanticTail !== 'strong') {
         keep.forEach(n => take(n, false));
         floor.forEach(n => take(n, false));
     }
+    pairUp();
 
     // 6) always append find_tools (its own def, bypassing the present-gate) when routing is active.
     const outTools = chosen.map(n => compactOf.get(n) || compactSchema(present.get(n), level));

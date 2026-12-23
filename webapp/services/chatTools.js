@@ -55,21 +55,22 @@ registerTool({
         // the model reads description / triggers when it actually loads
         // a skill body. Same name-resolution contract — the model still
         // picks the id from a known list.
-        const ids = skills.length ? skills.map(s => s.id).join(', ') : '(none)';
+        if (!skills.length) return null;   // nothing to load
         return {
             type: 'function',
             function: {
                 name: 'load_skill',
                 description:
-                    'Load an instructional skill (markdown procedure) by id. ' +
-                    'Call BEFORE a task that matches a skill name — the body has the exact steps. ' +
-                    `Available ids: ${ids}`,
+                    'Load the written procedure for a kind of task, before you start one that matches a listed name.',
                 parameters: {
                     type: 'object',
                     properties: {
                         name: {
                             type: 'string',
-                            description: 'Skill id (kebab-case) from the available list.',
+                            // In the enum, not the description: a routed model reads
+                            // only the opening of a description, so it never saw the ids.
+                            enum: skills.slice(0, 80).map(s => s.id),
+                            description: 'Which procedure.',
                         },
                     },
                     required: ['name'],

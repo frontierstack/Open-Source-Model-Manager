@@ -22,6 +22,8 @@ const VERBS = {
     render_chart:      ['Rendering chart',         'Rendered'],
     take_screenshot:   ['Taking a screenshot',     'Screenshot'],
     generate_image:    ['Generating an image',     'Generated an image'],
+    create_tool:       ['Making a tool',           'Made a tool'],
+    update_tool:       ['Improving a tool',        'Improved a tool'],
     fetch_timeseries:  ['Fetching data',           'Fetched'],
     read_file:         ['Reading',                 'Read'],
     head_file:         ['Reading head of',         'Read head of'],

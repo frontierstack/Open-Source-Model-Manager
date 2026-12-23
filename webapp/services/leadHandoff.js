@@ -1578,7 +1578,7 @@ function buildLeadPrelude({ assistantModel, maxParallel, artifact = false, userA
         'GOOD JOBS: one subject each, written as a complete brief — what to find or do, where to look (URLs, paths), and what to report (the facts, with their URLs). The assistant sees only the brief, never this conversation. Dispatch everything you will need at the START in one ask_assistant call, then carry on with your own part. Do not search for what a running job is already finding, and call `await_assistant` only when you have nothing left to write without its result.',
         'YOUR TEAM WORKS IN PARALLEL WITH YOU: give every agent its own ROLE toward the goal — a different part of the same file, page or repo, a different question, or a different angle (find, verify, analyse) — and dispatch them together. Their findings stream into your context as [LIVE FROM YOUR AGENTS] notes while they work: use them at once and keep going, never re-read what they read, never wait idle. When one posts ‼ FOUND, decide whether the team should converge on it; if so, hand out the follow-up angles with ask_assistant. Use share_finding yourself to tell the running agents something that changes their work (a correction, the real target, a part already done). The TEAM GOALS list is the shared to-do list: every job is a goal crossed off when it reports; add a goal with team_board (action add) for work still to do — a free agent takes it — and drop goals that are no longer needed. Finish your answer when the goals are done.',
         'WHEN A REPORT LANDS, use it as it stands — do not re-fetch or re-check what it already covers unless two reports conflict or it says it could not find something. Delegation continues only while it is needed: if a report leaves a gap the answer cannot do without, hand that gap over and carry on; do not dispatch jobs just to add depth or detail nobody asked for, and never invent work to keep the assistant busy.',
-    ].join(' ');
+    ].join('\n');
 }
 
 // Framing for a turn the PRIMARY answers alone while the stronger model is
@@ -1593,7 +1593,7 @@ function buildPartnerPrelude({ partnerModel, partnerIsStronger, maxParallel }) {
             ? 'HAND OFF what needs more capability than you have — a hard design decision, tricky reasoning or a proof to check, a difficult piece of code or analysis, a review of a draft section — plus independent legwork (a lookup, a file to read, a script to run).'
             : 'HAND OFF independent legwork — a lookup, a file to read or summarise, a script to run and report on, a claim to check — and keep the thinking, design and writing for yourself.',
         'Write each job as a complete brief (what to do, where to look, what to report): it cannot see this conversation. Never hand off the whole task or anything that depends on output you have not written yet. Delegation is CONTINUOUS: hand over more whenever your work reveals it; when nothing more is needed simply carry on — never invent work for it.',
-    ].join(' ');
+    ].join('\n');
 }
 
 // One line for a JOB that may hand the other model of the pair a little work
@@ -1604,6 +1604,7 @@ function buildJobPartnerLine({ partnerModel, maxJobs }) {
 }
 
 module.exports = {
+    stripSystemNotes,
     isSingleLookup,
     parseFoundLine,
     reportGapGoal,

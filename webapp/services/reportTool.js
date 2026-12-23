@@ -197,14 +197,14 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
                 type: 'function',
                 function: {
                     name: 'create_report',
-                    description: 'Make a finished, professionally designed report or document (HTML, PDF, Word, PowerPoint) from markdown or a data object — one call, no HTML/CSS/Python. ' +
+                    description: 'Make a finished, designed report, document or slide deck (HTML, PDF, Word, PowerPoint) from markdown and give it to the user, in one call. Use it for every report, summary document, write-up or deck; never write HTML/CSS for one.\n\n' +
                         'It applies the design (or the user\'s own HTML template), renders, checks and delivers the files. Use it for every report, summary document, write-up, one-pager or slide deck.',
                     parameters: {
                         type: 'object',
                         properties: {
                             title: { type: 'string', description: 'Report title.' },
                             subtitle: { type: 'string', description: 'One line under the title.' },
-                            markdown: { type: 'string', description: 'The whole body: ## per section, tables, lists, > [!WARNING] callouts, ```kpis and ```chart blocks.' },
+                            markdown: { type: 'string', description: 'The whole text: ## per section, tables, lists, > [!WARNING] callouts, ```kpis and ```chart blocks.' },
                             format: { type: 'string', description: 'html (default), pdf, docx, pptx — comma-separate for several.' },
                             filename: { type: 'string', description: 'File name without extension.' },
                             data: { type: 'object', description: 'Only for a template filled from a data object: that object.' },
@@ -290,7 +290,7 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
                 type: 'function',
                 function: {
                     name: 'update_report',
-                    description: 'Change, extend or finish a report made with create_report by sending only what changes: section markdown, edits [{find, replace}], data values or a format. ' +
+                    description: 'Change a report made with create_report by sending only what changes (a section, or edits [{find, replace}]); all its files are rebuilt. Put every change in one call.\n\n' +
                         'Put every change you know of in ONE call (edits). Every file of the report is rebuilt and re-delivered.',
                     parameters: {
                         type: 'object',

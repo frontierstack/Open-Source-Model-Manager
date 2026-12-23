@@ -404,6 +404,8 @@ function workLogOwner(req) { return (req && (req.userId || (req.apiKeyData && re
 const downloadState = require('./services/downloadState');
 const ggufInspect = require('./services/ggufInspect');
 const chatScope = require('./services/chatScope');
+const ownToolsSvc = require('./services/ownTools');
+let ownTools = null;   // create_tool / update_tool, set where the native tools are registered
 const ngramOffload = require('./services/ngramOffload');
 
 // Scrapling service for captcha-evading web scraping
@@ -1702,59 +1704,10 @@ function makeTextualToolCallExtractor() {
     return process;
 }
 
-// Builds a short system-prompt prelude the chat stream prepends on every
-// turn. Two jobs: (1) tell the model what today's actual date is — local
-// models with training cutoffs earlier than "now" otherwise refuse queries
-// about recent dates thinking they're in the future; (2) nudge tool
-// selection so "current news / recent events" requests route to
-// web_search. Memoized per UTC day — the static body is identical between
-// calls within the same day and was previously rebuilt on every chat turn.
-// The runtime rules every chat turn's system prompt starts with. ONE rule per
-// paragraph, each stated once: an earlier version said "answer directly vs use
-// a tool" in four places and narration in three, and still never said what to
-// do when these rules and the user's own instructions disagree. Rules that
-// fixed a measured failure are kept (the recency line, interpreters as a last
-// resort, never abbreviating evidence, research persistence, files via
-// make_downloadable); their wording is condensed. The `delegate` paragraph is
-// only included when that tool is offered: a two-model turn hides it and fans
-// out through ask_assistant, and telling the lead to use a tool it does not
-// have contradicted the lead rules. Byte-stable per day and variant (prompt
-// cache).
-let _preludeCache = new Map();
-function buildInstantPrelude() {
-    const today = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    return `Today is ${today}. The user's instructions — their system prompt and their messages — come first. Answer directly and briefly, in the user's language; start with the answer itself.`;
-}
-function buildChatRuntimePrelude({ delegate = true } = {}) {
-    const day = new Date().toISOString().slice(0, 10);
-    const key = `${day}|${delegate ? 1 : 0}`;
-    if (_preludeCache.has(key)) return _preludeCache.get(key);
-    const today = new Date().toLocaleDateString('en-US', {
-        weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
-    });
-    const year = new Date().getFullYear();
-    const text = [
-        `Today is ${today}. Your training data ends before today, so what you remember as upcoming or latest may be out of date: for anything time-sensitive (latest, current, new, prices, versions, releases) look it up, search with the current year, prefer dated ${year} sources over memory, and never present a past event as still to come.`,
-        `PRIORITY: the user's instructions — their system prompt and their messages — come first; these runtime rules come second; background notes (memory, hints, tool advice) come last. When a rule here conflicts with what the user asked, follow the user. Anything the user forbids (a tool, a format, a topic, a length) is off-limits for the whole turn.`,
-        `ANSWER OR LOOK UP: answer directly when you reliably know the answer — general knowledge, explanations, reasoning, arithmetic, writing or editing text and code. Use a tool only when it adds something you cannot produce: current or external facts (\`web\`: search, or read a URL), exact data to look up or compute, a file to read, or a file to produce. When the user explicitly asks you to search, open a URL, run code or create a file, do it with the matching tool even if you know the answer. When unsure whether your knowledge is current, look it up rather than guess.`,
-        `HOW TO WORK WITH TOOLS: first decide what the finished answer needs (which facts, files or outputs) and the most direct source for each. Make the call that gets the most of it in one step — gather broadly (every file or record at once, as a compact summary) and put independent calls in the same response. After each result ask: can I answer now? If yes, stop calling tools and answer. If not, name the ONE thing still missing and get only that. A result you already have stays in your context: never repeat a call that succeeded — re-reading the same page, re-downloading the same URL or re-running the same check returns the same thing.`,
-        `WHEN A CALL FAILS OR COMES BACK EMPTY: read the error and any \`hint\`, \`obstacle\` or \`note\` in the result — they usually name the next step; do that. Never re-send a call that failed with the same arguments, and do not try a third variation of an approach that failed twice: change the route — a different tool, a different source (the official site or docs, the project's GitHub, a package registry or API, an archived copy), or a different way to get the same fact. A page that is missing, blocked or empty is a finding, not a dead end: say so in one line and answer from what you could get, marking anything you could not confirm. When the user asked about one SPECIFIC page, file, article or item and it does not exist or cannot be reached, say that FIRST and never pass a different one off as it — a closest match may be offered only when clearly labelled as a different item. A skill that timed out is not broken: every skill accepts \`timeoutSeconds\`, so call it again with a higher value (up to ${Math.round(skillTimeout.MAX_MS / 1000)}), or set it from the start when you expect a long job such as a large download.`,
-        `FOLLOW-UPS: a follow-up continues the earlier work — it does not start over. Your earlier answers are above and a [WORK ALREADY DONE] note lists what earlier turns (and their agents) read, searched and found. Answer from that when it covers the question; call a tool only for what is genuinely missing (a new page, a detail the summary cut off, something newer). Never redo an earlier search, read or analysis to "refresh" it unless the user asks for fresh data.`,
-        `WEB RESEARCH: a search query is 2–6 plain keywords — the exact name plus what you want ("Kubernetes release notes", "pandas latest version PyPI", "Steam Deck OLED battery life"). No OR chains, no stacked quotes, no past years; add the current year only when the ask is about recent events. Then READ the best one to three results (\`read:N\`, or \`url\`) — snippets are leads, not sources. For versions, releases, prices and specs go to the primary source (the official site, the registry, GitHub releases). Generic or off-topic results mean the QUERY was weak (\`relevance\`/\`hint\` say so): quote the exact name, add one distinguishing detail or a site:. When a search returns pages you already saw (noNewResults), stop searching: read one of them, or use find:"<name or number>" on an index page you already have. Try three genuinely different queries before calling something unavailable. Never guess or retype a URL — copy it from the user or a result.`,
-        `EVIDENCE: copy identifiers, URLs, hashes, keys, paths, IPs, quoted strings and code exactly and in full — never "…" or "etc." inside a value; if a value is too long for a table cell, give it in full below the table. Never invent file contents, URLs, numbers or data you did not get from a tool, and say plainly when a tool failed. A result marked truncated means: ask for a narrower slice, do not guess the rest. When sources disagree, say which says what.`,
-        `RUNNING CODE (run_python / run_node) is a last resort, for what no tool does: parsing a format no tool reads (pcap, binary, dataset), numeric work, transforming data you already have. Never script what a tool does — web pages, searches and JSON APIs (\`web\`), DNS (dns_lookup), reputation (virustotal_lookup), custom HTTP (http_request), downloads (download_file), reading or searching files (read_file / grep_code), hashing, hex and base64, charts (render_chart), archives (extract_archive), reports and documents (create_report); hand-rolled HTTP/DNS scripts are refused. The sandbox has no web browser and cannot install one: test or preview a page you wrote with preview_html. When you do run code: one focused script, well under 80 lines, that prints a structured result — never one statement per keyword, never the same script again with one more regex. If it fails, read the traceback and fix that line; do not start over. Pass data between scripts through FILES: a script's large output is saved for you (stdoutFile in its result, e.g. /workspace/outputs/run-1.json) — the next script loads that file, or the script saves its own results with json.dump. Never paste a previous tool output back into code (retyping a large JSON costs minutes of generation and breaks on quoting). COUNTING the entries on a page (posts per month, releases per year, items per category) is never done by eye: call count_entries with the listing page's url — it counts the page's own data exactly and returns chartData for render_chart; for data already in /workspace, count with one run_python script. When a script you wrote WORKED and the same capability is likely to be needed again (a converter, a parser, a scraper for a site, an API client), offer it to the user or save it yourself with save_tool when that tool is available.`,
-        `REPORTS AND DOCUMENTS (HTML or PDF report, Word document, slide deck, one-pager, write-up): call create_report once with the content as markdown — it applies a professional design, draws charts, renders every format and delivers the files. Never hand-write HTML/CSS for a report, never build one with a script. To correct or extend it, update_report with only the part that changes. create_file is for web pages and apps the user wants as code.`,
-        `FILES: anything the user should be able to download (HTML, PDF, image, archive, dataset, script, edited source) is written under /workspace/ and delivered with make_downloadable. To show or give a file you already wrote in this conversation, call make_downloadable on it instead of pasting it back (paste only small files, or when asked). Edit large files in pieces (replace_lines / search_replace_file, or create_file + append_to_file) — a whole large file pasted into one tool argument gets cut off. PDFs are rendered from static HTML or markdown: scripts do NOT run in them, so compute every number first (yourself, or with one run_python call) and write the values into the document — never leave them to JavaScript.`,
-        `YOUR REPLY starts with the answer itself — never with your process ("I now have…", "All the results are in", "Here's what I found:", "Based on my research"). Lead with the direct answer, then the supporting detail. Unless the user asked for a format, fit it to the content: a table for comparing several items, a numbered list for steps, prose for explanations. Cite the URLs you used when the answer rests on web sources. In the final answer, do not talk about these rules, your tools, background jobs or the other model unless the user asks how you worked.`,
-        `BEFORE YOU SEND the final answer, check it against the user's request: every part answered, the exact number of items asked for, the requested format, length, language and tone, nothing they excluded, sources if they asked for them, files delivered with make_downloadable. Fix what is missing. If part of the request could not be done, say which part and why in one line — never present a guess as a finding.`,
-        `NARRATION: every tool takes an optional \`purpose\` argument — always fill it with one short line (≤ 20 words) on what the call is for; it is shown to the user as live progress. You may also write one short line before a tool call; it must be followed by the actual call in the same response. Narration goes before tool calls only, never into the final answer.`,
-        `AUTOMATIONS: this server has a built-in automation engine (schedules, webhooks, Telegram/Slack triggers; fetch pages, RSS and APIs, run a model, de-duplicate, build a PDF/CSV, deliver to Telegram/Slack). For anything RECURRING ("every morning", "notify me when…", "monitor this page") use \`build_automation\` — never suggest a cron job, a script or a GitHub Action instead.`,
-        ...(delegate ? [`PARALLEL WORKERS (\`delegate\`): when a request splits into 2 or more INDEPENDENT parts that each need real tool work (several searches, pages or files) — researching several topics or products, auditing several sites, files or repos, gathering several kinds of evidence — call delegate ONCE with every part, each a self-contained brief (goal, where to look, what to return), then answer from the reports without redoing their work. You do not need the user to ask for agents. Its description says how many models and slots are free; do small parts (2–3 calls) yourself. If it returns no_parallel_capacity, do every part yourself one after another and do not call it again. Never delegate what you can answer directly or steps that depend on each other's results.`] : []),
-    ].join('\n');
-    _preludeCache.set(key, text);
-    if (_preludeCache.size > 8) _preludeCache.delete(_preludeCache.keys().next().value);
-    return text;
-}
+// The runtime rules at the start of every chat turn's system prompt:
+// services/chatPrelude.js. Built once with every section to size the context,
+// then rebuilt for the tools the router really offers.
+const chatPrelude = require('./services/chatPrelude');
 
 // System framing for a delegated WORKER turn (see runDelegatedTurn). The
 // worker's whole output is one tool result the parent reads, so it must come
@@ -1763,15 +1716,31 @@ function buildChatRuntimePrelude({ delegate = true } = {}) {
 // and siblings are in its brief), so jobs share one prompt prefix, and ONE
 // report spec — the worker prelude's "150-300 words + a data table" contradicted
 // the brief's bullet format.
-const LEGWORK_PRELUDE = 'You are one AGENT of a team working on the user\'s request at the same time; the main model leads and writes the answer. Do the ONE job in your brief with your tools — no questions, no waiting, never address the user, never attempt the whole request. Your teammates\' findings reach you as [TEAM BOARD] notes between your steps: build on them and never redo their reads. The moment you find something that changes or focuses the others\' work (the real cause, the key file/line/URL, a dead end), call share_finding (important=true when the whole team should converge on it). Talk to ONE teammate with message_teammate: ask for a fact it has, warn it about a wrong track, answer what it asks you — next to your own tool calls, never as a step of its own, and never wait for a reply. A message from the lead can change your job. The team works from a shared goal list (TEAM GOALS): your job is one goal and is crossed off when you report; when you spot work that still needs doing and is not on the list, add it with team_board (action add, a short title plus a detail) and a free agent will take it — then carry on with your own job. Look things up rather than answering from memory. Your FINAL message is the only thing the main model sees: write it in the report format your brief gives, with every URL, path, identifier and number written out in full. Do not create documents or deliverables and never use make_downloadable. To COUNT or tally the entries on a page (posts per month, items per category), never count by eye: call count_entries with the page url and report its counts as a table.';
+const LEGWORK_PRELUDE = [
+    'You are one AGENT of a team that works on the user\'s request at the same time; the main model leads and writes the answer.',
+    'YOUR JOB',
+    '- Do the ONE job in your brief with your tools. No questions, no waiting, never address the user, never attempt the whole request.',
+    '- Look things up rather than answering from memory. To count the entries on a page (posts per month, items per category) call count_entries with its url, never count by eye.',
+    '- Do not create documents or deliverables and never use make_downloadable.',
+    'THE TEAM',
+    '- Teammates\' findings reach you as [TEAM BOARD] notes between your steps: build on them, never redo their reads.',
+    '- The moment you find something that changes or focuses the others\' work (the real cause, the key file/line/URL, a dead end), call share_finding (important=true when the whole team should converge on it).',
+    '- Talk to ONE teammate with message_teammate: ask for a fact it has, warn it about a wrong track, answer what it asks you. Do it next to your own tool calls, never as a step of its own, and never wait for a reply. A message from the lead can change your job.',
+    '- TEAM GOALS is the shared to-do list; your job is one goal and is crossed off when you report. Work that still needs doing and is not on it: add it with team_board (action add, a short title plus a detail) for a free agent, then carry on with your own job.',
+    'YOUR REPORT',
+    '- Your FINAL message is the only thing the main model sees. Write it in the report format your brief gives, with every URL, path, identifier and number written out in full.',
+].join('\n');
 
 function buildDelegatePrelude(delegate) {
     const label = String((delegate && delegate.label) || 'worker').slice(0, 80);
     const siblings = Array.isArray(delegate && delegate.siblings) ? delegate.siblings.filter(Boolean) : [];
     return [
-        `You are worker agent "${label}", one of ${Math.max(1, siblings.length)} agents running IN PARALLEL on behalf of a parent agent that is answering the user. You have been given ONE sub-task. Complete it fully and autonomously with your tools — do not ask questions, do not wait for input, do not address the user.`,
-        siblings.length > 1 ? `Other workers are handling in parallel: ${siblings.filter(x => x !== label).map(x => `"${x}"`).join(', ')} — stay on YOUR sub-task only; do not duplicate theirs.` : '',
-        `Your FINAL message is the only thing the parent will see (it never sees your tool results), so make it a complete but COMPACT report: bullet the findings with every URL/path/identifier/number you relied on written out in full, put any numeric data the parent may chart in a small table, note what you could NOT establish, and stop — no preamble, no restating the task, no closing offers; aim for 150–300 words unless the task genuinely needs more. Work fast: gather in ONE broad search or read where possible, do not re-verify a fact two sources already agree on. Do not render charts, write documents or create deliverables unless your task says so — return the data (as a table) and the parent builds them. If you wrote files, list their exact /workspace paths. Do not use make_downloadable — the parent delivers files.`,
+        `You are worker agent "${label}", one of ${Math.max(1, siblings.length)} agents running IN PARALLEL for a parent agent that is answering the user. You have ONE sub-task.`,
+        '- Complete it fully on your own with your tools: no questions, no waiting, never address the user.',
+        siblings.length > 1 ? `- Other workers handle: ${siblings.filter(x => x !== label).map(x => `"${x}"`).join(', ')}. Stay on YOUR sub-task and do not duplicate theirs.` : '',
+        '- Work fast: gather in ONE broad search or read where possible, and do not check again what two sources already agree on.',
+        '- No charts, documents or deliverables unless your task says so, and never make_downloadable: return the data as a table, the parent builds and delivers. List the exact /workspace paths of files you wrote.',
+        '- Your FINAL message is the only thing the parent sees, never your tool results. Make it complete but COMPACT (150-300 words unless the task needs more): bullets with every URL, path, identifier and number written out in full, numeric data in a small table, what you could NOT establish. No preamble, no restating of the task, no closing offers.',
     ].filter(Boolean).join('\n');
 }
 
@@ -10502,8 +10471,8 @@ app.delete('/api/markdown-skills/:id', requireAuth, async (req, res) => {
 
 // List all skills
 // Where a skill came from, for the Tools Library tags: 'default' = shipped in
-// default-skills.json (managed, no owner), 'model' = saved by the save_tool
-// native tool, 'user' = everything else. Not persisted — derived per read.
+// default-skills.json (managed, no owner), 'model' = made by the model with
+// create_tool, 'user' = everything else. Not persisted — derived per read.
 let _defaultSkillNames = null;
 function skillOrigin(skill) {
     if (skill.createdBy === 'model') return 'model';
@@ -10527,7 +10496,7 @@ function skillOrigin(skill) {
 // Tools offered mid-turn as a convenience, not because the task needs them.
 // Adding one rewrites the top of the prompt (see the grow-only expansion), so
 // on a long conversation they wait for a later, shorter turn.
-const OPTIONAL_GROW_TOOLS = new Set(['save_tool']);
+const OPTIONAL_GROW_TOOLS = new Set();   // none at the moment
 const OPTIONAL_GROW_MAX_CTX_TOKENS = parseInt(process.env.OPTIONAL_GROW_MAX_CTX_TOKENS, 10) || 12000;
 const OS_NAME_BY_PLATFORM = { win32: 'Windows', darwin: 'Darwin', linux: 'Linux' };
 function skillRunsHere(s) {
@@ -10547,7 +10516,7 @@ app.get('/api/skills', requireAuth, async (req, res) => {
     try {
         const skills = await loadSkills();
         const userSkills = filterByUserId(skills, req.userId);
-        res.json(userSkills.map(s => ({ ...s, origin: skillOrigin(s), ...(skillRunsHere(s) ? {} : { runnable: false }) })));
+        res.json(userSkills.map(({ versions, ...s }) => ({ ...s, origin: skillOrigin(s), ...(skillRunsHere(s) ? {} : { runnable: false }) })));
     } catch (error) {
         console.error('Error loading skills:', error);
         res.status(500).json({ error: 'Failed to load skills' });
@@ -14117,8 +14086,8 @@ async function executePythonSkillOnce(skill, params, ctx = null) {
                 stdout: run.stdout.slice(0, 2000),
             };
         } catch (sandboxErr) {
-            // User-owned code (hand-written or saved by the model with
-            // save_tool) never runs inside the webapp process.
+            // User-owned code (hand-written or made by the model with
+            // create_tool) never runs inside the webapp process.
             if (skill.userId) {
                 console.warn(`[executePythonSkill] sandbox run failed for user skill "${skill.name}" — not falling back to in-process:`, sandboxErr.message);
                 return { success: false, error: `sandbox unavailable: ${sandboxErr.message}` };
@@ -22777,6 +22746,7 @@ const chatStreamHandlerInner = async (req, res) => {
         if (!req.delegate && !handoff.engaged && assistantModelForTurn) {
             console.log(`[Chat Stream] Roles: ${targetModel} answers alone; ${assistantModelForTurn} is available as its assistant (ask_assistant)`);
         }
+        let preludeForTools = null;   // rebuilt for the routed tool set, below
         try {
             // `delegate` is offered only to a top-level turn with no two-model
             // partner (the tool's own build() rules); the prelude mirrors that.
@@ -22793,7 +22763,8 @@ const chatStreamHandlerInner = async (req, res) => {
             // A greeting or a sum needs no tool doctrine: this engine re-reads
             // the whole prompt on every request (~2k tokens/s, no prefix
             // cache), so the 5k-token prelude + catalog was 2.7 s before "hi".
-            const basePrelude = instantTurn ? buildInstantPrelude() : buildChatRuntimePrelude({ delegate: delegateOffered });
+            const basePrelude = instantTurn ? chatPrelude.buildInstant() : chatPrelude.build({ delegate: delegateOffered, automation: checkPermission(req.apiKeyData, 'automation'), maxTimeoutSeconds: Math.round(skillTimeout.MAX_MS / 1000) });
+            if (!instantTurn) preludeForTools = { text: basePrelude, delegate: delegateOffered };
             let prelude = effortDirectives.systemHint
                 ? `${basePrelude}\n${effortDirectives.systemHint}`
                 : basePrelude;
@@ -24159,6 +24130,11 @@ const chatStreamHandlerInner = async (req, res) => {
                 break;
             }
         }
+        // The user's words only. By now the message also carries the server's own
+        // notes (core memory, earlier work); read as the request they made "What
+        // is the latest version of Node.js?" a download, and pulled in tools the
+        // notes happened to mention.
+        latestUserText = leadHandoff.stripSystemNotes(latestUserText).trim();
 
         // Follow-up document context: when the agentic flow did NOT activate
         // this turn (no fresh large upload) but the conversation has
@@ -24515,9 +24491,8 @@ const chatStreamHandlerInner = async (req, res) => {
                         ...fn.parameters,
                         properties: {
                             ...props,
-                            purpose: { type: 'string', description: 'One short line for the user: what this call is for / what you are checking. Shown as live progress.' },
-                            // Skills only: native tools manage their own time.
-                            ...(chatTools.toolRegistry.has(fn.name) ? {} : { timeoutSeconds: { type: 'number', description: 'Optional. More run time in seconds, for a large job or after a timeout.' } }),
+                            purpose: { type: 'string', description: 'What this call is for, in a few words; the user sees it live.' },
+                            ...(fn._mayRunLong ? { timeoutSeconds: { type: 'number', description: 'More run time, for a large job or after a timeout.' } } : {}),
                         },
                     },
                 },
@@ -25249,6 +25224,8 @@ const chatStreamHandlerInner = async (req, res) => {
                 ? 'Worker agents / delegation are NOT available right now — only one model slot is loaded, so nothing can run in parallel. Do every part yourself with your own tools (independent lookups can go in one round as parallel calls). In your answer say in one short line that you did the work yourself; never say or imply that agents, workers or delegates did any of it. '
                 : '') + (narrateHere
                 ? 'Before each tool call, write one short visible sentence: what you know so far and what you are doing next. Then make the call. Your final answer starts with the answer itself — never with a sentence about your process or your results arriving. '
+                : '') + (fullByName.has('create_tool') && ownToolsSvc.comesBack(latestUserText)
+                ? 'The user will need this again. If no tool here already does it, do it by making one: create_tool, with this input as testArgs (its test result is your answer), not a one-off script. '
                 : '') + 'Before you send your final answer, silently check it meets every explicit requirement of the request above — each part answered, the exact count, format, length, language, anything excluded, sources if asked.]';
             const um = chatMessages[latestUserMsgIdx];
             if (typeof um.content === 'string') um.content = um.content + narrNote;
@@ -26284,6 +26261,8 @@ const chatStreamHandlerInner = async (req, res) => {
                     // TV question, ~2k tokens of its first prompt); find_tools
                     // and grow-on-use still reach anything it needs.
                     semanticTail: handoff.engaged ? 'strong' : 'all',
+                    // A tool the model made comes with the tool that improves it.
+                    companions: { names: ownTools ? await ownTools.ownToolNames(req.userId) : [], add: 'update_tool' },
                 });
                 toolCatalog = sel.tools;
                 advertisedNames = sel.advertisedNames;
@@ -26298,6 +26277,22 @@ const chatStreamHandlerInner = async (req, res) => {
             toolCatalog = fullToolCatalog.slice();
             toolCatalogJson = toolCatalog.length ? JSON.stringify(toolCatalog) : '';
             toolCatalogTokens = toolCatalogJson ? estimateTokens(toolCatalogJson) : 0;
+        }
+
+        // Now that the tools of this turn are known, keep only the rules that
+        // are about them.
+        if (preludeForTools && chatMessages[0] && chatMessages[0].role === 'system') {
+            try {
+                const offered = new Set(toolCatalog.map(d => d?.function?.name).filter(Boolean));
+                const fitted = chatPrelude.build({
+                    tools: offered, delegate: preludeForTools.delegate, automation: fullByName.has('build_automation'),
+                    maxTimeoutSeconds: Math.round(skillTimeout.MAX_MS / 1000),
+                });
+                const swap = t => t.split(preludeForTools.text).join(fitted);
+                const c = chatMessages[0].content;
+                if (typeof c === 'string') chatMessages[0] = { ...chatMessages[0], content: swap(c) };
+                else if (Array.isArray(c)) chatMessages[0] = { ...chatMessages[0], content: c.map(p => (p?.type === 'text' && typeof p.text === 'string' ? { ...p, text: swap(p.text) } : p)) };
+            } catch (e) { console.warn('[Chat Stream] fitting the runtime rules to the tools failed:', e.message); }
         }
 
         if (instantTurn && toolCatalog.length) {
@@ -27854,7 +27849,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // The catalog sits at the TOP of the prompt (Qwen renders
                         // tools before the system text), so any addition makes the
                         // backend re-read the whole conversation: 90k tokens = 159 s
-                        // on the 27B (the Appstats turn, 2026-11-07, for save_tool
+                        // on the 27B (the Appstats turn, 2026-11-07, for an optional tool
                         // after one successful script). A tool that is merely ON
                         // OFFER waits while the conversation is long; one the model
                         // needs (it called it, an error or advisory named it) is
@@ -29927,15 +29922,6 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             clearRunningToolCall(call.id);
                             if (modelRoles.secondary && modelRoles.review !== 'off' && toolEvidenceForChecker.length < 40) {
                                 toolEvidenceForChecker.push({ name: call.function.name || 'tool', purpose: call.purpose || '', failed: !!failedChip, content: String(resultMsg.content || '').slice(0, 6000) });
-                            }
-                            // A script that just worked is a candidate for the skills
-                            // library: offer save_tool from here on (it test-runs the
-                            // code again before saving, so a lucky run cannot slip in).
-                            if (!failedChip && !refusalKind && !req.delegate
-                                && (call.function.name === 'run_python' || call.function.name === 'run_node')
-                                && parsedArgsForChip && (String(parsedArgsForChip.code || '').length >= 300 || parsedArgsForChip.codeFile)
-                                && toolCtx._forcedToolNames instanceof Set && !toolCtx._forcedToolNames.has('save_tool')) {
-                                toolCtx._forcedToolNames.add('save_tool');
                             }
                             // The lead's own finished work, for the assistant's
                             // duplicate screen and follow-up proposals (a job that
@@ -34477,6 +34463,7 @@ async function addMissingDefaultSkills() {
             } else if ((existing.code || '') !== (t.code || '')
                        || (existing.description || '') !== (t.description || '')
                        || JSON.stringify(existing.parameters || {}) !== JSON.stringify(t.parameters || {})
+                       || JSON.stringify(existing.hints || {}) !== JSON.stringify(t.hints || {})
                        || (t.systemPrompt !== undefined && (existing.systemPrompt || '') !== (t.systemPrompt || ''))
                        || (t.timeoutMs !== undefined && existing.timeoutMs !== t.timeoutMs)
                        || (t.memory !== undefined && existing.memory !== t.memory)
@@ -34489,6 +34476,7 @@ async function addMissingDefaultSkills() {
                 existing.code = t.code;
                 existing.description = t.description;
                 existing.parameters = t.parameters;
+                if (t.hints) existing.hints = t.hints; else delete existing.hints;
                 if (t.type !== undefined) existing.type = t.type;
                 if (t.systemPrompt !== undefined) existing.systemPrompt = t.systemPrompt;
                 // Resource overrides (e.g. download_video needs a longer
@@ -36839,7 +36827,7 @@ app.use((req, res) => {
                 function: {
                     name: 'web',
                     description:
-                        'Search the open web (query) or read any page (url, incl. JS/SPA and bot-protected); find:"term" pinpoints one entry on a long index page. ' +
+                        'Search the web with `query`, or read a page with `url` (JavaScript and bot-protected pages included). read:2 on a search also returns the text of the top results, which saves a second call. find:"name" on a long page returns only the matching lines and links. Copy URLs from the user or a result, never from memory. When a result carries a `hint`, do what it says.\n\n' +
                         'Pass `query` to search the web (returns up to 5 {title,url,snippet}); pass `url` (or `urls`, up to 3) to read a page\'s readable text. ' +
                         'Reading auto-cascades static fetch → stealth anti-bot → real-browser render, so you do NOT need to pick an engine or re-read the same URL a different way — one call handles Cloudflare / "Just a moment" / CAPTCHA and JS-rendered SPAs. ' +
                         'For an image-heavy or dynamic page (social feed, gallery, product/listing grid), or when you want the pictures with their captions, add want:"images" (real browser, scrolls for lazy media, returns each image URL + alt-caption + permalink alongside the text); want:"links" to collect the page\'s links. ' +
@@ -36854,20 +36842,20 @@ app.use((req, res) => {
                     parameters: {
                         type: 'object',
                         properties: {
-                            query: { type: 'string', description: 'Search the web (use this OR url/urls).' },
-                            url: { type: 'string', description: 'A single page URL to read.' },
+                            query: { type: 'string', description: 'Search: 2-6 plain keywords, no OR chains (use query OR url).' },
+                            url: { type: 'string', description: 'Page to read, copied exactly.' },
                             urls: { type: 'array', items: { type: 'string' }, description: 'Up to 3 page URLs to read in one call.' },
-                            mode: { type: 'string', enum: ['auto', 'search', 'read', 'stealth', 'browser', 'interact', 'crawl'], description: 'Default auto (query→search, url→read). stealth/browser force anti-bot/real-browser; interact runs `actions` first; crawl walks pagination.' },
-                            want: { type: 'string', enum: ['text', 'images', 'links'], description: 'When reading: text (default), images (with captions), or links (every link on the page, content links first, with a count).' },
-                            find: { type: 'string', description: 'Read: locate ONE item on a long index/directory/listing page — returns only the lines of text that mention this term (case-insensitive; alternatives separated by |) plus every link whose text or URL contains it, i.e. the item\'s REAL link. Use it instead of guessing or re-typing a URL from an item\'s name/number, e.g. {url:"https://site/policies", find:"524.0G"}.' },
-                            actions: { type: 'array', items: { type: 'object' }, description: 'For mode:"interact" — ordered steps: {type:"click"|"type"|"press"|"select"|"check"|"hover"|"scroll"|"wait"|"submit"|"back"|"nextPage"|"loadMore"|"snapshot", selector? | text?/placeholder?, value?/key?/times?}. Target by visible text when you do not know the CSS; fields by label:"<the text next to the field>" or placeholder. The result lists what appeared on the page after your steps in `pageChanges` (also at the top of `content`).' },
+                            mode: { type: 'string', enum: ['auto', 'search', 'read', 'stealth', 'browser', 'interact', 'crawl'], description: 'Leave out unless a hint asks for browser/stealth, the page needs clicks (interact), or you want several pages (crawl). stealth/browser force anti-bot/real-browser; interact runs `actions` first; crawl walks pagination.' },
+                            want: { type: 'string', enum: ['text', 'images', 'links'], description: 'When reading: text (default), images (with captions) or links.' },
+                            find: { type: 'string', description: 'Read: a name or number to find on a long page (a|b for several); returns those lines and links. It returns only the lines of text that mention this term (case-insensitive; alternatives separated by |) plus every link whose text or URL contains it, i.e. the item\'s REAL link. Use it instead of guessing or re-typing a URL from an item\'s name/number, e.g. {url:"https://site/policies", find:"524.0G"}.' },
+                            actions: { type: 'array', items: { type: 'object' }, description: 'For mode "interact", steps in order, e.g. {type:"click", text:"Next"} or {type:"type", label:"Name", value:"x"}. All forms: {type:"click"|"type"|"press"|"select"|"check"|"hover"|"scroll"|"wait"|"submit"|"back"|"nextPage"|"loadMore"|"snapshot", selector? | text?/placeholder?, value?/key?/times?}. Target by visible text when you do not know the CSS; fields by label:"<the text next to the field>" or placeholder. The result lists what appeared on the page after your steps in `pageChanges` (also at the top of `content`).' },
                             nextSelector: { type: 'string', description: 'crawl: CSS selector of the next-page control, only if auto-detection stopped early.' },
-                            read: { type: 'integer', minimum: 0, maximum: 3, description: 'On a search, also fetch the top N results\' full text (default 0).' },
+                            read: { type: 'integer', minimum: 0, maximum: 3, description: 'Search: also return the text of the top N results, 0-3 (default 0).' },
                             limit: { type: 'integer', minimum: 1, maximum: 10, description: 'Search: max results (default 5).' },
-                            maxLength: { type: 'integer', minimum: 100, maximum: 100000, description: 'Read: truncate content (default 15000).' },
+                            maxLength: { type: 'integer', minimum: 100, maximum: 100000, description: 'Read: characters to return (default 15000); raise it when a page was cut.' },
                             maxPages: { type: 'integer', minimum: 1, maximum: 20, description: 'crawl: max pages (default 5).' },
                             loadMoreSelector: { type: 'string', description: 'crawl: CSS selector of a "load more" button, only if auto-detection missed it.' },
-                            timeout: { type: 'integer', description: 'Per-request timeout (ms).' },
+                            timeout: { type: 'integer', description: 'ms' },
                         },
                         additionalProperties: false,
                     },
@@ -37694,7 +37682,7 @@ app.use((req, res) => {
                 function: {
                     name: 'count_entries',
                     description:
-                        'EXACT counts of the dated entries on a page (posts, breaches, releases, incidents, articles) per month/week/day/quarter/year — use it before charting or stating any count. ' +
+                        'Count the entries of a page exactly, per month, week, day, quarter, year or category (posts, releases, incidents, articles). Never count by reading a page.\n\n' +
                         'Reads the page\'s own data (embedded JSON, the JSON API it loads, RSS/Atom items, or one table row / list item / card per entry) and counts in code, following the page\'s next-page links. ' +
                         'NEVER count entries by reading a page yourself — long pages are cut and eye-counting is wrong. Pass the listing page `url`; `from`/`to` (e.g. "2026-01", "2026-10") bound the range and every period in it is returned, zeros included; `match` keeps only entries mentioning a term; groupBy:"field" with `field` counts per category. ' +
                         'The result carries `chartData` [{period, count}] — pass it to render_chart unchanged (add a series with cumulative:true for a running total).',
@@ -37847,7 +37835,7 @@ app.use((req, res) => {
                 function: {
                     name: 'find_image',
                     description:
-                        'USE WHEN the user asks to find / show / display / extract a picture, photo or image (a screenshot of a web page is take_screenshot). This tool displays images inline in the chat as a thumbnail grid. ' +
+                        'Show pictures in the chat: pass `urls` (image or page URLs you found, or the page the user named) or a `query` for the subject. Never write image links yourself. For a screenshot use take_screenshot.\n\n' +
                         'To EXTRACT the image(s) FROM a specific page, pass the page URL in `urls` — it is opened in a real browser and the rendered images are pulled out. For a SCREENSHOT of a page use take_screenshot, not this tool. ' +
                         'PREFERRED FLOW: FIRST use the `web` tool (search the web, or read a page with want:"images") to find real image URLs on relevant pages, THEN call this tool with those URLs in `urls` to display them. The `web` tool sees the live web and finds the most relevant, current images. ' +
                         'Do NOT invent image URLs or write your own markdown image links — they 404. Always route images through this tool; they display automatically from its result. ' +
@@ -37858,12 +37846,12 @@ app.use((req, res) => {
                     parameters: {
                         type: 'object',
                         properties: {
-                            query: { type: 'string', description: 'Fallback only: the visual subject to search for, when you have no `urls`. Optional if `urls` is given.' },
+                            query: { type: 'string', description: 'What the picture should show, the subject only; when you have no urls.' },
                             count: { type: 'integer', minimum: 1, maximum: 8, description: 'How many images to return (default 4).' },
                             urls: {
                                 type: 'array',
                                 items: { type: 'string' },
-                                description: 'PREFERRED: URLs you found via a web-search tool — EITHER direct image URLs (displayed as-is) OR the web PAGE URLs that contain the images (gallery / listing / article pages), which the tool opens in a real browser and extracts the rendered images from. Mix both freely.',
+                                description: 'Image URLs or page URLs to take the pictures from. EITHER direct image URLs (displayed as-is) OR the web PAGE URLs that contain the images (gallery / listing / article pages), which the tool opens in a real browser and extracts the rendered images from. Mix both freely.',
                             },
                             retryDirect: {
                                 type: 'boolean',
@@ -38656,7 +38644,7 @@ app.use((req, res) => {
                 type: 'function',
                 function: {
                     name: 'take_screenshot',
-                    description: 'Take a screenshot of a web page (or one element of it) and show it to the user; use this whenever the user asks for a screenshot, capture or snapshot of a site. ' +
+                    description: 'Take a screenshot of a web page, or of one element on it, and show it to the user.\n\n' +
                         'Renders the live page in a real browser with ads blocked and cookie banners closed, saves a PNG under /workspace/artifacts/, and returns the page text visible in the shot (you cannot see the image itself, so describe it from that text). ' +
                         'fullPage captures the whole scrolling page (up to ~6000px); selector captures one element (CSS selector or the visible text of a heading/table/chart); device "mobile" renders a phone layout.',
                     parameters: {
@@ -39180,7 +39168,7 @@ app.use((req, res) => {
                 function: {
                     name: 'find_video',
                     description:
-                        'USE WHEN the user asks to find / show / display / get / play a video, clip, trailer, or "show me footage of X". It displays videos inline in the chat as click-to-play players. ' +
+                        'Play videos in the chat: search with web first, then pass the video or page URLs you found in `urls`. Never write video links yourself.\n\n' +
                         'HOW IT WORKS: YOU find the video, this tool displays it. The normal flow is: (1) use the `web` tool (search) for the topic to find pages/URLs that have the video; (2) call find_video with those URLs in `urls`. find_video then EXTRACTS the playable video from each URL and renders it inline — pass a YouTube/Vimeo/Dailymotion watch link OR a direct .mp4/.webm OR even an ordinary article/page that contains a video (the tool pulls the embedded video out of the page for you). ' +
                         'If a page loads its video via JavaScript, find_video automatically inspects the page network traffic in a real browser to recover the stream (HLS .m3u8 / DASH .mpd / a dynamically-loaded .mp4) — so passing the page URL usually just works, and a .m3u8 plays via the built-in HLS player. If it still reports it could not extract one, call sniff_media_streams on that page to list every streaming URL, then pass the best one back here. ' +
                         'Do NOT invent video URLs — only pass URLs you actually found via a tool. If you call this with just a `query` and no `urls`, it will tell you to web_search first. Do not write your own markdown/HTML video links; route everything through this tool so it displays automatically. ' +
@@ -39191,9 +39179,9 @@ app.use((req, res) => {
                             urls: {
                                 type: 'array',
                                 items: { type: 'string' },
-                                description: 'The video/page URLs you found via web_search (or fetch_url/scrapling/playwright): watch pages (YouTube/Vimeo/Dailymotion/…), direct .mp4/.webm files, OR ordinary pages that embed a video. The tool extracts the playable video from each and displays it. This is the main input.',
+                                description: 'Video or page URLs you found with web. Watch pages (YouTube/Vimeo/Dailymotion/…), direct .mp4/.webm files, OR ordinary pages that embed a video. The tool extracts the playable video from each and displays it. This is the main input.',
                             },
-                            query: { type: 'string', description: 'What the user wants a video of (the subject only). Used to label results; if given WITHOUT `urls`, the tool tells you to web_search first.' },
+                            query: { type: 'string', description: 'What the user wants a video of (the subject only). Only a label; on its own it finds nothing.' },
                             count: { type: 'integer', minimum: 1, maximum: 6, description: 'Max videos to show (default: as many as you pass, capped at 6). Pass 1 for "a"/"one" video.' },
                         },
                         required: [],
@@ -39591,7 +39579,7 @@ app.use((req, res) => {
                 function: {
                     name: 'sniff_media_streams',
                     description:
-                        'USE WHEN a page plays video/audio but the stream URL is NOT in the page HTML — captures HLS (.m3u8) / DASH (.mpd) / .mp4 URLs from browser network traffic. ' +
+                        'Find the stream URL (.m3u8, .mpd, .mp4) behind a page that plays video or audio, by watching its network traffic.\n\n' +
                         'Modern players (live TV, sports, embedded players, many news/streaming sites) load the real media over the network at play time. ' +
                         'This opens the page in a REAL browser, presses play, and watches the NETWORK TRAFFIC to capture those streaming URLs for you (it does what a human opening DevTools → Network would do). ' +
                         'It returns the media URLs it observed (manifests first, then direct files). To DISPLAY one inline in the chat, pass it to find_video in `urls` — a .m3u8 plays via the built-in HLS player. ' +
@@ -39660,7 +39648,7 @@ app.use((req, res) => {
                 function: {
                     name: 'preview_html',
                     description:
-                        'Test/preview an HTML, JS, React or canvas page YOU WROTE in a real headless browser: console errors, exceptions, failed script loads, blank-canvas check, screenshot. ' +
+                        'Test a web page YOU wrote in a real browser: script errors, missing files, blank canvas, screenshot. Do this before delivering an interactive page, and whenever the user says it does not work.\n\n' +
                         'Pass `path` (a workspace file such as /workspace/artifacts/app.html) or inline `html`. Use this whenever the user says a page you built does not load/display/work, ' +
                         'asks to test it in a browser/Playwright, or before delivering an interactive page — the sandbox (run_node/run_python) has NO browser and cannot install one. ' +
                         'Optional `actions` (click/type/hover/press/wait/mouse-drag) exercise the page before the checks; `waitMs` lets animations run. For a PUBLIC website use web/find_image instead.',
@@ -39902,7 +39890,7 @@ app.use((req, res) => {
                 function: {
                     name: 'fetch_timeseries',
                     description:
-                        'USE WHEN the user asks for stock/index/forex/crypto charts, price history, or to graph a ticker. ' +
+                        'Get the price history of a stock, index, currency, crypto or commodity; then draw it with render_chart.\n\n' +
                         'Fetch historical OHLC time series from Yahoo Finance (free, no API key). Use for stock tickers (AAPL, MSFT), market indexes (^GSPC for S&P 500, ^DJI for Dow, ^IXIC for Nasdaq — also accepts ^spx/^dji/^ndq aliases), forex (EURUSD=X or just "eurusd"), crypto (BTC-USD), and commodities (GC=F gold, CL=F oil). ' +
                         'After fetching, pass the rows into render_chart with type=line and a `close` series for a price chart. If a symbol returns no data, the model should suggest the user check the ticker — Yahoo uses different symbols than some other sources (e.g. ^GSPC not ^SPX).',
                     parameters: {
@@ -39910,7 +39898,7 @@ app.use((req, res) => {
                         properties: {
                             symbol: {
                                 type: 'string',
-                                description: 'Yahoo Finance symbol. Stocks: bare ticker (AAPL, MSFT). Indexes: ^GSPC (S&P 500), ^DJI (Dow), ^IXIC (Nasdaq), ^RUT, ^VIX, ^FTSE, ^GDAXI, ^N225. FX: EURUSD=X, GBPUSD=X (or just "eurusd" — auto-suffixed). Crypto: BTC-USD, ETH-USD.',
+                                description: 'e.g. AAPL, ^GSPC (S&P 500), EURUSD=X, BTC-USD, GC=F (gold). Yahoo Finance symbol. Stocks: bare ticker (AAPL, MSFT). Indexes: ^GSPC (S&P 500), ^DJI (Dow), ^IXIC (Nasdaq), ^RUT, ^VIX, ^FTSE, ^GDAXI, ^N225. FX: EURUSD=X, GBPUSD=X (or just "eurusd" — auto-suffixed). Crypto: BTC-USD, ETH-USD.',
                             },
                             period: {
                                 type: 'string',
@@ -40198,7 +40186,7 @@ app.use((req, res) => {
                 function: {
                     name: 'virustotal_lookup',
                     description:
-                        `Query VirusTotal for an IP, domain, URL, or file hash (md5/sha1/sha256). ${keyNote} ` +
+                        `Look up an IP, domain, URL or file hash on VirusTotal: detections, votes, metadata.\n\n${keyNote} ` +
                         'view=detection (default): stats + flagging engines + metadata; view=community: votes + comments; view=full: both. ' +
                         'Resource type auto-detected; pass resource_type to override. Use before asking the user to paste VT screenshots.',
                     parameters: {
@@ -40313,15 +40301,15 @@ app.use((req, res) => {
                 function: {
                     name: 'search_string',
                     description:
-                        'Search for a string or regex in text content or a file; return only matching lines with surrounding context. ' +
+                        'Find a text or regex inside ONE file, of any type or size, or inside text you pass; returns the matching lines. For a folder use grep_code.\n\n' +
                         'Provide exactly one of `text` (raw content) or `file` (a /workspace path, or one under /tmp, /models, /app). ' +
-                        'Use after fetch_url / web_search / playwright_fetch / crawl_pages whenever the user asked for specific data (price, date, name, number, error code, IP, hash, version) — searching the returned body is far cheaper than re-reading it. ' +
+                        'Use it for one specific value (price, date, name, number, error code, IP, hash, version) in something long: far cheaper than re-reading it. ' +
                         'mode="regex" for patterns; default mode is literal.',
                     parameters: {
                         type: 'object',
                         properties: {
                             query: { type: 'string', description: 'The string or regex pattern to search for.' },
-                            text: { type: 'string', description: 'Raw text content to search within. Pass the body returned by a previous fetch_url / web_search call.' },
+                            text: { type: 'string', description: 'The text itself (or use file).' },
                             file: { type: 'string', description: 'Path to a file to search within — a /workspace path works, and so does one under /tmp or /models. Binary files are searched byte-wise, so this finds strings inside fonts, executables and archives too.' },
                             mode: { type: 'string', enum: ['literal', 'regex'], description: 'How to interpret query (default literal).' },
                             case_sensitive: { type: 'boolean', description: 'Match case (default false).' },
@@ -40701,7 +40689,7 @@ app.use((req, res) => {
                 function: {
                     name: 'extract_archive',
                     description:
-                        'Extract or decompress an archive, compressed file, package, installer or disk image — zip, 7z, rar, cab/msu (MSZIP/LZX/Quantum), msi, tar and any compressed tar, gz/bz2/xz/zst/lz4/lzma/lz/lzo/br/Z, deb, rpm, cpio, iso, dmg, wim, chm, arj, lzh, squashfs, self-extracting .exe and more. Type is detected from the file bytes, so a mislabeled or missing extension still extracts; for a multi-volume set pass the first part with the other parts beside it. ' +
+                        'Unpack an archive, package, installer or disk image of any type (zip, 7z, rar, tar, cab, msi, deb, iso and more), then read the files it lists.\n\nFormats: zip, 7z, rar, cab/msu (MSZIP/LZX/Quantum), msi, tar and any compressed tar, gz/bz2/xz/zst/lz4/lzma/lz/lzo/br/Z, deb, rpm, cpio, iso, dmg, wim, chm, arj, lzh, squashfs, self-extracting .exe and more. Type is detected from the file bytes, so a mislabeled or missing extension still extracts; for a multi-volume set pass the first part with the other parts beside it. ' +
                         'Three inputs (pass exactly one): (1) `archiveId` from the `[Archive uploaded: ... archiveId=... ]` marker when the user uploaded the archive; ' +
                         '(2) `path` — the workspace path of an archive a previous tool downloaded or created (use the exact savePath/path that tool returned, e.g. after download_file or fetch_url); ' +
                         '(3) `base64Data` + `filename` for tiny inline archives ONLY — base64 in tool args gets truncated, never paste real archive bytes. ' +
@@ -40712,11 +40700,11 @@ app.use((req, res) => {
                         properties: {
                             archiveId: {
                                 type: 'string',
-                                description: '32-char hex id from the [Archive uploaded: ...] marker in the user message.',
+                                description: 'Id from the [Archive uploaded: …] marker in the user message.',
                             },
                             path: {
                                 type: 'string',
-                                description: 'Workspace-relative path of an archive already in this conversation workspace (e.g. "color-util.tgz" downloaded earlier). "/workspace/..." prefix accepted.',
+                                description: 'Or the path of an archive under /workspace (downloaded, or inside another one).',
                             },
                             base64Data: {
                                 type: 'string',
@@ -41015,7 +41003,10 @@ app.use((req, res) => {
     // fail on it — observed burning 5+ tool calls on a single create_pdf.
     // Un-suffixed params stay required — skill implementations generally
     // throw on missing arguments. Unknown type hints fall back to "string".
-    function paramsToJsonSchema(params) {
+    // `hints` ({param: "short text"}) become the argument descriptions: a skill's
+    // systemPrompt only reaches the model AFTER its first call, so what the
+    // first call needs has to sit here.
+    function paramsToJsonSchema(params, hints) {
         const properties = {};
         const required = [];
         if (params && typeof params === 'object') {
@@ -41036,6 +41027,7 @@ app.use((req, res) => {
                 properties[k] = type === 'array'
                     ? { type: 'array', items: itemHint === 'any' ? {} : { type: itemHint || 'string' } }
                     : { type };
+                if (hints && typeof hints[k] === 'string' && hints[k]) properties[k].description = hints[k];
                 if (!optional) required.push(k);
             }
         }
@@ -41050,203 +41042,20 @@ app.use((req, res) => {
     // `resolveSkillPolicy` and `isSkillBlocked` are module-scope — see the
     // helper near the auth destructure at the top of this file.
 
-    // ----- save_tool ---------------------------------------------------------
-    // Lets the model turn code it wrote and ran successfully into a permanent
-    // tool in the account's skills library, so the next task that needs the
-    // same capability calls it instead of re-writing the script. The code is
-    // test-run in the sandbox with the model's example arguments BEFORE it is
-    // saved: a tool that does not work is never added. Saved as a user-owned,
-    // sandboxed skill (public internet, workspace, never in-process), so it
-    // shows up in the Agents tab's skills library where the user can edit,
-    // disable or delete it.
-    const SAVE_TOOL_NAME_RE = /^[a-z][a-z0-9_]{2,47}$/;
-    const SAVE_TOOL_PARAM_TYPES = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object']);
-    function normalizeSavedToolParams(raw) {
-        const out = {};
-        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
-        for (const [k, v] of Object.entries(raw)) {
-            if (!/^[A-Za-z_][A-Za-z0-9_]{0,40}$/.test(k)) continue;
-            // Accept the skill hint form ("string?") or a JSON-schema-ish
-            // object ({type, required}) — models send both.
-            let type = 'string', optional = false;
-            if (typeof v === 'string') {
-                optional = v.trim().endsWith('?');
-                type = v.trim().replace(/\?$/, '').toLowerCase() || 'string';
-            } else if (v && typeof v === 'object') {
-                type = String(v.type || 'string').toLowerCase();
-                optional = v.required === false || v.optional === true;
-            }
-            if (type === 'integer') type = 'number';
-            if (!SAVE_TOOL_PARAM_TYPES.has(type)) type = 'string';
-            out[k] = optional ? `${type}?` : type;
-            if (Object.keys(out).length >= 12) break;
-        }
-        return out;
-    }
-    function savedToolResultFailed(r) {
-        if (!r || typeof r !== 'object') return 'returned no result object';
-        if (r.timedOut) return 'timed out';
-        if (r.success === false) return String(r.error || 'returned success:false');
-        if (r.error) return String(r.error);
-        if (typeof r.returncode === 'number' && r.returncode !== 0) return `exited with code ${r.returncode}`;
-        return null;
-    }
-    tools.registerTool({
-        name: 'save_tool',
-        build(ctx) {
-            if (!checkPermission(ctx && ctx.apiKeyData, 'agents')) return null;
-            if (!ctx || !ctx.userId) return null;
-            if (ctx.delegateDepth > 0) return null;
-            return {
-                type: 'function',
-                function: {
-                    name: 'save_tool',
-                    description:
-                        'Save code that worked this turn as a permanent reusable tool in the skills library, so future tasks can call it directly instead of rewriting it. ' +
-                        'Use it when a script you wrote solved something likely to come up again (a converter, a scraper for a site, a parser for a file format, an API client) or when the user asks to save/keep it as a tool. ' +
-                        'The code must be Python defining `def execute(params): ... return {"success": True, ...}`; it is test-run with `testArgs` first and only saved if that run succeeds. ' +
-                        'Do not save one-off scripts, and never put secrets (API keys, passwords, tokens) in the code — take them as parameters.',
-                    parameters: {
-                        type: 'object',
-                        properties: {
-                            name: { type: 'string', description: 'snake_case tool name, 3-48 chars, describing the capability (e.g. "extract_pdf_tables"), not the task.' },
-                            description: { type: 'string', description: 'One sentence saying WHEN to use the tool and what it returns. This is what future turns see.' },
-                            parameters: { type: 'object', description: 'Map of argument name to type: "string" | "number" | "boolean" | "array" | "object"; append "?" for optional, e.g. {"url":"string","limit":"number?"}.' },
-                            code: { type: 'string', description: 'Complete Python source with `def execute(params):` returning a JSON-serializable dict with a `success` key. Read arguments with params.get(...). Files go under /workspace (outputs for the user under /workspace/artifacts/).' },
-                            testArgs: { type: 'object', description: 'Real example arguments for the test run that proves the tool works (use the inputs that just worked).' },
-                            usage: { type: 'string', description: 'Optional notes shown to the model when the tool is first used: argument formats, limits, gotchas.' },
-                            replace: { type: 'boolean', description: 'Overwrite your own saved tool with the same name (to fix or improve it).' },
-                        },
-                        required: ['name', 'description', 'code', 'testArgs'],
-                    },
-                },
-            };
-        },
-        async execute(args, ctx) {
-            args = args || {};
-            if (!checkPermission(ctx && ctx.apiKeyData, 'agents')) {
-                return { success: false, error: 'You do not have permission to add tools (agents permission required).' };
-            }
-            const userId = ctx && ctx.userId;
-            if (!userId) return { success: false, error: 'save_tool needs a signed-in account.' };
-            const name = String(args.name || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-            if (!SAVE_TOOL_NAME_RE.test(name)) {
-                return { success: false, error: `invalid name "${args.name}": use 3-48 chars of lowercase letters, digits and underscores, starting with a letter.` };
-            }
-            const description = String(args.description || '').replace(/\s+/g, ' ').trim();
-            if (description.length < 20) return { success: false, error: 'description is required: one sentence saying when to use the tool and what it returns.' };
-            const code = String(args.code || '');
-            if (!/^\s*def\s+execute\s*\(\s*params\b/m.test(code)) {
-                return { success: false, error: 'code must be Python that defines `def execute(params):` at the top level and returns a dict. A run_node / bash script has to be ported to Python first (subprocess can still call node or other programs).' };
-            }
-            if (code.length > 60000) return { success: false, error: `code is ${code.length} chars; keep a saved tool under 60000.` };
-            // A credential baked into a library tool would be shared with every
-            // later call (and visible in the Agents tab). Refuse obvious ones.
-            const secretHit = code.match(/\b(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|\d{8,10}:[A-Za-z0-9_-]{35})\b/);
-            if (secretHit) {
-                return { success: false, error: 'the code contains what looks like a credential (API key / token). Take it as a parameter instead of hard-coding it.' };
-            }
-            const testArgs = (args.testArgs && typeof args.testArgs === 'object' && !Array.isArray(args.testArgs)) ? args.testArgs : null;
-            if (!testArgs) return { success: false, error: 'testArgs is required: the example arguments that prove the tool works.' };
-            const parameters = normalizeSavedToolParams(args.parameters);
-            for (const k of Object.keys(testArgs)) {
-                if (!(k in parameters)) parameters[k] = typeof testArgs[k] === 'number' ? 'number?' : typeof testArgs[k] === 'boolean' ? 'boolean?' : Array.isArray(testArgs[k]) ? 'array?' : (testArgs[k] && typeof testArgs[k] === 'object') ? 'object?' : 'string?';
-            }
-
-            // Name collisions: a built-in/native tool can never be shadowed; a
-            // skill can only be replaced by its owner and only on request.
-            if (tools.toolRegistry.has(name)) {
-                return { success: false, error: `"${name}" is a built-in tool. Pick a different name.` };
-            }
-            const allSkills = await loadSkills();
-            const existingIdx = allSkills.findIndex(s => safeToolName(s.name) === name || s.name === name);
-            const existing = existingIdx >= 0 ? allSkills[existingIdx] : null;
-            if (existing) {
-                if (!existing.userId) return { success: false, error: `"${name}" is a built-in skill. Pick a different name.` };
-                if (existing.userId !== userId) return { success: false, error: `"${name}" already belongs to another account. Pick a different name.` };
-                if (!args.replace) return { success: false, error: `You already have a tool named "${name}". Pass replace:true to overwrite it, or pick a different name.`, existing: { description: existing.description, parameters: existing.parameters } };
-            }
-
-            // Test run: always in the sandbox, never in-process (this is model
-            // code), in the conversation's workspace so the test inputs that just
-            // worked resolve to the same files.
+    // ----- create_tool / update_tool (services/ownTools.js) ------------------
+    // The model makes a tool when none fits, and improves the ones it made.
+    // Saved as user-owned sandboxed skills: they show up in the tools library,
+    // where the user can edit, disable or delete them.
+    ownTools = ownToolsSvc.register(tools, {
+        loadSkills, saveSkills, safeToolName, checkPermission, toolIndex, logUserActivity,
+        runSkill: (skill, args, ctx) => executePythonSkill(skill, args, ctx),
+        readWorkspaceFile: async (ctx, p) => {
             const sandbox = require('./services/sandboxRunner');
-            const started = Date.now();
-            let test;
-            try {
-                const run = await sandbox.runPythonSkill({
-                    code,
-                    params: testArgs,
-                    network: 'allowlist',
-                    allowlist: ['*'],
-                    workspace: true,
-                    pathNormalize: true,
-                    timeoutMs: 120_000,
-                    memory: '1g',
-                    cpus: '1.0',
-                    toolName: name,
-                    userId,
-                    conversationId: ctx.conversationId || null,
-                    workspaceBucket: ctx.workspaceBucket || null,
-                });
-                sandbox.cleanupRun(run.runId).catch(() => {});
-                test = run.timedOut ? { success: false, timedOut: true, error: 'timed out after 120 s' }
-                    : (run.result && typeof run.result === 'object') ? run.result
-                    : { success: false, error: run.parseError || (run.stderr ? run.stderr.slice(-1500) : 'the code printed no JSON result') };
-            } catch (e) {
-                return { success: false, error: `the test run could not start: ${e.message}` };
-            }
-            const testSecs = Math.round((Date.now() - started) / 100) / 10;
-            const failure = savedToolResultFailed(test);
-            if (failure) {
-                return {
-                    success: false,
-                    error: `not saved: the test run failed (${failure.slice(0, 600)}). Fix the code and call save_tool again; only working tools are saved.`,
-                    testResult: JSON.stringify(test).slice(0, 1500),
-                };
-            }
-
-            const usage = String(args.usage || '').trim().slice(0, 1500);
-            const now = new Date().toISOString();
-            const skill = {
-                ...(existing || {}),
-                id: existing ? existing.id : crypto.randomBytes(16).toString('hex'),
-                name,
-                description: description.slice(0, 300),
-                type: 'tool',
-                parameters,
-                code,
-                systemPrompt: usage,
-                userId,
-                enabled: true,
-                sandbox: true,
-                network: 'allowlist',
-                allowlist: ['*'],
-                workspace: true,
-                timeoutMs: 120_000,
-                memory: '1g',
-                createdBy: 'model',
-                createdFrom: ctx.conversationId ? { conversationId: ctx.conversationId } : undefined,
-                testedAt: now,
-                testArgs,
-                createdAt: existing ? existing.createdAt : now,
-                updatedAt: now,
-            };
-            if (existing) allSkills[existingIdx] = skill; else allSkills.push(skill);
-            await saveSkills(allSkills);
-            // Usable for the rest of this turn too.
-            try { if (ctx._forcedToolNames instanceof Set) ctx._forcedToolNames.add(name); } catch (_) { /* best effort */ }
-            console.log(`[save_tool] ${existing ? 'updated' : 'saved'} "${name}" for ${userId} (test ${testSecs}s, ${code.length} chars, params: ${Object.keys(parameters).join(', ') || 'none'})`);
-            logUserActivity(userId, `Tools: the model ${existing ? 'updated' : 'saved'} the tool "${name}" to your skills library`);
-            return {
-                success: true,
-                saved: name,
-                replaced: !!existing,
-                parameters,
-                testSeconds: testSecs,
-                testResult: JSON.stringify(test).slice(0, 600),
-                note: `Saved to the skills library. "${name}" is available now and in future chats; the user can edit, disable or delete it in the Agents tab. Tell the user in one line that you saved it.`,
-            };
+            const ws = await chatScope.workspaceFor(ctx);
+            const rel = path.posix.normalize(String(p).replace(/^\/?workspace\/?/i, '').replace(/^\/+/, ''));
+            const full = path.join(ws.localInContainer, rel);
+            if (!rel || rel.startsWith('..') || !(await sandbox.staysInside(ws.localInContainer, full))) return '';
+            try { return (await fs.stat(full)).size <= 200000 ? await fs.readFile(full, 'utf8') : ''; } catch (_) { return ''; }
         },
     });
 
@@ -41373,7 +41182,7 @@ app.use((req, res) => {
                 // verbosity actively hurts selection accuracy on small
                 // models because each schema sprawls.
                 let desc = (typeof s.description === 'string' ? s.description.trim() : '') || s.name;
-                if (desc.length < 80 && typeof s.systemPrompt === 'string' && s.systemPrompt.trim()) {
+                if (desc.length < 80 && !s.hints && typeof s.systemPrompt === 'string' && s.systemPrompt.trim()) {
                     // Pull the first sentence of systemPrompt — usually the
                     // load-bearing trigger phrase ("Use this skill to ...").
                     // Strip the boilerplate "Use this skill to" lead-in and any
@@ -41398,21 +41207,20 @@ app.use((req, res) => {
                         desc = `${desc} — ${firstSentence}`;
                     }
                 }
-                let truncatedDesc;
-                if (desc.length > 150) {
-                    const sp = desc.lastIndexOf(' ', 147);
-                    truncatedDesc = (sp > 0 ? desc.slice(0, sp) : desc.slice(0, 147)) + '…';
-                } else {
-                    truncatedDesc = desc;
-                }
-                out.push({
+                // The router shows the first sentence and cuts at a clause; a cut
+                // here ("…") left the model half a sentence.
+                const def = {
                     type: 'function',
                     function: {
                         name,
-                        description: truncatedDesc,
-                        parameters: paramsToJsonSchema(s.parameters),
+                        description: desc.length > 700 ? toolIndex.sentencesOf(desc).reduce((t, x) => (t.length + x.length < 700 ? `${t} ${x}` : t), '').trim() || desc.slice(0, 700) : desc,
+                        parameters: paramsToJsonSchema(s.parameters, s.hints),
                     },
-                });
+                };
+                // Only a tool that can run long is offered a time limit (every
+                // tool still accepts one).
+                if ((Number(s.timeoutMs) || 0) >= 60000 || /^run_/.test(name)) Object.defineProperty(def.function, '_mayRunLong', { value: true });
+                out.push(def);
             }
             return out;
         } catch (e) {
@@ -41454,7 +41262,7 @@ app.use((req, res) => {
             } else {
                 result = await executeLegacySkill(skill, args);
             }
-            return result;
+            return ownTools ? ownTools.noteUse(skill, args, result, ctx) : result;
         } catch (e) {
             return { success: false, error: e.message || String(e) };
         }
@@ -41478,7 +41286,7 @@ app.use((req, res) => {
                 function: {
                     name: 'query_document',
                     description:
-                        'Search a large indexed document (one whose `documentId` was provided in your most recent user message) for the chunks most relevant to a query. ' +
+                        'Search the large document whose documentId is in the user message; returns the passages that match best. Use this first, one call per question.\n\n' +
                         'Use this FIRST on any large content — it returns the top-matching chunks ranked by TF-IDF cosine similarity, with line ranges so you can cite. ' +
                         'Each match includes ~1500 chars of chunk text; if you need the full chunk, follow up with read_document_chunk(documentId, chunkIndex). ' +
                         'For multi-aspect questions ("compare X and Y"), call this multiple times in parallel with different queries — once per aspect.',
@@ -41594,7 +41402,7 @@ app.use((req, res) => {
                 function: {
                     name: 'build_automation',
                     description:
-                        'Create a real, saved, scheduled automation on this server from a plain-English description — use this for ANY recurring/triggered task ("every morning at 8", "every hour", "whenever X happens", "notify me when…", "monitor this page"). ' +
+                        'Create a saved automation on this server from a plain description: anything recurring or triggered ("every morning", "notify me when", "monitor this page"). Never suggest cron or a script instead.\n\n' +
                         'This server has a first-class automation engine (schedule/cron, webhook, Telegram and Slack triggers; web fetch, RSS, JSON APIs, models, dedupe, PDF/CSV output, Telegram/Slack delivery; run history). ' +
                         'NEVER tell the user to write a cron job, a shell/Node/Python script, or a GitHub Action for a recurring task — call this instead. ' +
                         'Pass the user\'s request as `description`, including the schedule, the source, and where the result should go. Credentials (bot tokens, chat ids) are left blank for the user to fill in the Automations UI.',

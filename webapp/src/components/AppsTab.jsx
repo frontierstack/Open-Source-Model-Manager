@@ -340,7 +340,7 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                                                                         const tag = {
                                                                                             default: { label: 'Default', title: 'Ships with the model server', sx: { color: 'var(--text-secondary)', borderColor: 'var(--border-primary)' } },
                                                                                             user: { label: 'User created', title: 'Created by a user', sx: { color: 'var(--accent-primary)', borderColor: 'var(--accent-primary)', bgcolor: 'var(--accent-muted)' } },
-                                                                                            model: { label: 'Model created', title: 'Saved by a model with save_tool', sx: { color: 'var(--info, #60a5fa)', borderColor: 'var(--info, #60a5fa)' } },
+                                                                                            model: { label: 'Model created', title: 'Made by a model with create_tool', sx: { color: 'var(--info, #60a5fa)', borderColor: 'var(--info, #60a5fa)' } },
                                                                                         }[origin];
                                                                                         return tag ? <Chip label={tag.label} title={tag.title} size="small" variant="outlined" sx={{ height: 18, fontSize: '0.65rem', ...tag.sx }} /> : null;
                                                                                     })()}

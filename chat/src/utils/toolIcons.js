@@ -17,7 +17,7 @@ const RULES = [
     [/^transcribe_audio$/, Mic],
     [/^(render_chart|chart_plot|fetch_timeseries)$/, BarChart3],
     [/^count_entries$/, ListOrdered],
-    [/^(run_python|run_node|run_npm|save_tool)$/, Code2],
+    [/^(run_python|run_node|run_npm|save_tool|create_tool|update_tool)$/, Code2],
     [/^(run_bash|run_powershell|run_cmd|bash|powershell|sandbox_bash|shell_\w+|ssh_connect)$/, Terminal],
     [/^(grep_code|search_files|find)$/, Search],
     [/^(scan_source_files|outline_file)$/, FolderSearch],
