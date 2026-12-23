@@ -263,4 +263,57 @@ function tidyReasoning(text) {
     return r.removed >= 200 ? r.text : String(text || '');
 }
 
-module.exports = { tidyTurnText, tidyReasoning, keepLastRestatement, dropRepeats, unitsOf, stripProcessPreamble, isProcessSentence, findUndeliveredFileLinks };
+// ── Values cut short ─────────────────────────────────────────────────────────
+// A heavily compressed model can end its turn in the middle of copying a long
+// value: "sha256 of hello, just the hash" came back as "`2cf24dba5fb0a30e26e83"
+// in 10 of 24 runs, and the engine reported a normal stop. A short hash reads
+// as a whole one, so the answer is silently wrong.
+
+// A generated-looking run: long, letters and digits mixed, no path or URL.
+const OPAQUE_RE = /[A-Za-z0-9_+-]{20,}={0,2}/g;
+function opaqueValues(text) {
+    const out = new Set();
+    for (const v of String(text || '').match(OPAQUE_RE) || []) {
+        // Letters and digits run into each other; "desktop-client-for-windows-2026"
+        // is words and a year.
+        const switches = (v.match(/[A-Za-z](?=\d)|\d(?=[A-Za-z])/g) || []).length;
+        if (switches >= 4) out.add(v);
+    }
+    return [...out];
+}
+
+/** Does a round's (short) tool output hold a value the answer will have to copy exactly? */
+function holdsLongValue(texts, maxChars = 4000) {
+    return texts.some((t) => typeof t === 'string' && t.length <= maxChars && opaqueValues(t).length > 0);
+}
+
+/**
+ * The missing end of a value the answer stops inside of, taken from this turn's
+ * own sources (tool results, the user's message). Returns {append, value} or
+ * null. Only for an answer that ends mid-value: an unclosed code span, or a
+ * clear prefix of exactly one known value. A short commit id is left alone.
+ */
+function completeCutValue(answer, sources) {
+    const text = String(answer || '').replace(/\s+$/, '');
+    if (!text) return null;
+    const fenced = (text.match(/^[ \t]*```/gm) || []).length % 2 === 1;
+    const lastLine = text.slice(text.lastIndexOf('\n') + 1);
+    const inline = !fenced && (lastLine.match(/`/g) || []).length % 2 === 1;
+    const open = fenced || inline;
+    const tail = (/[A-Za-z0-9_+-]*={0,2}$/.exec(text) || [''])[0];
+    if (!open && tail.length < 8) return null;
+    const before = text.slice(0, text.length - tail.length);
+    // Nothing of the value written yet: only straight after the opening mark.
+    if (!tail && !(inline ? /`$/.test(before) : /```[a-z]*$/i.test(before))) return null;
+    const known = [...new Set(sources.flatMap(opaqueValues))];
+    if (known.includes(tail)) return null;
+    const hits = known.filter((v) => v.length > tail.length && v.startsWith(tail) && !before.includes(v));
+    if (hits.length !== 1) return null;
+    const value = hits[0];
+    // "fixed in d6461ea": the usual short form of a 40-character commit id.
+    if (!open && /^[0-9a-f]{40}$/.test(value) && tail.length <= 12) return null;
+    const lead = tail || inline ? '' : '\n';
+    return { append: lead + value.slice(tail.length) + (inline ? '`' : fenced ? '\n```' : ''), value };
+}
+
+module.exports = { tidyTurnText, tidyReasoning, keepLastRestatement, dropRepeats, unitsOf, stripProcessPreamble, isProcessSentence, findUndeliveredFileLinks, opaqueValues, holdsLongValue, completeCutValue };

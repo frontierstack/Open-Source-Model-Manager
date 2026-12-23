@@ -24593,6 +24593,8 @@ const chatStreamHandlerInner = async (req, res) => {
         // checker model's final review — chips carry a 240-char preview, which
         // made the checker report "evidence truncated" on every delegate turn.
         const toolEvidenceForChecker = [];
+        // What this turn's tools returned, to finish a value the answer was cut inside of.
+        const turnValueSources = [];
         // Mirror the chips onto the streaming job so the reconnect poll
         // (GET /streaming) can hand them to a refreshed client mid-turn.
         if (streamingConversationId) {
@@ -25541,6 +25543,7 @@ const chatStreamHandlerInner = async (req, res) => {
         const pendingDiscoveries = [];
         let silentRoundReminders = 0;
         let failureReminders = 0;
+        let valueNotes = 0;
         // Time the turn spent waiting on tools (wall clock per round, so
         // parallel calls count once) and each call's own duration — the stats
         // split a task's time into tool time and model time with these.
@@ -29934,6 +29937,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                     .map(a => ({ name: a.name, size: a.size, url: a.url, runId: a.runId }))
                                 : null;
                             clearRunningToolCall(call.id);
+                            if (turnValueSources.length < 80) turnValueSources.push(String(resultMsg.content || '').slice(0, 64000));
                             if (modelRoles.secondary && modelRoles.review !== 'off' && toolEvidenceForChecker.length < 40) {
                                 toolEvidenceForChecker.push({ name: call.function.name || 'tool', purpose: call.purpose || '', failed: !!failedChip, content: String(resultMsg.content || '').slice(0, 6000) });
                             }
@@ -30328,6 +30332,15 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             } catch (e) { console.warn('[Memory] late recall skipped:', e.message); }
                         }
                     }
+                    // A hash, key or id in a short result is about to be copied
+                    // out. With the result as the very last message the model
+                    // stopped inside the value in 7 of 22 runs, with one line
+                    // after it in 1 of 24. Any other note does the same job.
+                    const otherNote = lateMemoryMsg || escalationMsg || skillPromptMsg || assistantMsg || teamMsg || idleMsg || jobsNote || narrationReminder || failureReminder || pendingLoopCheckpoint;
+                    const valueNote = !otherNote && valueNotes < 6 && answerHygiene.holdsLongValue(toolResultMessages.map(m => m && m.content))
+                        ? { role: 'system', content: '[SYSTEM: The tool results are in. Answer the request, or make the next call it needs. Write every value to its last character.]' }
+                        : null;
+                    if (valueNote) valueNotes += 1;
                     currentMessages = [
                         ...currentMessages,
                         {
@@ -30336,6 +30349,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             tool_calls: safeToolCalls,
                         },
                         ...toolResultMessages,
+                        ...(valueNote ? [valueNote] : []),
                         ...(lateMemoryMsg ? [lateMemoryMsg] : []),
                         ...(escalationMsg ? [escalationMsg] : []),
                         ...(skillPromptMsg ? [skillPromptMsg] : []),
@@ -31456,6 +31470,24 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
         if (ctxHandoff && ctxHandoff.chip) {
             try { closeHandoffChip(ctxHandoff.chip, { purpose: 'Working notes were not needed — the answer was ready first', result: { skipped: true } }); } catch (_) { /* chip only */ }
             ctxHandoff = null;
+        }
+        // An answer that stops inside a hash, key or id gets the rest of it from
+        // the tool's own output (answerHygiene.completeCutValue).
+        if (!streamAbortController.signal.aborted && fullResponse) {
+            try {
+                const cut = answerHygiene.completeCutValue(fullResponse.slice(Math.max(0, Math.min(lastToolContentOffset, fullResponse.length))), [...turnValueSources, latestUserText]);
+                if (cut) {
+                    fullResponse = fullResponse.replace(/\s+$/, '') + cut.append;
+                    console.log(`[Chat Stream] The answer stopped inside a ${cut.value.length}-character value; added its last ${cut.append.replace(/[`\n]/g, '').length} characters from the tool result`);
+                    if (streamingConversationId) {
+                        const job = activeStreamingJobs.get(streamingConversationId);
+                        if (job) job.content = fullResponse;
+                    }
+                    if (clientConnected && !res.writableEnded) {
+                        try { res.write(`data: ${JSON.stringify({ token: cut.append, choices: [{ delta: { content: cut.append }, index: 0 }] })}\n\n`); } catch (_) { clientConnected = false; }
+                    }
+                }
+            } catch (e) { console.warn('[Chat Stream] cut-value check skipped:', e.message); }
         }
         // Only the ANSWER is reviewed and polished — the narration before the
         // last tool call is the model's own working notes, and rewriting them
