@@ -581,6 +581,16 @@ function create(deps) {
             const kinds = [...new Set(files.filter(f => strataFiles.roleOf(f.path) === 'ple').map(f => strataFiles.pleKind(f.path)))];
             if (kinds.length === 1) pleOnly = kinds[0];
         } else if (haveLocal) env.push(`MODEL_PATH=/models/${localDir}`);
+        // Newer Strata converts a single-card build once, into a "main" folder
+        // beside it. The models stay read-only: that one folder is mounted
+        // writable from Strata's own data.
+        const convertBind = [];
+        if (size.singleCard && haveLocal) {
+            const made = `.strata-data/converted/${localDir}`;
+            await fs.mkdir(`/models/${made}`, { recursive: true });
+            await fs.mkdir(`/models/${localDir}/main`, { recursive: true });
+            convertBind.push(`${getModelsVolumeBind().split(':')[0]}/${made}:/models/${localDir}/main`);
+        }
         await removeStaleContainerByName(containerName);
         const container = await docker.createContainer({
             Image: image, name: containerName, Env: env,
@@ -595,7 +605,7 @@ function create(deps) {
                 Runtime: 'nvidia',
                 // Kept with the models so it follows them onto fast storage: Strata
                 // reads its experts and lookup table from here on every token.
-                Binds: [`${getModelsVolumeBind().split(':')[0]}/.strata-data:/data`, ...(haveLocal ? [getModelsVolumeBind()] : [])],
+                Binds: [`${getModelsVolumeBind().split(':')[0]}/.strata-data:/data`, ...(haveLocal ? [getModelsVolumeBind()] : []), ...convertBind],
                 PortBindings: { [`${port}/tcp`]: [{ HostIp: '127.0.0.1', HostPort: `${port}` }] },
                 DeviceRequests: gpuDeviceRequests(gpuDevices),
                 DeviceCgroupRules: getNvidiaDeviceCgroupRules(),

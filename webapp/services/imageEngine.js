@@ -686,23 +686,25 @@ function create(deps) {
         }
         const size = parseSize(opts.size, opts.width, opts.height);
         const images = (opts.images || []).map(b => (Buffer.isBuffer(b) ? b.toString('base64') : String(b)));
+        // Names this request, so stopping it leaves everybody else's alone.
+        const requestId = crypto.randomBytes(8).toString('hex');
         const body = {
-            prompt, mode: mode || undefined, steps: opts.steps || undefined, cfg: opts.cfg ?? undefined, seed: opts.seed ?? undefined,
+            request_id: requestId, prompt, mode: mode || undefined, steps: opts.steps || undefined, cfg: opts.cfg ?? undefined, seed: opts.seed ?? undefined,
             upscale: opts.upscale === false ? false : undefined,
             upscale_only: opts.upscaleOnly ? true : undefined, upscale_long: opts.upscaleLong || undefined, match_source: opts.matchSource ? true : undefined,
             n: opts.n || 1, negative_prompt: opts.negativePrompt || undefined, images: images.length ? images : undefined,
             ...(size ? { width: size[0], height: size[1] } : {}),
         };
-        const onAbort = () => { axios.post(`${baseUrl(inst)}/cancel`, {}, { timeout: 5000 }).catch(() => {}); };
+        const onAbort = () => { axios.post(`${baseUrl(inst)}/cancel`, { id: requestId }, { timeout: 5000 }).catch(() => {}); };
         if (opts.signal) {
             if (opts.signal.aborted) throw fail(499, 'Cancelled.');
             opts.signal.addEventListener('abort', onAbort, { once: true });
         }
         try {
-            const { data } = await axios.post(`${baseUrl(inst)}/generate`, body, {
+            const { data, status } = await axios.post(`${baseUrl(inst)}/generate`, body, {
                 timeout: GENERATE_TIMEOUT_MS, maxContentLength: Infinity, maxBodyLength: Infinity, validateStatus: () => true,
             });
-            if (!data || !Array.isArray(data.images)) throw fail(data && data.cancelled ? 499 : 502, (data && data.error) || 'The image engine returned no image.');
+            if (!data || !Array.isArray(data.images)) throw fail(data && data.cancelled ? 499 : ([400, 503].includes(status) ? status : 502), (data && data.error) || 'The image engine returned no image.');
             inst.generated = (inst.generated || 0) + data.images.length;
             inst.lastImageAt = Date.now();
             return {

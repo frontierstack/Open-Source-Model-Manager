@@ -21912,11 +21912,45 @@ async function imageChatTurn(req, res, modelName) {
     res.setHeader('X-Accel-Buffering', 'no');
     if (typeof res.flushHeaders === 'function') res.flushHeaders();
     let open = true;
+    const startedAt = Date.now();
     const ac = new AbortController();
-    res.on('close', () => { open = false; if (!res.writableEnded) ac.abort(); });
+    // Registered like a text answer, so Stop reaches the engine and a page
+    // refresh finds the picture: a saved chat's turn goes on without its
+    // client and is saved; without a chat nobody could ever see it.
+    const jobs = turnStreamingJobs(req);
+    const ownerId = req.user?.id || req.apiKeyData?.id || 'default';
+    const inProcess = req.delegate || req.sidecar || null;
+    const savedIn = conversationId && !inProcess ? String(conversationId) : null;
+    if (inProcess?.signal) {
+        if (inProcess.signal.aborted) ac.abort(); else inProcess.signal.addEventListener('abort', () => ac.abort(), { once: true });
+    }
+    const chips = [];
+    const job = { userId: ownerId, memoryUserId: memAccountId(req), content: '', reasoning: '', startTime: startedAt, model: modelName, clientConnected: true, phase: 'generating', events: [], toolChips: chips, runningToolCalls: new Map(), abortController: ac };
+    if (savedIn) jobs.set(savedIn, job);
+    res.on('close', () => {
+        open = false;
+        if (res.writableEnded) return;
+        if (!savedIn) { ac.abort(); return; }
+        job.clientConnected = false;
+        console.log(`[Chat Stream] Client disconnected from an image turn in ${savedIn}, continuing in background...`);
+    });
     const send = (obj) => { if (!open) return; try { res.write(`data: ${JSON.stringify(obj)}\n\n`); if (res.flush) res.flush(); } catch (_) { open = false; } };
-    const say = (t) => send({ token: t, choices: [{ delta: { content: t }, index: 0 }] });
-    const finish = () => {
+    let said = '';
+    const say = (t) => { said += t; send({ token: t, choices: [{ delta: { content: t }, index: 0 }] }); };
+    const finish = async () => {
+        // Stopped turns are left as they are; everything else is saved here, so
+        // it is there whether or not the page is still open.
+        if (savedIn && said && !ac.signal.aborted) {
+            try {
+                const msgs = await loadConversationMessages(ownerId, savedIn);
+                msgs.push({
+                    id: crypto.randomUUID(), role: 'assistant', content: said, timestamp: new Date().toISOString(),
+                    responseTime: Date.now() - startedAt, toolCalls: chips.length ? chips : undefined, backgroundCompleted: !open,
+                });
+                await saveConversationMessages(ownerId, savedIn, msgs, { memoryUserId: job.memoryUserId, turn: job });
+            } catch (e) { console.warn('[Chat Stream] Image turn not saved:', e.message); }
+        }
+        if (savedIn) jobs.delete(savedIn);
         send({ done: true, choices: [{ delta: {}, index: 0, finish_reason: 'stop' }], model: modelName });
         try { res.write('data: [DONE]\n\n'); res.end(); } catch (_) { /* gone */ }
     };
@@ -21927,6 +21961,26 @@ async function imageChatTurn(req, res, modelName) {
     let ws = null;
     try { ws = await sbRunner.ensureWorkspace(userId, conversationId || null, null); } catch (_) { /* shown without a saved copy */ }
     const artifactsDir = ws ? path.join(ws.localInContainer, 'artifacts') : null;
+    // The app sends a picture only with the message it is attached to: keep it
+    // with this chat's files, or "go back to the original" has nothing to go to.
+    if (ws && conversationId && attached.length) {
+        const sent = (Array.isArray(req.body?.attachments) ? req.body.attachments : []).filter(a => a && a.type === 'image' && a.dataUrl);
+        const keep = sent.length ? sent : parts.filter(p => p && p.type === 'image_url').slice(0, 4)
+            .map((p, i) => ({ type: 'image', filename: `picture-${Date.now().toString(36)}-${i + 1}.png`, dataUrl: p.image_url?.url }));
+        const kept = await materializeAttachmentsToWorkspace(userId, userId, conversationId, keep).catch(e => ({ error: e.message }));
+        if (kept.error || kept.errors) console.warn('[Chat Stream] Image turn: upload not kept:', kept.error || kept.errors);
+    }
+    // This chat's pictures in one folder, newest first.
+    const picturesIn = async (folder) => {
+        const out = [];
+        for (const f of (ws ? await fs.readdir(path.join(ws.localInContainer, folder)).catch(() => []) : [])) {
+            if (!/\.(png|jpe?g|webp)$/i.test(f)) continue;
+            const file = path.join(ws.localInContainer, folder, f);
+            const st = await fs.stat(file).catch(() => null);
+            if (st) out.push({ file, ref: `/workspace/${folder}/${f}`, t: st.mtimeMs });
+        }
+        return out.sort((a, b) => b.t - a.t);
+    };
 
     // What to edit: the attached picture(s), else this chat's last picture
     // when the message reads as a change to it.
@@ -21937,32 +21991,31 @@ async function imageChatTurn(req, res, modelName) {
     // Nothing left to draw once the settings and filler words are gone:
     // the message only asks for a bigger copy of the picture.
     const leftover = promptText.replace(IMAGE_UPSCALE_RE, ' ').replace(IMAGE_FILLER_RE, ' ').replace(/[^a-z0-9]+/gi, ' ').trim();
-    let sources = attached, editedName = null, usedOriginal = false, assumedEdit = false;
-    if (!sources.length && artifactsDir && conversationId) {
+    let sources = attached, editedRef = null, usedOriginal = false, assumedEdit = false;
+    if (!sources.length && ws && conversationId) {
         const wantsOriginal = IMAGE_ORIGINAL_RE.test(rawText);
         const refers = IMAGE_REFERS_RE.test(rawText) || wantsOriginal || wantsUpscale || !leftover;
         if (refers || !IMAGE_NEW_RE.test(rawText)) {
             try {
-                const pngs = [];
-                for (const f of await fs.readdir(artifactsDir)) {
-                    if (!/\.(png|jpe?g|webp)$/i.test(f)) continue;
-                    const st = await fs.stat(path.join(artifactsDir, f));
-                    pngs.push({ f, t: st.mtimeMs });
-                }
-                pngs.sort((a, b) => b.t - a.t);
-                // "the original": the picture the user first attached in this
-                // chat, else the first one made here.
+                const made = await picturesIn('artifacts');
+                const uploads = await picturesIn('uploads');
+                let pick = null;
                 if (wantsOriginal) {
-                    for (const m of list) {
-                        if (!m || m.role !== 'user' || !Array.isArray(m.content)) continue;
-                        const p0 = m.content.find(p => p && p.type === 'image_url' && p.image_url && /^data:image\//.test(String(p.image_url.url || '')));
-                        if (p0) { sources = [Buffer.from(String(p0.image_url.url).split(',', 2)[1] || '', 'base64')]; usedOriginal = true; break; }
-                    }
-                    if (!sources.length && pngs.length) { const o = pngs[pngs.length - 1]; sources = [await fs.readFile(path.join(artifactsDir, o.f))]; editedName = o.f; usedOriginal = true; }
-                } else if (pngs[0]) {
-                    sources = [await fs.readFile(path.join(artifactsDir, pngs[0].f))]; editedName = pngs[0].f;
-                    assumedEdit = !refers;
+                    // "the original": the picture the user first attached in this
+                    // chat, else the first one made here.
+                    usedOriginal = true;
+                    const p0 = list.filter(m => m && m.role === 'user' && Array.isArray(m.content)).flatMap(m => m.content)
+                        .find(p => p && p.type === 'image_url' && p.image_url && /^data:image\//.test(String(p.image_url.url || '')));
+                    if (p0) sources = [Buffer.from(String(p0.image_url.url).split(',', 2)[1] || '', 'base64')];
+                    else pick = uploads[uploads.length - 1] || made[made.length - 1];
+                } else {
+                    // The newest picture. An upload another model was given
+                    // counts only when the message points at a picture.
+                    pick = refers ? [...made, ...uploads].sort((x, y) => y.t - x.t)[0] : made[0];
+                    assumedEdit = !!pick && !refers;
                 }
+                if (pick) { sources = [await fs.readFile(pick.file)]; editedRef = pick.ref; }
+                if (!sources.length) usedOriginal = false;
             } catch (_) { /* no earlier picture */ }
         }
     }
@@ -21993,11 +22046,18 @@ async function imageChatTurn(req, res, modelName) {
     if (!editing && !text) { say('Describe the image you want and I will generate it.'); return finish(); }
 
     const callId = `image_${Date.now().toString(36)}`;
-    const args = { prompt: upscaleOnly ? 'Upscale the image' : (text || 'Improve this image'), ...(upscaleOnly ? { upscale: upscaleLong ? `long side ${upscaleLong}` : '2x' } : {}), ...(size ? { size } : {}), ...(count > 1 ? { count } : {}), ...(best ? { quality: 'best' } : {}), ...(sources.length ? { images: editedName ? [`/workspace/artifacts/${editedName}`] : attached.map((_, i) => `attachment ${i + 1}`) } : {}) };
-    const which = usedOriginal ? 'the original image' : (editedName ? 'the previous image' : 'the attached image');
+    const args = { prompt: upscaleOnly ? 'Upscale the image' : (text || 'Improve this image'), ...(upscaleOnly ? { upscale: upscaleLong ? `long side ${upscaleLong}` : '2x' } : {}), ...(size ? { size } : {}), ...(count > 1 ? { count } : {}), ...(best ? { quality: 'best' } : {}), ...(sources.length ? { images: editedRef ? [editedRef] : (attached.length ? attached.map((_, i) => `attachment ${i + 1}`) : ['the first attachment']) } : {}) };
+    const which = usedOriginal ? 'the original image' : (editedRef ? 'the previous image' : 'the attached image');
     const purpose = upscaleOnly ? `Upscaling ${which}` : sources.length ? `Editing ${which}` : 'Generating the image';
     send({ type: 'tool_executing', tool_call_id: callId, name: 'generate_image', arguments: JSON.stringify(args), purpose, contentOffset: 0, model: modelName });
     const t0 = Date.now();
+    job.runningToolCalls.set(callId, { tool_call_id: callId, name: 'generate_image', arguments: JSON.stringify(args), purpose, contentOffset: 0, model: modelName, startedAt: t0 });
+    job.toolRev = 1;
+    const chipDone = (extra) => {
+        job.runningToolCalls.delete(callId);
+        job.toolRev = 2;
+        chips.push({ type: 'native_tool_call', label: 'generate_image', purpose, contentOffset: 0, query: String(args.prompt || '').slice(0, 200), args, durationMs: Date.now() - t0, ...extra });
+    };
     try {
         const out = upscaleOnly
             ? await imageEngine.generate({ model: modelName, upscaleOnly: true, upscaleLong: upscaleLong || undefined, images: sources.slice(0, 1), signal: ac.signal })
@@ -22017,16 +22077,18 @@ async function imageChatTurn(req, res, modelName) {
         }
         const result = { success: true, images: saved, count: out.images.length, edited: out.edit || undefined, model: out.model, quality: out.modeLabel, steps: out.steps, seconds: out.seconds, shownToUser: artifacts.length > 0, ...(artifacts.length ? { _artifacts: artifacts } : {}) };
         send({ type: 'tool_result', tool_call_id: callId, name: 'generate_image', preview: `${out.images.length} image${out.images.length > 1 ? 's' : ''} in ${out.seconds}s`, result, durationMs: Date.now() - t0 });
+        chipDone({ status: 'success', preview: `${out.images.length} image${out.images.length > 1 ? 's' : ''} in ${out.seconds}s`, artifacts: artifacts.length ? artifacts : undefined });
         const first = out.images[0];
         if (out.upscaleOnly) say(`Upscaled ${which} as it is in ${out.seconds}s · ${out.upscaledFrom[0]}×${out.upscaledFrom[1]} → ${first.width}×${first.height}.`);
         else say(`${out.edit ? `Edited ${which === 'the attached image' ? 'your image' : which}` : (out.images.length > 1 ? `Generated ${out.images.length} images` : 'Generated')} in ${out.seconds}s · ${first.width}×${first.height}${out.upscaledFrom ? ` (upscaled from ${out.upscaledFrom[0]}×${out.upscaledFrom[1]})` : ''} · ${out.modeLabel}${out.images.length === 1 ? ` · seed ${first.seed}` : ''}.${assumedEdit ? ' Start a message with "new image" for a different picture.' : ''}`);
         console.log(`[Chat Stream] Image turn on ${modelName}: ${out.images.length} image(s) in ${out.seconds}s${out.edit ? ' (edit)' : ''}`);
     } catch (e) {
         send({ type: 'tool_result', tool_call_id: callId, name: 'generate_image', preview: 'failed', result: { success: false, error: e.message }, durationMs: Date.now() - t0 });
+        chipDone({ status: 'failed', error: String(e.message).slice(0, 300) });
         if (e.statusCode !== 499) say(upscaleOnly ? `Not upscaled: ${e.message}` : `The image could not be generated: ${e.message}`);
         console.log(`[Chat Stream] Image turn on ${modelName} failed: ${e.message}`);
     }
-    finish();
+    await finish();
 }
 
 const chatStreamHandlerInner = async (req, res) => {
@@ -22062,7 +22124,8 @@ const chatStreamHandlerInner = async (req, res) => {
 
     // An image model picked in the chat: the message is the prompt.
     if (model && imageEngine && imageEngine.instances.has(model) && !req.delegate && !req.sidecar) {
-        return imageChatTurn(req, res, model);
+        // Whatever happens in there, its job never outlives the turn.
+        return imageChatTurn(req, res, model).finally(() => { if (conversationId) turnStreamingJobs(req).delete(conversationId); });
     }
 
     try {
@@ -24924,6 +24987,8 @@ const chatStreamHandlerInner = async (req, res) => {
             if (imageNames.length && latestUserMsgIdx >= 0) {
                 const ocrAvailable = fullToolCatalog.some(t => t?.function?.name === 'ocr_image');
                 if (ocrAvailable) preflightForcedTools.add('ocr_image');
+                const editAvailable = fullToolCatalog.some(t => t?.function?.name === 'generate_image');
+                if (editAvailable) preflightForcedTools.add('generate_image');
                 const paths = imageNames.map(n => `/workspace/uploads/${sanitizeUploadName(n)}`).join(', ');
                 const imgNote =
                     `[SYSTEM: The user attached ${imageNames.length === 1 ? 'an image' : imageNames.length + ' images'} (${imageNames.join(', ')}). ` +
@@ -24932,6 +24997,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     (ocrAvailable
                         ? 'For a cleaner text read call ocr_image on that path (it auto-upscales and preprocesses) — do NOT re-implement OCR/upscaling yourself in run_python. '
                         : '') +
+                    (editAvailable ? 'To change, restyle or extend the picture itself, call generate_image with images set to that path and the change as the prompt; it sees the picture, so nothing has to be read from it first. ' : '') +
                     'Never write output files into /workspace/uploads/ (that is the user\'s input); save anything you create under /workspace/artifacts/. ' +
                     'Build from the text cues you have, state what you inferred, and ask only if the task is impossible without seeing the image.]\n\n';
                 const um = chatMessages[latestUserMsgIdx];
@@ -38895,7 +38961,8 @@ app.use((req, res) => {
                 model: out.model, quality: out.modeLabel, steps: out.steps, seconds: out.seconds,
                 shownToUser: artifacts.length > 0,
                 note: artifacts.length
-                    ? 'Done: the image is already in the chat with its own download button, so do not call make_downloadable and do not paste its path or a markdown image. You cannot see it: say in one or two sentences what you asked for. To change it, call generate_image again with images set to its path and the change as the prompt.'
+                    ? 'Done: the image is already in the chat with its own download button, so do not call make_downloadable and do not paste its path or a markdown image. You cannot see it: say in one or two sentences what you asked for. To change it, call generate_image again with images set to its path and the change as the prompt.' +
+                        (out.images.length > 1 ? ` These ${out.images.length} images are variations of ONE prompt: do not describe how they differ, you cannot know. For options in different styles, call generate_image once per style.` : '')
                     : 'The image was generated but could not be saved to the workspace, so it is not shown.',
                 ...(artifacts.length ? { _artifacts: artifacts } : {}),
             };

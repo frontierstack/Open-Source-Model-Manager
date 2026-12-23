@@ -24,6 +24,7 @@ Configuration (environment):
     IMAGE_MAIN_RESERVE_GIB  memory kept free of the text encoder on the denoising GPU
 """
 import base64
+import collections
 import io
 import json
 import os
@@ -55,6 +56,9 @@ STATE = {
     "supportsEdit": False, "generated": 0, "lastSeconds": None,
 }
 PROGRESS = {"running": False}
+# Ids of requests that were called off. A stop names its own request, so it
+# never ends somebody else's picture, and one still waiting is never drawn.
+CALLED_OFF = collections.deque(maxlen=200)
 GEN_LOCK = threading.Lock()
 PIPE = None
 RUNTIME = {}
@@ -292,7 +296,7 @@ def generate_qwen_image21(req):
     def on_step(p, i, _t, kwargs):
         PROGRESS["step"] = PROGRESS.get("base", 0) + i + 1
         PROGRESS["phase"] = "denoising"
-        if PROGRESS.get("cancel"):
+        if called_off():
             p._interrupt = True
         return kwargs
 
@@ -317,7 +321,7 @@ def generate_qwen_image21(req):
         RUNTIME["last_pixels"] = (width * height) if width and height else None
         with torch.inference_mode():
             image = pipe(**kwargs).images[0]
-        if PROGRESS.get("cancel"):
+        if called_off():
             raise Cancelled()
         goal = target
         if not goal and upscaler_available() and req.get("upscale") is not False:
@@ -387,6 +391,10 @@ class Cancelled(Exception):
     pass
 
 
+def called_off():
+    return bool(PROGRESS.get("cancel")) or (PROGRESS.get("id") is not None and PROGRESS["id"] in CALLED_OFF)
+
+
 def upscaler_available():
     return bool(UPSCALER) and os.path.isfile(UPSCALER)
 
@@ -428,7 +436,7 @@ def upscale_image(image, target_w, target_h):
     total, done = len(ys) * len(xs), 0
     for y in ys:
         for x in xs:
-            if PROGRESS.get("cancel"):
+            if called_off():
                 raise Cancelled()
             y0, y1, x0, x1 = max(0, y - pad), min(h, y + tile + pad), max(0, x - pad), min(w, x + tile + pad)
             with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev.type == "cuda"):
@@ -503,9 +511,12 @@ def decode_image(data):
     from PIL import Image
     if isinstance(data, str) and data.startswith("data:"):
         data = data.split(",", 1)[1]
-    img = Image.open(io.BytesIO(base64.b64decode(data)))
-    img.load()
-    return img.convert("RGBA")
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(data)))
+        img.load()
+        return img.convert("RGBA")
+    except Exception:  # noqa: BLE001 - damaged, or not a picture at all
+        raise ValueError("The picture could not be read. Use a PNG, JPEG or WebP file.") from None
 
 
 def free_cuda():
@@ -569,7 +580,7 @@ class Handler(BaseHTTPRequestHandler):
                 state["upscaleMaxSide"] = UPSCALE_MAX_SIDE if upscaler_available() else None
             return self.send_json(200, state)
         if path == "/progress":
-            p = {k: v for k, v in PROGRESS.items() if k not in ("base", "cancel")}
+            p = {k: v for k, v in PROGRESS.items() if k not in ("base", "cancel", "id")}
             if p.get("running"):
                 p["elapsed"] = round(time.time() - p.get("startedAt", time.time()), 1)
             return self.send_json(200, p)
@@ -580,6 +591,13 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b"{}"
         if path == "/cancel":
+            try:
+                rid = json.loads(raw or b"{}").get("id")
+            except (ValueError, AttributeError):
+                rid = None
+            if rid:
+                CALLED_OFF.append(str(rid))
+                return self.send_json(200, {"cancelling": True})
             if PROGRESS.get("running"):
                 PROGRESS["cancel"] = True
             return self.send_json(200, {"cancelling": bool(PROGRESS.get("running"))})
@@ -596,7 +614,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "prompt is required."})
         with GEN_LOCK:
             started = time.time()
+            PROGRESS["id"] = str(req["request_id"]) if req.get("request_id") else None
             try:
+                if called_off():
+                    raise Cancelled()   # stopped while it waited its turn
                 result = upscale_only(req) if only_upscale else FAMILIES[FAMILY][1](req)
                 result["seconds"] = round(time.time() - started, 2)
                 STATE["generated"] += len(result["images"])

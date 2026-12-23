@@ -908,7 +908,12 @@ export default function ChatContainer({
                 // viewing the same conversation (user may have switched while loading)
                 const currentActiveId = useChatStore.getState().activeConversationId;
                 if (currentActiveId === conversationId) {
-                    setMessages(data.messages || []);
+                    // A new chat is opened and its first message sent at the
+                    // same moment: this copy can be from before that message
+                    // was saved. It must not wipe what is being answered.
+                    const stored = data.messages || [];
+                    const sending = streamingConversationRef.current === conversationId;
+                    if (!sending || stored.length >= useChatStore.getState().messages.length) setMessages(stored);
                     // Check if there's active streaming for this conversation
                     checkActiveStreaming(conversationId);
                 }
