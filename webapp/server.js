@@ -404,6 +404,7 @@ function workLogOwner(req) { return (req && (req.userId || (req.apiKeyData && re
 const downloadState = require('./services/downloadState');
 const ggufInspect = require('./services/ggufInspect');
 const chatScope = require('./services/chatScope');
+const { listToStore } = require('./services/chatHistory');
 const ownToolsSvc = require('./services/ownTools');
 let ownTools = null;   // create_tool / update_tool, set where the native tools are registered
 const ngramOffload = require('./services/ngramOffload');
@@ -19394,13 +19395,20 @@ app.post('/api/conversations/:id/messages', requireAuth, async (req, res) => {
             return res.status(404).json({ error: 'Conversation not found' });
         }
 
+        // A browser that never received this chat's history must not erase it.
+        // `replace: true` is for a caller that means to start the chat over.
+        const save = req.body.replace === true
+            ? { messages, added: false }
+            : listToStore(await loadConversationMessages(userId, id), messages);
+        if (save.added) console.warn(`[Conversations] ${id}: a browser saved without this chat's history; the stored messages stay and the new turn is added`);
+
         // saveConversationMessages also updates messageCount and updatedAt in the index.
         // Memory extraction is routed to the ACCOUNT bucket (memAccountId) so a
         // full user→assistant pair persisted by an API-key caller lands where
         // chat retrieval later reads it — same decoupling as the chat stream.
-        await saveConversationMessages(userId, id, messages, { memoryUserId: memAccountId(req) });
+        await saveConversationMessages(userId, id, save.messages, { memoryUserId: memAccountId(req) });
 
-        res.json({ success: true, messageCount: messages.length });
+        res.json({ success: true, messageCount: save.messages.length });
     } catch (error) {
         console.error('Error saving messages:', error);
         res.status(500).json({ error: 'Failed to save messages' });
