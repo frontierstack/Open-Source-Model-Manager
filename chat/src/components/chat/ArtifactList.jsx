@@ -99,7 +99,6 @@ function ArtifactImage({ a }) {
                 href={a.url}
                 title={`Open ${a.name} full size`}
                 className="artifact-image"
-                style={{ display: 'inline-block', maxWidth: '100%', lineHeight: 0, cursor: 'zoom-in' }}
                 onClick={(e) => { e.preventDefault(); setOpen(true); }}
             >
                 <img
@@ -108,11 +107,6 @@ function ArtifactImage({ a }) {
                     loading="lazy"
                     onError={() => setFailed(true)}
                     onLoad={(e) => { if (drawsNothing(e.currentTarget)) setEmpty(true); }}
-                    style={{
-                        maxWidth: '100%', maxHeight: 420, height: 'auto', width: 'auto',
-                        borderRadius: 10, border: '1px solid var(--rule-2)',
-                        background: 'color-mix(in oklab, var(--ink) 4%, transparent)',
-                    }}
                 />
             </a>
             {open && <ImageLightbox src={a.url} alt={a.name} onClose={() => setOpen(false)} />}
@@ -144,18 +138,20 @@ export default function ArtifactList({ artifacts, skipPreviewUrls, previews = tr
         seenImg.add(k);
         return true;
     });
+    const files = artifacts.filter(a => a && a.url && a.name);
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div className="artifact-list">
             {images.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 4 }}>
+                <div className={`artifact-images${images.length === 1 ? ' is-one' : ''}`}>
                     {images.map((a, i) => <ArtifactImage key={'img:' + (a.runId || '') + ':' + a.name + ':' + i} a={a} />)}
                 </div>
             )}
-            {artifacts.map((a, i) => {
-                if (!a || !a.url || !a.name) return null;
+            {files.map((a, i) => {
                 const Icon = iconFor(a.name);
                 const sizeText = fmtSize(a.size);
                 const dlUrl = withDownloadFlag(a.url);
+                const dot = a.name.lastIndexOf('.');
+                const stem = dot > 0 ? a.name.slice(0, dot) : a.name;
                 return (
                     <div
                         key={(a.runId || '') + ':' + a.name + ':' + i}
@@ -166,16 +162,13 @@ export default function ArtifactList({ artifacts, skipPreviewUrls, previews = tr
                             href={a.url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            style={{
-                                flex: 1, minWidth: 0,
-                                display: 'flex', flexDirection: 'column', gap: 1,
-                                color: 'var(--ink)',
-                                textDecoration: 'none',
-                            }}
+                            className="artifact-card-open"
                             title={`Open ${a.name} in a new tab`}
                         >
+                            {/* Where there is little room the name is cut before its
+                                ending, so a PDF can still be told from a page. */}
                             <span className="artifact-card-name">
-                                {a.name}
+                                <span className="artifact-card-stem">{stem}</span>{a.name.slice(stem.length)}
                             </span>
                             {sizeText && (
                                 <span className="artifact-card-size">{sizeText}</span>
@@ -185,6 +178,7 @@ export default function ArtifactList({ artifacts, skipPreviewUrls, previews = tr
                             href={dlUrl}
                             download={a.name}
                             title={`Download ${a.name}`}
+                            aria-label={`Download ${a.name}`}
                             onClick={(e) => {
                                 // Try fetch+blob first; the native <a download>
                                 // is the fallback if the blob fetch fails (kept
@@ -195,7 +189,6 @@ export default function ArtifactList({ artifacts, skipPreviewUrls, previews = tr
                                 });
                             }}
                             className="ui-icon-btn"
-                            style={{ textDecoration: 'none' }}
                         >
                             <Download strokeWidth={2} />
                         </a>

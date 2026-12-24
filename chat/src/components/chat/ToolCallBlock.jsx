@@ -1,8 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { modelDisplayName } from '../../utils/modelDisplayName';
-import { Globe, Link as LinkIcon, Wrench, BookOpen, AlertCircle, ChevronDown, Check, Loader2, Shield, BarChart3, Image as ImageIcon, Film, Download, FileText, ArrowLeftRight } from 'lucide-react';
+import { useOverlay, usePhone } from '../../utils/overlay';
+import { toolTitle } from '../../utils/toolNames';
+import { hasFailed, wasStopped } from '../../utils/toolState';
+import { Globe, AlertCircle, ChevronDown, ChevronLeft, ChevronRight, Check, Loader2, Shield, Download, StopCircle, X } from 'lucide-react';
 import SearchSources from './SearchSources';
+import SideScroll from './SideScroll';
+import { callSubject } from './ToolMilestones';
 import { ToolTile } from './ToolIconStack';
 import ChartBlock from './LazyChart';
 import ImageBlock from './ImageBlock';
@@ -10,14 +15,14 @@ import VideoBlock from './VideoBlock';
 import ArtifactList from './ArtifactList';
 
 /**
- * ToolCallBlock — compact chip showing an assistant tool invocation.
- *
- * Collapsed state is a content-sized chip (NOT full-width) that wraps
- * naturally inside the parent flex container. Click to expand for args,
- * preview, error details, and any structured sources.
+ * ToolCallBlock — one row per tool call: icon, name, what it was for, time,
+ * state. Click to expand for args, preview, error details, and any structured
+ * sources. On phones the name is a plain one and the badges (sandbox, network
+ * route, model) move into the details, so the purpose has room in the row.
  */
 export default function ToolCallBlock({ tool, browserInline = false }) {
     const [open, setOpen] = useState(false);
+    const phone = usePhone();
 
     // Live elapsed clock for an in-flight call. A bare spinner gives no signal
     // about whether a slow tool (make_downloadable on a large artifact, a fetch
@@ -102,47 +107,28 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
     const hasJobs = Array.isArray(jobRows) && jobRows.length > 0;
 
     const isRunning = status === 'partial' || status === 'running';
-    const isFailed = status === 'failed';
+    const isFailed = hasFailed(tool);
+    const isStopped = wasStopped(tool);
     // load_skill is the only chip that's actually loading a SKILL — an
     // instructional procedure body, not an executable operation. Mark it
     // with a different icon so users can tell at a glance when the model
     // is reading guidance vs. running a tool.
     const isSkillLoad = type === 'native_tool_call' && label === 'load_skill';
-    // render_chart returns a structured chartSpec the UI renders inline
-    // as a real Recharts SVG. ChatContainer.jsx lifts the spec out of
-    // tool.result onto the chip so we don't have to keep the full
-    // tool_result payload on the persisted message.
-    const isChart = !!chartSpec || (type === 'native_tool_call' && label === 'render_chart');
-    // find_image returns an imageSpec the UI renders inline as a thumbnail grid,
-    // same lift-onto-the-chip pattern as render_chart's chartSpec.
-    const isImage = !!imageSpec || (type === 'native_tool_call' && label === 'find_image');
-    // find_video returns a videoSpec the UI renders inline as click-to-play
-    // players, same lift-onto-the-chip pattern as imageSpec.
-    const isVideo = !!videoSpec || (type === 'native_tool_call' && label === 'find_video');
-    // The two-model hand-off chips — the brief the primary hands over and the
-    // queue of jobs handed back. Their own icon so the exchange between the
-    // two models is picked out of a long tool list at a glance.
-    const isHandoff = type === 'native_tool_call' && (label === 'first_pass' || label === 'ask_assistant' || label === 'await_assistant' || label === 'escalate');
-    const IconComponent =
-        isHandoff ? ArrowLeftRight :
-        (type === 'native_tool_call' && label === 'web') ? Globe :
-        type === 'web_search' ? Globe :
-        type === 'url_fetch' ? LinkIcon :
-        isSkillLoad ? BookOpen :
-        isChart ? BarChart3 :
-        isImage ? ImageIcon :
-        isVideo ? Film :
-        Wrench;
-
-    const toolName =
+    const toolId =
         type === 'web_search' ? 'web.search'
             : type === 'url_fetch' ? 'web.fetch'
-            : (type === 'native_tool_call' && label === 'escalate') ? 'hand-off to stronger model'
             : type === 'native_tool_call' ? label
             : label.toLowerCase().replace(/\s+/g, '.');
+    const toolName = phone ? toolTitle(toolId)
+        : (type === 'native_tool_call' && label === 'escalate') ? 'hand-off to stronger model' : toolId;
 
     const captionParts = [];
     if (tool.purpose) captionParts.push(String(tool.purpose));
+    else if (phone && hasAgents) captionParts.push(`${agentRows.length} agent${agentRows.length === 1 ? '' : 's'}`);
+    else if (phone && !hasJobs) {
+        const subject = callSubject(tool);
+        if (subject && !/^["[{]*[[{]/.test(subject)) captionParts.push(subject);
+    }
     const sourceList = Array.isArray(sources) ? sources : Array.isArray(results) ? results : null;
     const sourceCount = sourceList ? sourceList.length : null;
     // For load_skill, surface which skill the model loaded so the user can
@@ -158,13 +144,18 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
     } else if (sourceCount && (type === 'native_tool_call' || type === 'web_search' || type === 'url_fetch')) {
         captionParts.push(`${sourceCount} source${sourceCount === 1 ? '' : 's'}`);
     }
+    let time = '';
     if (isRunning) {
         const runningSeconds = elapsedMs / 1000;
-        captionParts.push(runningSeconds >= 1 ? `running… ${runningSeconds.toFixed(1)}s` : 'running…');
+        time = runningSeconds >= 1 ? `${runningSeconds.toFixed(1)}s` : '';
+        if (!phone) time = `running…${time ? ` ${time}` : ''}`;
+        else if (runningSeconds >= 60) time = fmtBaSecs(runningSeconds);
     } else if (typeof durationMs === 'number' && durationMs >= 0) {
-        const seconds = durationMs / 1000;
-        captionParts.push(seconds >= 1 ? `${seconds.toFixed(1)}s` : `${Math.round(durationMs)}ms`);
+        time = phone && durationMs >= 60000 ? fmtBaSecs(durationMs / 1000) : fmtSecs(durationMs);
     }
+    if (isStopped) time = 'stopped';
+    // A phone's row keeps the time apart, so a long purpose cannot push it out.
+    if (time && !phone) captionParts.push(time);
     if (hasJobs) captionParts.unshift(`${jobRows.length} background job${jobRows.length === 1 ? '' : 's'}`);
     const caption = captionParts.join(' · ');
     const hasSources = Array.isArray(sourceList) && sourceList.length > 0;
@@ -172,12 +163,36 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
     // Show args panel when we have parsed args or the legacy single-string `query`.
     const argEntries = args && typeof args === 'object' ? Object.entries(args) : null;
     const hasArgs = (argEntries && argEntries.length > 0) || (!argEntries && query);
-    const hasDetail = isFailed || (preview && !isRunning) || hasSources || hasArgs || !!chartSpec || !!imageSpec || !!videoSpec || hasArtifacts || hasAgents || hasJobs || hasBrowser;
-
-    const statusColor =
-        isRunning ? 'var(--accent)'
-            : status === 'success' ? 'var(--ok)'
-            : 'var(--danger)';
+    const badges = (sandboxed === true || sandboxed === false || (webRoute && webRoute.route)) ? (
+        <>
+            {sandboxed === true && (
+                <span
+                    title={
+                        'Ran inside the gVisor sandbox' +
+                        (sandboxNetwork ? ` · network=${sandboxNetwork}` : '')
+                    }
+                    className="tool-chip-badge"
+                    style={badgeStyle('var(--ok, #22c55e)', 12, 30)}
+                >
+                    <Shield strokeWidth={2.5} />
+                    {phone ? 'Ran in the sandbox' : 'sandboxed'}
+                </span>
+            )}
+            {sandboxed === false && (
+                <span
+                    title="Ran in-process in the webapp container (not sandboxed)"
+                    className="tool-chip-badge"
+                    style={badgeStyle('var(--warning, #f59e0b)', 10, 28)}
+                >
+                    {phone ? 'Ran on the server' : 'in-process'}
+                </span>
+            )}
+            {webRoute && webRoute.route && <WebRouteBadge route={webRoute} />}
+        </>
+    ) : null;
+    // What a phone's row has no room for opens with the details.
+    const hasFacts = phone && !!(tool.purpose || badges || model);
+    const hasDetail = isFailed || isStopped || (preview && !isRunning) || hasSources || hasArgs || !!chartSpec || !!imageSpec || !!videoSpec || hasArtifacts || hasAgents || hasJobs || hasBrowser || hasFacts;
 
     const chipClass = `tool-chip${isFailed ? ' is-failed' : ''}${isRunning ? ' is-running' : ''}`;
 
@@ -190,40 +205,21 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
                 aria-expanded={hasDetail ? open : undefined}
                 tabIndex={hasDetail ? 0 : -1}
             >
-                <span className="tool-chip-status" style={{ background: statusColor }}>
+                <span className={`tool-chip-status is-${isRunning ? 'live' : isStopped ? 'stopped' : status === 'success' ? 'ok' : 'bad'}`}>
                     {isRunning
                         ? <Loader2 className="animate-spin" strokeWidth={2.5} />
+                        : isStopped
+                        ? <StopCircle strokeWidth={2.25} />
                         : status === 'success'
                         ? <Check strokeWidth={3} />
                         : <AlertCircle strokeWidth={2.25} />}
                 </span>
                 <ToolTile name={type === 'native_tool_call' ? label : (type === 'web_search' || type === 'url_fetch' ? 'web' : label)} size={20} className="tool-chip-tile" />
                 <code className="tool-chip-name">{toolName}</code>
-                {model && <ModelTag model={model} title={`Called by ${model}`} />}
-                {sandboxed === true && (
-                    <span
-                        title={
-                            'Ran inside the gVisor sandbox' +
-                            (sandboxNetwork ? ` · network=${sandboxNetwork}` : '')
-                        }
-                        className="tool-chip-badge"
-                        style={badgeStyle('var(--ok, #22c55e)', 12, 30)}
-                    >
-                        <Shield strokeWidth={2.5} />
-                        sandboxed
-                    </span>
-                )}
-                {sandboxed === false && (
-                    <span
-                        title="Ran in-process in the webapp container (not sandboxed)"
-                        className="tool-chip-badge"
-                        style={badgeStyle('var(--warning, #f59e0b)', 10, 28)}
-                    >
-                        in-process
-                    </span>
-                )}
-                {webRoute && webRoute.route && <WebRouteBadge route={webRoute} />}
+                {!phone && model && <ModelTag model={model} title={`Called by ${model}`} />}
+                {!phone && badges}
                 {caption && <span className="tool-chip-caption">{caption}</span>}
+                {phone && time && <span className="tool-chip-time">{time}</span>}
                 {hasDetail && (
                     <span className={`tool-chip-chevron${open ? ' is-open' : ''}`}>
                         <ChevronDown strokeWidth={2} />
@@ -232,6 +228,13 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
             </button>
             {open && hasDetail && (
                 <div className="tool-chip-body">
+                    {hasFacts && (
+                        <div className="tool-chip-facts">
+                            {tool.purpose && <span className="tool-chip-why">{tool.purpose}</span>}
+                            {model && <ModelTag model={model} />}
+                            {badges}
+                        </div>
+                    )}
                     {hasBrowser && <BrowserAgentPanel state={browserAgent} running={isRunning} />}
                     {hasAgents && <AgentsPanel rows={agentRows} running={isRunning} />}
                     {hasJobs && <AgentsPanel rows={jobRows} running={isRunning} />}
@@ -249,7 +252,7 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
                     )}
                     {hasArgs && !hasBrowser && (
                         argEntries && argEntries.length > 0 ? (
-                            <ArgsTable entries={argEntries} />
+                            <ArgsTable entries={argEntries} phone={phone} />
                         ) : (
                             <div className="tool-chip-args">
                                 <span className="tool-chip-argk">args</span>
@@ -258,8 +261,9 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
                         )
                     )}
                     {isFailed && error && <ErrorBlock error={error} toolName={toolName} />}
+                    {isStopped && <div className="tool-chip-stopped">Stopped because you sent a new message.</div>}
                     {hasSources && <SearchSources sources={sourceList} />}
-                    {preview && !isFailed && !hasSources && !chartSpec && !imageSpec && !videoSpec && !hasBrowser && (
+                    {preview && !isFailed && !isStopped && !hasSources && !chartSpec && !imageSpec && !videoSpec && !hasBrowser && (
                         <pre className="tool-chip-pre">{preview}</pre>
                     )}
                 </div>
@@ -322,8 +326,11 @@ function badgeStyle(color, pct, borderPct) {
 }
 
 // Compact key: value table for tool arguments. Long values get wrapped &
-// monospaced; the key column auto-sizes to the longest key.
-function ArgsTable({ entries }) {
+// monospaced; the key column auto-sizes to the longest key. On phones a long
+// value goes below its key and gets the whole width (`is-long`), and scripts
+// keep their fixed-width letters (`font-mono`).
+const isLongArg = (text) => text.length > 44 || text.includes('\n');
+function ArgsTable({ entries, phone }) {
     return (
         <div className="tool-chip-args">
             {entries.map(([k, v]) => {
@@ -331,12 +338,12 @@ function ArgsTable({ entries }) {
                 if (k === 'tasks' && Array.isArray(v) && v.length && v.every(t => t && typeof t === 'object')) {
                     return (
                         <React.Fragment key={k}>
-                            <span className="tool-chip-argk">{k}</span>
-                            <span className="tool-chip-argv">
+                            <span className="tool-chip-argk is-long">{k}</span>
+                            <span className="tool-chip-argv is-long">
                                 {v.map((t, i) => {
                                     const brief = String(t.task || t.instructions || t.prompt || t.description || '');
                                     return (
-                                        <span key={i} style={{ display: 'block' }}>
+                                        <span key={i} className="block">
                                             <strong>{String(t.name || t.label || `worker ${i + 1}`)}</strong>
                                             {brief ? ` — ${brief.length > 90 ? brief.slice(0, 90) + '…' : brief}` : ''}
                                         </span>
@@ -354,10 +361,12 @@ function ArgsTable({ entries }) {
                     if (display.length > 160) display = display.slice(0, 160) + '…';
                 } else display = String(v);
                 if (display.length > 600) display = display.slice(0, 600) + '…';
+                const long = isLongArg(display) ? ' is-long' : '';
+                const script = phone && display.includes('\n') ? ' font-mono' : '';
                 return (
                     <React.Fragment key={k}>
-                        <span className="tool-chip-argk">{k}</span>
-                        <span className="tool-chip-argv">{display}</span>
+                        <span className={`tool-chip-argk${long}`}>{k}</span>
+                        <span className={`tool-chip-argv${long}${script}`}>{display}</span>
                     </React.Fragment>
                 );
             })}
@@ -433,23 +442,12 @@ function fmtSecs(ms) {
 // — a fact about what is loaded, never a claim about the model itself.
 function ModelTag({ model, title }) {
     if (!model) return null;
-    return (
-        <span
-            title={title || `Runs on ${model}`}
-            style={{
-                color: 'var(--ink-4)', fontSize: 10.5,
-                fontFamily: 'var(--font-mono, monospace)',
-                border: '1px solid var(--rule, rgba(128,128,128,.3))',
-                borderRadius: 4, padding: '0 4px', flexShrink: 0,
-                maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            }}
-        >{modelDisplayName(model) || model}</span>
-    );
+    return <span className="model-tag" title={title || `Runs on ${model}`}>{modelDisplayName(model) || model}</span>;
 }
 
 function AgentsPanel({ rows, running }) {
     return (
-        <div className="tool-chip-agents" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 8 }}>
+        <div className="agent-rows">
             {rows.map((row, i) => {
                 const phase = row.phase || (running ? 'running' : 'done');
                 const live = phase === 'starting' || phase === 'running' || phase === 'checking' || phase === 'queued';
@@ -460,54 +458,45 @@ function AgentsPanel({ rows, running }) {
                     ? (rev.edited ? '✎ edited by checker' : rev.verdict === 'issues' ? `⚠ ${rev.issues} issue${rev.issues === 1 ? '' : 's'}` : rev.verdict === 'pass' ? '✓ checked' : null)
                     : null;
                 return (
-                    <div key={`${row.name}-${i}`} style={{ borderLeft: `2px solid ${color}`, paddingLeft: 8, minWidth: 0 }}>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12, lineHeight: 1.3 }}>
-                            <strong style={{ color: 'var(--ink-2, inherit)' }}>{row.name || 'worker'}</strong>
-                            <span style={{ ...badgeStyle(color, 12, 30), borderRadius: 999, padding: '0 6px', fontSize: 10.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                {live && <Loader2 className="animate-spin" style={{ width: 9, height: 9 }} strokeWidth={2.5} />}
+                    <div key={`${row.name}-${i}`} className="agent-row" style={{ '--c': color }}>
+                        <div className="agent-row-head">
+                            <strong className="agent-row-name">{row.name || 'worker'}</strong>
+                            <span className="agent-row-phase">
+                                {live && <Loader2 className="animate-spin" strokeWidth={2.5} />}
                                 {PHASE_LABEL[phase] || phase}
                             </span>
                             {row.model && <ModelTag model={row.model} title={`Ran on ${row.model}`} />}
                             {typeof row.calls === 'number' && (
-                                <span style={{ color: 'var(--ink-4)', fontSize: 11 }}>{row.calls} call{row.calls === 1 ? '' : 's'}</span>
+                                <span className="agent-row-fact">{row.calls} call{row.calls === 1 ? '' : 's'}</span>
                             )}
                             {typeof row.seconds === 'number' && !live && (
-                                <span style={{ color: 'var(--ink-4)', fontSize: 11 }}>done in {row.seconds}s</span>
+                                <span className="agent-row-fact">done in {row.seconds}s</span>
                             )}
                             {typeof row.chars === 'number' && row.chars > 0 && (
-                                <span style={{ color: 'var(--ink-4)', fontSize: 11 }}>{row.chars} chars</span>
+                                <span className="agent-row-fact phone:hidden">{row.chars} chars</span>
                             )}
                             {revText && (
-                                <span style={{ fontSize: 11, color: rev.edited ? 'var(--accent)' : rev.verdict === 'issues' ? 'var(--danger)' : 'var(--ok)' }}>{revText}</span>
+                                <span style={{ color: rev.edited ? 'var(--accent)' : rev.verdict === 'issues' ? 'var(--danger)' : 'var(--ok)' }}>{revText}</span>
                             )}
                         </div>
                         {tools.length > 0 && (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
+                            <div className="agent-row-tools">
                                 {tools.map((t, j) => {
                                     const st = t.status === 'running' ? 'running' : t.status === 'failed' ? 'failed' : 'ok';
-                                    const dot = st === 'running' ? 'var(--accent)' : st === 'failed' ? 'var(--danger)' : 'var(--ok)';
                                     return (
-                                        <div key={j} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: 6, fontSize: 11.5, lineHeight: 1.35, minWidth: 0 }}>
-                                            <span className={st === 'running' ? 'animate-pulse' : ''} style={{ width: 7, height: 7, borderRadius: 999, background: dot, flexShrink: 0, alignSelf: 'center' }} />
-                                            <code style={{ fontSize: 11, color: 'var(--ink-3, inherit)' }}>{String(t.name || 'tool').replace(/_/g, ' ')}</code>
-                                            {t.purpose && <span style={{ color: 'var(--ink-3, inherit)', minWidth: 0, overflowWrap: 'anywhere' }}>{t.purpose}</span>}
-                                            {typeof t.ms === 'number' && <span style={{ color: 'var(--ink-4)', fontSize: 10.5 }}>{fmtSecs(t.ms)}</span>}
+                                        <div key={j} className={`agent-tool is-${st}`}>
+                                            <span className={`agent-tool-dot${st === 'running' ? ' animate-pulse' : ''}`} />
+                                            <code>{String(t.name || 'tool').replace(/_/g, ' ')}</code>
+                                            {t.purpose && <span className="agent-tool-why">{t.purpose}</span>}
+                                            {typeof t.ms === 'number' && <span className="agent-row-fact">{fmtSecs(t.ms)}</span>}
                                         </div>
                                     );
                                 })}
                             </div>
                         )}
-                        {live && !tools.length && row.current && (
-                            <div style={{ fontSize: 11.5, color: 'var(--ink-4)', marginTop: 3 }}>{row.current}</div>
-                        )}
-                        {row.error && (
-                            <div style={{ fontSize: 11.5, color: 'var(--danger)', marginTop: 3, overflowWrap: 'anywhere' }}>{String(row.error).slice(0, 300)}</div>
-                        )}
-                        {row.preview && (
-                            <div style={{ fontSize: 11.5, color: 'var(--ink-4)', marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', fontStyle: 'italic' }}>
-                                …{row.preview}
-                            </div>
-                        )}
+                        {live && !tools.length && row.current && <div className="agent-row-note">{row.current}</div>}
+                        {row.error && <div className="agent-row-note is-error">{String(row.error).slice(0, 300)}</div>}
+                        {row.preview && <div className="agent-row-note is-draft">…{row.preview}</div>}
                     </div>
                 );
             })}
@@ -539,7 +528,7 @@ function ErrorBlock({ error, toolName }) {
     return (
         <div className="tool-chip-error">
             <AlertCircle strokeWidth={2} />
-            <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="tool-chip-error-text">
                 <div className="tool-chip-error-title">
                     {isLoop ? 'loop detected' : `${toolName} failed`}
                 </div>
@@ -611,25 +600,27 @@ function BrowserLightbox({ steps, allSteps, index, onIndex, onClose }) {
     const step = steps[index];
     const k = step ? allSteps.indexOf(step) : -1;
     const prevUrl = k > 0 ? allSteps[k - 1].url : null;
+    const ref = React.useRef(null);
+    const phone = usePhone();
+    useOverlay(!!step, onClose, ref);   // Escape, the back button, focus
     useEffect(() => {
         const onKey = (e) => {
-            if (e.key === 'Escape') onClose();
-            else if (e.key === 'ArrowLeft' && index > 0) onIndex(index - 1);
+            if (e.key === 'ArrowLeft' && index > 0) onIndex(index - 1);
             else if (e.key === 'ArrowRight' && index < steps.length - 1) onIndex(index + 1);
         };
         window.addEventListener('keydown', onKey);
         const prev = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
         return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = prev; };
-    }, [index, steps.length, onClose, onIndex]);
+    }, [index, steps.length, onIndex]);
     if (!step) return null;
     return createPortal(
-        <div className="bagent-lightbox" role="dialog" aria-modal="true" onClick={onClose}>
-            <div className="bagent-lightbox-inner" onClick={e => e.stopPropagation()}>
+        <div className="bagent-lightbox" onClick={onClose}>
+            <div className="bagent-lightbox-inner" ref={ref} role="dialog" aria-modal="true" aria-label="Browser screenshot" onClick={e => e.stopPropagation()}>
                 <div className="bagent-lightbox-bar">
-                    <span className="bagent-lightbox-title">Step {step.n} · {step.action}</span>
+                    <span className="bagent-lightbox-title">Step {step.n}{step.action ? ` · ${step.action}` : ''}</span>
                     <a href={step.shot} target="_blank" rel="noopener noreferrer">Open image</a>
-                    <button type="button" onClick={onClose} aria-label="Close">×</button>
+                    <button type="button" onClick={onClose} aria-label="Close">{phone ? <X strokeWidth={2} /> : '×'}</button>
                 </div>
                 <BrowserShot step={step} src={step.shot} prevUrl={prevUrl} onOpen={() => {}} />
                 <div className="bagent-lightbox-nav">
@@ -655,6 +646,7 @@ function fmtBaBytes(n) {
 const baCollapsed = new Map();
 
 export function BrowserAgentPanel({ state, running }) {
+    const phone = usePhone();
     const steps = Array.isArray(state.steps) ? state.steps : [];
     const runKey = state.runId || state.startedAt || null;
     // Open while it runs and just after; a finished run reopened later starts folded.
@@ -720,15 +712,14 @@ export function BrowserAgentPanel({ state, running }) {
 
     return (
         <div className={`bagent is-${status}${open ? '' : ' is-collapsed'}`}>
-            <div className="bagent-head" role="button" tabIndex={0} aria-expanded={open}
+            <button type="button" className="bagent-head" aria-expanded={open}
                 title={open ? 'Collapse' : 'Expand'}
-                onClick={() => setOpen(!open)}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpen(!open); } }}>
+                onClick={() => setOpen(!open)}>
                 <span className="bagent-icon" aria-hidden="true"><Globe strokeWidth={2} /></span>
-                <div className="bagent-head-main">
-                    <div className="bagent-title">Browser agent{state.model ? <span className="bagent-model" title={state.model}>{modelDisplayName(state.model)}</span> : null}</div>
-                    {state.task && <div className="bagent-task" title={state.task}>{state.task}</div>}
-                </div>
+                <span className="bagent-head-main">
+                    <span className="bagent-title">Browser agent{state.model ? <span className="bagent-model" title={state.model}>{modelDisplayName(state.model)}</span> : null}</span>
+                    {state.task && <span className="bagent-task" title={state.task}>{state.task}</span>}
+                </span>
                 <span className={`bagent-pill is-${status}`}>
                     {running && <Loader2 className="animate-spin" strokeWidth={2.5} />}
                     {!running && status === 'done' && <Check strokeWidth={2.5} />}
@@ -737,7 +728,7 @@ export function BrowserAgentPanel({ state, running }) {
                     {fmtBaSecs(elapsed) && <span className="bagent-time">{fmtBaSecs(elapsed)}</span>}
                 </span>
                 <ChevronDown strokeWidth={2} className={`bagent-fold${open ? ' is-open' : ''}`} aria-hidden="true" />
-            </div>
+            </button>
             {running && maxSteps > 0 && (
                 <div className="bagent-progress" aria-hidden="true"><i style={{ width: `${Math.min(100, (steps.length / maxSteps) * 100)}%` }} /></div>
             )}
@@ -769,8 +760,8 @@ export function BrowserAgentPanel({ state, running }) {
                     )}
                     {steps.length > 1 && (
                         <>
-                            <button type="button" className="bagent-nav is-prev" disabled={idx <= 0} onClick={() => go(idx - 1)} aria-label="Previous step">‹</button>
-                            <button type="button" className="bagent-nav is-next" disabled={idx >= steps.length - 1} onClick={() => go(idx + 1)} aria-label="Next step">›</button>
+                            <button type="button" className="bagent-nav is-prev" disabled={idx <= 0} onClick={() => go(idx - 1)} aria-label="Previous step">{phone ? <ChevronLeft strokeWidth={2} /> : '‹'}</button>
+                            <button type="button" className="bagent-nav is-next" disabled={idx >= steps.length - 1} onClick={() => go(idx + 1)} aria-label="Next step">{phone ? <ChevronRight strokeWidth={2} /> : '›'}</button>
                         </>
                     )}
                     {!following && running && (
@@ -788,8 +779,8 @@ export function BrowserAgentPanel({ state, running }) {
                         {Number.isFinite(shown.at) && <span className="bagent-at">{fmtBaSecs(shown.at / 1000)}</span>}
                     </div>
                     {/* Both lines always render (empty or not) so the panel keeps its height from step to step. */}
-                    <div className="bagent-note">{shown.note || '\u00a0'}</div>
-                    <div className="bagent-page">{shown.title || '\u00a0'}</div>
+                    <div className={`bagent-note${shown.note ? '' : ' is-empty'}`}>{shown.note || '\u00a0'}</div>
+                    <div className={`bagent-page${shown.title ? '' : ' is-empty'}`}>{shown.title || '\u00a0'}</div>
                     {shown.captcha && shown.captcha.detail && <div className="bagent-note">Human check: {shown.captcha.detail}</div>}
                     {shown.error && <div className="bagent-errline">{shown.error}</div>}
                     {(shown.code || shown.output) && (
@@ -809,6 +800,7 @@ export function BrowserAgentPanel({ state, running }) {
                     {state.downloads.map((f, i) => (
                         <span key={`${f.name}-${i}`} className={`bagent-file${f.skipped || f.saved === false ? ' is-skipped' : ''}`} title={f.skipped || f.name}>
                             {f.name}{f.size ? <span className="bagent-file-size">{fmtBaBytes(f.size)}</span> : null}
+                            {(f.skipped || f.saved === false) && <span className="bagent-file-size desk:hidden">{typeof f.skipped === 'string' ? f.skipped : 'not saved'}</span>}
                         </span>
                     ))}
                 </div>
@@ -816,13 +808,16 @@ export function BrowserAgentPanel({ state, running }) {
 
             {steps.length > 0 && (
                 <div className="bagent-strip-row">
-                    <div className="bagent-strip" ref={stripRef}>
-                        {steps.map((st, i) => (
-                            <button key={st.n} type="button" title={`${st.n}. ${st.action}${st.error ? ` — ${st.error}` : ''}`}
-                                className={`bagent-chip${i === idx ? ' is-active' : ''}${st.error ? ' is-error' : ''}${st.captcha || st.obstacle ? ' is-check' : ''}`}
-                                onClick={() => go(i)}>{st.n}</button>
-                        ))}
-                    </div>
+                    <SideScroll className="bagent-strip" ref={stripRef}>
+                        <div className="bagent-chips">
+                            {steps.map((st, i) => (
+                                <button key={st.n} type="button" title={`${st.n}. ${st.action}${st.error ? ` — ${st.error}` : ''}`}
+                                    aria-label={`Step ${st.n}`}
+                                    className={`bagent-chip${i === idx ? ' is-active' : ''}${st.error ? ' is-error' : ''}${st.captcha || st.obstacle ? ' is-check' : ''}`}
+                                    onClick={() => go(i)}>{st.n}</button>
+                            ))}
+                        </div>
+                    </SideScroll>
                     <button type="button" className="bagent-toggle" onClick={() => setListOpen(o => !o)} aria-expanded={listOpen}>
                         {listOpen ? 'Hide steps' : 'All steps'}<ChevronDown strokeWidth={2} className={listOpen ? 'is-open' : ''} />
                     </button>

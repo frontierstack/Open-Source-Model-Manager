@@ -5,5 +5,5 @@ import { lazyPart } from '../../utils/lazyPart';
 // placeholder has a chart card's usual height, so nothing jumps when it lands.
 export default lazyPart(
     () => import(/* webpackChunkName: "charts" */ './ChartBlock'),
-    <div className="chart-card" style={{ minHeight: 360 }} aria-busy="true" />,
+    <div className="chart-card is-loading" aria-busy="true" />,
 );

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Square, Loader2, AlertCircle } from 'lucide-react';
+import { Play, Square, Loader2, AlertCircle, Download } from 'lucide-react';
 import CodeBlock from './CodeBlock';
 import { useChatStore } from '../../stores/useChatStore';
 
@@ -108,24 +108,16 @@ function ServerRunBlock({ code, language, serverLang = 'python' }) {
     };
 
     return (
-        <div className="code-run my-3">
+        <div className="code-run">
             <div className="code-run-bar">
                 <span className="code-run-label">{serverLang} · sandbox</span>
                 {state === 'running' ? (
-                    <button
-                        onClick={stop}
-                        className="ui-btn ui-btn-sm"
-                        style={{ background: 'color-mix(in oklab, var(--danger) 12%, transparent)', color: 'var(--danger)', height: 26 }}
-                    >
-                        <Square strokeWidth={2.5} style={{ width: 11, height: 11 }} /> Stop
+                    <button type="button" onClick={stop} className="ui-btn ui-btn-sm code-run-btn is-stop">
+                        <Square strokeWidth={2.5} /> Stop
                     </button>
                 ) : (
-                    <button
-                        onClick={run}
-                        className="ui-btn ui-btn-sm ui-btn-soft"
-                        style={{ height: 26 }}
-                    >
-                        <Play strokeWidth={2.5} style={{ width: 11, height: 11 }} /> Run
+                    <button type="button" onClick={run} className="ui-btn ui-btn-sm ui-btn-soft code-run-btn">
+                        <Play strokeWidth={2.5} /> Run
                     </button>
                 )}
             </div>
@@ -142,10 +134,10 @@ function ServerRunBlock({ code, language, serverLang = 'python' }) {
             {output && (state === 'done' || state === 'error') && (
                 <div className="code-run-out">
                     <div className="code-run-out-head">
-                        {state === 'error' && <AlertCircle style={{ color: 'var(--danger)' }} />}
-                        output
+                        {state === 'error' && <AlertCircle className="code-run-bad" />}
+                        <span>output</span>
                         {typeof output.durationMs === 'number' && (
-                            <span className="ml-auto" style={{ color: 'var(--ink-4)' }}>{Math.round(output.durationMs)}ms</span>
+                            <span className="code-run-time">{Math.round(output.durationMs)}ms</span>
                         )}
                     </div>
                     {output.stdout && (
@@ -163,31 +155,25 @@ function ServerRunBlock({ code, language, serverLang = 'python' }) {
                         </div>
                     )}
                     {Array.isArray(output.artifacts) && output.artifacts.length > 0 && (
-                        <div className="p-2 space-y-2" style={{ borderTop: '1px solid var(--rule-2)' }}>
+                        <div className="code-run-files">
                             {output.artifacts.map(a => {
                                 const isImage = /\.(png|jpe?g|gif|webp|svg)$/i.test(a.name);
                                 return (
-                                    <div key={a.runId + '/' + a.name} className="space-y-1">
-                                        {isImage && (
-                                            <img
-                                                src={a.url}
-                                                alt={a.name}
-                                                className="max-h-64 max-w-full rounded-md block"
-                                                style={{ border: '1px solid var(--rule)', background: '#fff' }}
-                                            />
-                                        )}
-                                        <div className="flex items-center gap-2 font-mono" style={{ '--fs': '11.5px', color: 'var(--ink-3)' }}>
-                                            <span>{a.name}</span>
-                                            <span style={{ color: 'var(--ink-4)' }}>{formatBytes(a.size)}</span>
+                                    <div key={a.runId + '/' + a.name}>
+                                        {isImage && <img src={a.url} alt={a.name} />}
+                                        <div className="code-run-file font-mono">
+                                            <span className="code-run-file-name">{a.name}</span>
+                                            <span className="code-run-file-size">{formatBytes(a.size)}</span>
                                             <a
                                                 href={a.url}
                                                 target="_blank"
                                                 rel="noreferrer"
                                                 download={a.name}
-                                                className="ui-btn ui-btn-secondary ml-auto"
-                                                style={{ height: 24, padding: '0 8px', '--fs': '11px', textDecoration: 'none' }}
+                                                aria-label={`Download ${a.name}`}
+                                                className="ui-btn ui-btn-secondary code-run-file-get"
                                             >
-                                                download
+                                                <Download strokeWidth={1.75} className="desk:hidden" />
+                                                <span className="phone:hidden">download</span>
                                             </a>
                                         </div>
                                     </div>

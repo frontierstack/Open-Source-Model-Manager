@@ -1,25 +1,35 @@
 import React from 'react';
+import { ImageOff } from 'lucide-react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import rehypeWordTags from '../../utils/rehypeWordTags';
+import { completeStreamingMarkdown, splitTopLevelBlocks } from '../../utils/streamingMarkdown';
+import CodePreviewBlock from './CodePreviewBlock';
 import ImageLightbox from './ImageLightbox';
+import SideScroll from './SideScroll';
+import { InlineVideoLink, videoDescriptorFromUrl } from './VideoBlock';
 
 function MarkdownImage({ src, alt }) {
     const [open, setOpen] = React.useState(false);
+    const [failed, setFailed] = React.useState(false);
+    if (failed) {
+        return (
+            <a href={src} target="_blank" rel="noopener noreferrer" className="md-img-gone" title="This picture did not load">
+                <ImageOff strokeWidth={1.75} />
+                {alt || 'Picture'}
+            </a>
+        );
+    }
     return (
         <>
-            <a href={src} className="inline-block my-2" style={{ cursor: 'zoom-in' }}
+            <a href={src} className="md-img-link"
                onClick={(e) => { e.preventDefault(); setOpen(true); }}>
-                <img src={src} alt={alt || ''} loading="lazy" className="md-img max-w-full h-auto" />
+                <img src={src} alt={alt || ''} loading="lazy" className="md-img max-w-full h-auto" onError={() => setFailed(true)} />
             </a>
             {open && <ImageLightbox src={src} alt={alt} onClose={() => setOpen(false)} />}
         </>
     );
 }
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import rehypeWordTags from '../../utils/rehypeWordTags';
-import { completeStreamingMarkdown, splitTopLevelBlocks } from '../../utils/streamingMarkdown';
-import CodeBlock from './CodeBlock';
-import CodePreviewBlock from './CodePreviewBlock';
-import { InlineVideoLink, videoDescriptorFromUrl } from './VideoBlock';
 
 // Flatten a react-markdown link's children to plain text (used as the video
 // title when we render a video link inline as a player).
@@ -134,14 +144,16 @@ const sharedMarkdownComponents = {
         return <blockquote className={cls || undefined}>{children}</blockquote>;
     },
     table({ children }) {
-        // No outer wrapper border — cell separators are enough and doubled
-        // borders read badly in layouts like Slack that already frame the
-        // message. Keep horizontal scroll for wide tables.
+        // The frame stays put, the table scrolls sideways inside it.
         return (
             <div className="md-table-wrap">
-                <table>{children}</table>
+                <SideScroll className="md-table-scroll"><table>{children}</table></SideScroll>
             </div>
         );
+    },
+    // Only a formula on its own is a div here (utils/mathPlugins.js).
+    div({ children, className }) {
+        return <SideScroll className={className}>{children}</SideScroll>;
     },
     thead({ children }) {
         return <thead>{children}</thead>;
@@ -200,8 +212,8 @@ const pluginsFor = (withMath, isStreaming) => {
     if (!withMath || !math) return [remarkPlain, isStreaming ? rehypePlain : rehypePlainFinal];
     if (!remarkMathSet) {
         remarkMathSet = [remarkGfm, math.remark];
-        rehypeMathSet = [math.rehype];
-        rehypeMathFinal = [math.rehype, rehypeWordTags];
+        rehypeMathSet = math.rehype;
+        rehypeMathFinal = [...math.rehype, rehypeWordTags];
     }
     return [remarkMathSet, isStreaming ? rehypeMathSet : rehypeMathFinal];
 };
@@ -227,6 +239,14 @@ function escapeCurrency(md) {
             : seg.replace(/\$(\d[\d,]*(?:\.\d+)?)(?!\d)(?!\.\d)(?!\s*[\\^_{}])/g, '\\$$$1')
     )).join('');
 }
+
+// "$$ … $$" on a line of its own is a formula to show on its own, but
+// remark-math reads it as part of the text unless the dollars have their own
+// lines. Fenced code is left as it is.
+const formulaLines = (md) => md.replace(
+    /(```[\s\S]*?```|~~~[\s\S]*?~~~)|^([ \t]*)\$\$[ \t]*([^\n$]+?)[ \t]*\$\$[ \t]*$/gm,
+    (all, code, indent, formula) => (code ? all : `${indent}$$\n${indent}${formula}\n${indent}$$`),
+);
 
 // One finished block of a reply that is still being written.
 const StreamedBlock = React.memo(function StreamedBlock({ text, remarkPlugins, rehypePlugins }) {
@@ -280,7 +300,8 @@ export default React.memo(function MessageContent({ content, isStreaming }) {
     // **bold**, a table header without its delimiter row, an open ``` fence)
     // so the answer renders formatted as it is built, not as raw symbols.
     const tail = isStreaming ? completeStreamingMarkdown(fenced) : fenced;
-    const processed = escapeCurrency(tail.replace(/<br\s*\/?>/gi, '  \n'));
+    const lines = tail.replace(/<br\s*\/?>/gi, '  \n');
+    const processed = escapeCurrency(hasMath ? formulaLines(lines) : lines);
     const [remarkPlugins, rehypePlugins] = pluginsFor(hasMath, isStreaming);
     if (isStreaming) {
         return (

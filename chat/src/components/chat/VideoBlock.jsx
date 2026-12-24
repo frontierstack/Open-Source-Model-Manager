@@ -47,7 +47,7 @@ export function videoDescriptorFromUrl(rawUrl, title) {
 // except Safari/iOS); a plain .mp4/.webm/DASH is handed straight to the
 // element. The hls.js instance is destroyed on unmount / src change so
 // switching tiles doesn't leak media decoders.
-function HlsVideo({ src, poster, streamType, style }) {
+function HlsVideo({ src, poster, streamType }) {
     const ref = useRef(null);
     useEffect(() => {
         const video = ref.current;
@@ -80,7 +80,7 @@ function HlsVideo({ src, poster, streamType, style }) {
         return () => { cancelled = true; if (hls) { try { hls.destroy(); } catch (_) { /* ignore */ } } };
     }, [src, streamType]);
     // eslint-disable-next-line jsx-a11y/media-has-caption
-    return <video ref={ref} poster={poster || undefined} controls autoPlay style={style} />;
+    return <video ref={ref} poster={poster || undefined} controls autoPlay />;
 }
 
 function VideoTile({ video }) {
@@ -93,94 +93,60 @@ function VideoTile({ video }) {
     const canFile = !!video.videoUrl;
     const playable = canEmbed || canFile;
 
-    const frame = {
-        position: 'relative',
-        display: 'block',
-        width: '100%',
-        aspectRatio: '16 / 9',
-        borderRadius: 8,
-        overflow: 'hidden',
-        background: '#000',
-        border: '1px solid var(--rule-2)',
-        textDecoration: 'none',
-    };
-    const fill = { position: 'absolute', inset: 0, width: '100%', height: '100%', border: 0, display: 'block' };
+    const captionLines = (caption || meta) ? (
+        <span className="media-cap">
+            {caption && <span className="media-cap-title">{caption}</span>}
+            {meta && <span className="media-cap-meta">{meta}</span>}
+        </span>
+    ) : null;
 
-    if (playing && canEmbed) {
+    if (playing && (canEmbed || canFile)) {
         return (
-            <span style={frame}>
-                <iframe
-                    src={withAutoplay(video.embedUrl)}
-                    title={caption || 'video'}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                    allowFullScreen
-                    style={fill}
-                />
-            </span>
-        );
-    }
-    if (playing && canFile) {
-        return (
-            <span style={frame}>
-                <HlsVideo
-                    src={video.videoUrl}
-                    streamType={video.streamType}
-                    poster={poster}
-                    style={{ ...fill, objectFit: 'contain', background: '#000' }}
-                />
+            <span className="media-item is-video is-playing">
+                <span className="media-frame">
+                    {canEmbed ? (
+                        <iframe
+                            src={withAutoplay(video.embedUrl)}
+                            title={caption || 'video'}
+                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                            allowFullScreen
+                        />
+                    ) : (
+                        <HlsVideo src={video.videoUrl} streamType={video.streamType} poster={poster} />
+                    )}
+                </span>
+                {captionLines}
             </span>
         );
     }
 
     // Poster / click-to-play state — all phrasing-content elements.
-    const overlay = (
+    const cover = (
         <>
-            {poster
-                ? <img src={poster} alt={caption} loading="lazy" onError={() => setPosterFailed(true)} style={{ ...fill, objectFit: 'cover' }} />
-                : <span style={{ ...fill, background: 'linear-gradient(135deg, #1a1a2e, #0a0a0f)' }} />}
-            <span style={{
-                position: 'absolute', top: '50%', left: '50%',
-                transform: 'translate(-50%, -50%)',
-                width: 52, height: 52, borderRadius: '50%',
-                background: 'rgba(0,0,0,0.55)',
-                border: '2px solid rgba(255,255,255,0.9)',
-                display: 'grid', placeItems: 'center',
-                pointerEvents: 'none',
-            }}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="#fff" style={{ marginLeft: 3 }}>
-                    <path d="M8 5v14l11-7z" />
-                </svg>
-            </span>
-            {(caption || meta) && (
-                <span style={{
-                    position: 'absolute', left: 0, right: 0, bottom: 0,
-                    display: 'block', padding: '16px 8px 6px',
-                    background: 'linear-gradient(to top, rgba(0,0,0,0.78), rgba(0,0,0,0))',
-                    color: '#fff', pointerEvents: 'none',
-                }}>
-                    {caption && (
-                        <span style={{
-                            display: 'block',
-                            fontSize: 11.5, fontWeight: 600, lineHeight: 1.25,
-                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                        }}>{caption}</span>
-                    )}
-                    {meta && <span style={{ display: 'block', fontSize: 10, opacity: 0.85, marginTop: 1 }}>{meta}</span>}
+            <span className="media-frame">
+                {poster
+                    ? <img src={poster} alt={caption} loading="lazy" onError={() => setPosterFailed(true)} />
+                    : <span className="media-blank" />}
+                <span className="media-play">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M8 5v14l11-7z" />
+                    </svg>
                 </span>
-            )}
+            </span>
+            {captionLines}
         </>
     );
 
     if (playable) {
         return (
-            <button type="button" onClick={() => setPlaying(true)} title={caption} style={{ ...frame, cursor: 'pointer', padding: 0 }}>
-                {overlay}
+            <button type="button" onClick={() => setPlaying(true)} title={caption} aria-label={`Play ${caption || 'video'}`} className="media-item is-video">
+                {cover}
             </button>
         );
     }
     return (
-        <a href={video.sourceUrl || video.url} target="_blank" rel="noopener noreferrer" title={caption} style={frame}>
-            {overlay}
+        <a href={video.sourceUrl || video.url} target="_blank" rel="noopener noreferrer" title={caption} className="media-item is-video">
+            {cover}
         </a>
     );
 }
@@ -190,7 +156,7 @@ function VideoTile({ video }) {
 export function InlineVideoLink({ video }) {
     if (!video) return null;
     return (
-        <span style={{ display: 'block', width: '100%', maxWidth: 520, margin: '8px 0' }}>
+        <span className="media-inline">
             <VideoTile video={video} />
         </span>
     );
@@ -200,30 +166,13 @@ export default function VideoBlock({ spec }) {
     const videos = Array.isArray(spec?.videos)
         ? spec.videos.filter(v => v && (v.embedUrl || v.videoUrl || v.url))
         : [];
-    if (videos.length === 0) {
-        return (
-            <div style={{ padding: '12px 16px', color: 'var(--ink-3)', fontSize: 13, fontStyle: 'italic' }}>
-                No videos to display.
-            </div>
-        );
-    }
+    if (videos.length === 0) return <div className="media-none">No videos to display.</div>;
     // One video reads better large; multiples go in a 2-up grid.
-    const cols = videos.length === 1 ? 1 : 2;
     return (
-        <div style={{ width: '100%' }}>
-            <div
-                style={{
-                    display: 'grid',
-                    gridTemplateColumns: `repeat(${cols}, 1fr)`,
-                    gap: 8,
-                    width: '100%',
-                    maxWidth: videos.length === 1 ? 520 : '100%',
-                }}
-            >
-                {videos.map((v, i) => (
-                    <VideoTile key={`${v.url || v.embedUrl || v.videoUrl}-${i}`} video={v} />
-                ))}
-            </div>
+        <div className={`media-grid is-videos${videos.length === 1 ? ' is-one' : ''}`}>
+            {videos.map((v, i) => (
+                <VideoTile key={`${v.url || v.embedUrl || v.videoUrl}-${i}`} video={v} />
+            ))}
         </div>
     );
 }

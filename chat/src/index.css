@@ -4755,7 +4755,7 @@ html:not(.theme-light):not(.theme-research) > body:not(.theme-light):not(.theme-
 .msg-notes-seg .tool-milestones { margin-bottom: 0; }
 .msg-notes-seg .msg-tools-list { margin-top: 0; }
 .msg-notes-text { border-left: 2px solid var(--rule); padding-left: 10px; color: var(--ink-3); min-width: 0; }
-body .msg-notes-text .markdown-content { color: inherit; font-size: .92em !important; }
+body .msg-notes-text .markdown-content { color: inherit; font-size: var(--note-fs, .92em) !important; }
 body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.code-content *), div:not(.code-content)) { font-size: inherit !important; }
 .msg-notes-text .markdown-content > * { margin-top: .35em; margin-bottom: .35em; }
 .msg-notes-text .markdown-content > :first-child { margin-top: 0; }
@@ -4992,12 +4992,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .chart-parts__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chart-parts__val { font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 .chart-parts__pct { color: var(--ink-3); text-align: right; font-variant-numeric: tabular-nums; }
-@media (max-width: 560px) {
-    .chart-card__plot:has(.chart-split) { height: auto !important; }
-    .chart-split { flex-direction: column; align-items: stretch; height: auto; }
-    .chart-split__plot { flex: 0 0 200px; height: 200px; }
-    .chart-parts { max-height: none; overflow: visible; }
-}
 
 .chart-heat { display: flex; flex-direction: column; gap: 6px; overflow-x: auto; }
 .chart-heat__hover { font-size: 12px; color: var(--ink-2); min-height: 17px; }
@@ -5205,7 +5199,7 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 /* Fixed heights: a live step changing its code/output never resizes the panel (the page below would jump). */
 .bagent-code pre.is-out { color: var(--text-tertiary, var(--text-secondary)); height: 96px; }
 .bagent-strip-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px 10px; min-width: 0; }
-.bagent-strip { flex: 1 1 auto; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
+.bagent-strip { flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: thin; padding-bottom: 2px; }
 .bagent-chip { --fs: 11px; flex: none; min-width: 24px; height: 22px; padding: 0 6px; border-radius: 6px; border: 1px solid var(--border-primary); background: transparent; color: var(--text-secondary); cursor: pointer; font-variant-numeric: tabular-nums; }
 .bagent-chip:hover { background: var(--bg-hover); }
 .bagent-chip.is-active { background: var(--accent-primary); border-color: var(--accent-primary); color: var(--accent-ink, #fff); }
