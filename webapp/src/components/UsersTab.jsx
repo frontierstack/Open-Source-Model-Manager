@@ -131,8 +131,8 @@ function UsersTab({ user, showSnackbar, isMobile }) {
     };
 
     const handleDeleteUser = async (userId) => {
-        const name = users.find((u) => u.id === userId);
-        if (!await ask(`Delete the account of ${name?.username || name?.email || 'this user'}?`)) return;
+        const user = users.find((u) => u.id === userId);
+        if (!await ask(`Delete the account of ${user?.username || user?.email || 'this user'}?`)) return;
         fetch(`/api/users/${userId}`, { method: 'DELETE' })
         .then(response => {
             if (!response.ok) return response.json().then(err => { throw new Error(err.error); });

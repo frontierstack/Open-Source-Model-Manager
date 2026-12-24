@@ -45,10 +45,11 @@
         --card: var(--surface-primary);
         /* Coloured letters: the plain colours are hard to read at 13px on many
            themes. Components name these with the desktop's colour as fallback. */
-        --t-accent: color-mix(in oklab, var(--accent-primary) 72%, var(--text-primary));
+        --t-accent: color-mix(in oklab, var(--accent-primary) 60%, var(--text-primary));
         --t-ok: color-mix(in oklab, var(--success) 60%, var(--text-primary));
-        --t-warn: color-mix(in oklab, var(--warning) 60%, var(--text-primary));
+        --t-warn: color-mix(in oklab, var(--warning) 54%, var(--text-primary));
         --t-bad: color-mix(in oklab, var(--error) 80%, var(--text-primary));
+        --t-dim: var(--text-tertiary);
     }
 
     /* ---- 3. Page: header, scrolling part, bottom bar ---- */
@@ -201,7 +202,8 @@
     /* Switches: text on the left, the switch on the right, as in phone settings */
     body .MuiFormControlLabel-root:has(.MuiSwitch-root) { display: flex; flex-direction: row-reverse; justify-content: space-between; }
     body .MuiSwitch-root { flex: none; overflow: visible; }
-    body .MuiSwitch-switchBase .MuiSwitch-input { top: -10px; height: var(--tap); }
+    body .MuiSwitch-switchBase .MuiSwitch-input { top: -10px; left: 0; width: 44px; height: var(--tap); }
+    body .MuiSwitch-switchBase.Mui-checked .MuiSwitch-input { left: -20px; }
     /* One size of switch */
     body .MuiSwitch-sizeSmall { width: 44px; height: 24px; }
     body .MuiSwitch-sizeSmall .MuiSwitch-thumb { width: 20px; height: 20px; }
@@ -361,7 +363,7 @@
     .mm-live__tile--main { padding-bottom: 32px; }
     .mm-live__k { font-size: 12.5px; letter-spacing: 0; text-transform: none; }
     .mm-live__v { font-size: 19px; font-weight: 600; }
-    .mm-live__tile--main .mm-live__v, .mm-ecard__mark, .mm-engine-opt__badge, .mm-ag-tile__lanes { color: var(--t-accent); }
+    .mm-live__tile--main .mm-live__v, .mm-ecard__mark, .mm-ag-tile__lanes { color: var(--t-accent); }
     .mm-badge--ok { color: var(--t-ok); }
     .mm-live__v small { font-size: 13px; }
     .mm-live__sub { font-size: 12.5px; line-height: 1.4; }
@@ -468,7 +470,7 @@
     .mm-engine-opt { height: var(--ctl-sm); padding: 0 13px; border-color: var(--border-hover); border-radius: 999px; background: transparent; font-size: 13.5px; }
     .mm-engine-opt.is-on { box-shadow: none; }
     .mm-engine-opt__name { font-weight: 500; }
-    .mm-engine-opt__badge { font-size: 12px; font-weight: 500; }
+    .mm-engine-opt__badge { font-size: 12px; font-weight: 500; color: var(--text-primary); }
     .MuiDialogContent-root .mmore { margin: 4px 0 0; border-top: 1px solid var(--border-primary); }
     .MuiDialogContent-root .mmore__body { display: flex; flex-direction: column; gap: 16px; padding-top: 6px; }
 

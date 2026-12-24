@@ -103,7 +103,7 @@ function SandboxPanel({ showSnackbar, isMobile }) {
     useBackClose(isMobile && !!agentWsDeleteTarget, () => !agentWsDeleting && setAgentWsDeleteTarget(null));
 
     const renderWsTable = (rows) => (
-        <TableContainer component={Paper} variant="outlined" sx={{ overflowX: 'auto' }}>
+        <TableContainer component={Paper} variant="outlined" sx={{ overflowX: 'auto', border: 0, background: 'transparent' }}>
             <Table size="small">
                 <TableHead>
                     <TableRow>

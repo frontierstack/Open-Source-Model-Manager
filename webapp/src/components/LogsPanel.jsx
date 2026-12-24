@@ -347,7 +347,7 @@ function LogRow({ entry, level = 'info', meta, isLight, showBadge, onPickSource 
     const baseTextColor = level === 'error' ? (isLight ? '#dc2626' : '#f87171')
         : level === 'success' ? (isLight ? '#15803d' : '#4ade80')
         : level === 'warning' ? (isLight ? '#b45309' : '#fbbf24')
-        : isEngine ? (isLight ? 'rgba(15,23,42,0.5)' : 'rgba(255,255,255,0.42)')
+        : isEngine ? `var(--t-dim, ${isLight ? 'rgba(15,23,42,0.5)' : 'rgba(255,255,255,0.42)'})`
         : (isLight ? 'rgba(15,23,42,0.78)' : 'rgba(255,255,255,0.65)');
 
     const stepBg = isLight ? 'rgba(99,102,241,0.10)' : 'rgba(99,102,241,0.04)';
@@ -465,7 +465,7 @@ export default function LogsPanel({
     const logSurfaceBg = isLight ? '#f8fafc' : '#0a0a0f';
     const logSurfaceBorder = isLight ? 'rgba(15,23,42,0.10)' : 'rgba(255,255,255,0.08)';
     const emptyTextColor = isLight ? 'rgba(15,23,42,0.45)' : 'rgba(255,255,255,0.25)';
-    const dimTextColor = isLight ? 'rgba(15,23,42,0.62)' : 'rgba(255,255,255,0.55)'; // small text on phones
+    const dimTextColor = isLight ? 'rgba(15,23,42,0.72)' : 'rgba(255,255,255,0.55)'; // small text on phones
 
     // Engine-internal llama.cpp lines are hidden by default so the curated
     // activity feed reads cleanly; toggle to bring the raw firehose back.

@@ -835,7 +835,7 @@ const App = () => {
                                     background: 'linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-secondary) 100%)',
                                     WebkitBackgroundClip: 'text',
                                     WebkitTextFillColor: 'transparent',
-                                    fontSize: 'inherit',
+                                    fontSize: '1.05rem',
                                     minWidth: 0,
                                 }}>
                                     {activeLabel}
