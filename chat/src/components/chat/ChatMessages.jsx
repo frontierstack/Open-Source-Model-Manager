@@ -354,6 +354,22 @@ const ChatMessages = React.memo(function ChatMessages({
         return () => ro.disconnect();
     }, [phone, isStreaming, conversationId, messages.length > 0]);
 
+    // The chat box growing, or the keyboard opening, takes height from the
+    // thread: whoever was at its end stays there.
+    const hasThread = messages.length > 0 || isStreaming;
+    useEffect(() => {
+        const el = containerRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return undefined;
+        let height = el.clientHeight;
+        const ro = new ResizeObserver(() => {
+            const lost = height - el.clientHeight;
+            if (lost > 0 && el.scrollHeight - el.scrollTop - height < 100) el.scrollTop += lost;
+            height = el.clientHeight;
+        });
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, [hasThread]);
+
     // Auto-scroll only when:
     // 1. New message is added (messages.length increases)
     // 2. Streaming just started
