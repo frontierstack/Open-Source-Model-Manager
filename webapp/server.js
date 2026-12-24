@@ -2415,7 +2415,7 @@ async function processWithMapReduce(options) {
             data: {
                 model: model || undefined,
                 messages: synthesisMessages,
-                temperature: Math.max(0.3, temperature - 0.2), // Slightly lower temp for synthesis
+                temperature: Math.min(temperature, Math.max(0.3, temperature - 0.2)), // a little lower for the synthesis, never higher than asked for
                 top_p: topP,
                 max_tokens: responseReserve,
                 stream: false,
@@ -4362,7 +4362,8 @@ const PREF_FIELDS = new Set([
     // namings are still accepted — migrateLegacyPrefs maps them.
     'rolePrimaryModel', 'roleSecondaryModel', 'roleMode', 'roleFirstPass', 'roleLegwork', 'roleReview', 'roleCheckWorkers',
     'roleHelperModel', 'roleCheckerModel', 'roleCheckFinal', 'roleConsult', 'roleHandoff',
-    'layout',        // default | centered | timeline | bubbles | slack | minimal
+    'layout',        // chat: classic | bubbles | split | timeline | compact | document (chat/src/utils/chatLayouts.js)
+    'chatWidth',     // chat: auto | narrow | medium | wide | full
     'codePreviewEnabled', // boolean — controls code-block preview rendering in chat
     'memoryDisabled', // boolean — chat: turn off core memory (recall + record + record_learning)
     'compactSidebar', // boolean — webapp left rail collapsed
@@ -4406,6 +4407,7 @@ function sanitizePreferencesPatch(patch) {
             out.conversationFolderMap = map;
         } else if (typeof v === 'string') {
             if (v.length > 100) continue;
+            if ((k === 'layout' || k === 'chatWidth') && !/^[a-z][a-z-]{0,29}$/.test(v)) continue;
             out[k] = v;
         } else if (typeof v === 'boolean' || typeof v === 'number') {
             out[k] = v;
@@ -20874,6 +20876,13 @@ async function postChatCompletionWithEffortFallback(url, requestBody, effortBody
     }
 }
 
+// A sampling value as the caller sent it. 0 is a real choice (always the
+// likeliest word), so only a missing or unreadable value gets the fallback.
+const samplingNumber = (value, fallback) => {
+    const n = typeof value === 'string' && value.trim() ? Number(value) : value;
+    return Number.isFinite(n) ? n : fallback;
+};
+
 app.post('/api/chat', requireAuth, async (req, res) => {
     const { message, model, temperature, maxTokens, stream } = req.body;
     const requestedEffort = reasoningEffort.normalizeEffort(req.body.reasoningEffort ?? req.body.reasoning_effort ?? req.body.effort);
@@ -21000,7 +21009,7 @@ app.post('/api/chat', requireAuth, async (req, res) => {
                     const requestBody = {
                         model: targetModel,
                         messages: messages,
-                        temperature: temperature || 0.7,
+                        temperature: samplingNumber(temperature, 0.7),
                         // Always clamped to contextSize - inputTokens to prevent
                         // sglang's "0 input tokens" SglangValidationError.
                         max_tokens: responseReserve,
@@ -21052,7 +21061,7 @@ app.post('/api/chat', requireAuth, async (req, res) => {
         const requestBody = {
             model: targetModel,
             messages: messages,
-            temperature: temperature || 0.7,
+            temperature: samplingNumber(temperature, 0.7),
             // Always clamped to contextSize - inputTokens to prevent sglang's
             // "0 input tokens" SglangValidationError when the caller sends a
             // raw max_tokens value equal to contextSize.
@@ -22213,7 +22222,7 @@ const chatStreamHandlerInner = async (req, res) => {
     // Per-request reasoning effort: 'off'|'low'|'medium'|'high' (absent /
     // 'default' = leave the model's own default). See services/reasoningEffort.js.
     const requestedEffort = reasoningEffort.normalizeEffort(req.body.reasoningEffort ?? req.body.reasoning_effort ?? req.body.effort);
-    const effectiveTopP = top_p !== undefined ? top_p : (topP !== undefined ? topP : 1.0);
+    const effectiveTopP = samplingNumber(top_p, samplingNumber(topP, 1.0));
     // Chunking strategy: 'auto' (default), 'map-reduce', 'truncate', 'none'
     const effectiveChunkingStrategy = chunkingStrategy || 'auto';
 
@@ -24053,7 +24062,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     originalQuery: mapReduceQuery,
                     priorMessages: priorMsgs,
                     contextSize,
-                    temperature: temperature || 0.7,
+                    temperature: samplingNumber(temperature, 0.7),
                     topP: effectiveTopP,
                     maxTokens: responseReserve,
                     onProgress: (progress) => {
@@ -27096,7 +27105,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     const requestBody = {
                         model: targetModel,
                         messages: sendMessages,
-                        temperature: temperature || 0.7,
+                        temperature: samplingNumber(temperature, 0.7),
                         top_p: effectiveTopP,
                         stream: true,
                         max_tokens: actualMaxTokens,
@@ -34030,7 +34039,7 @@ app.post('/api/complete', requireAuth, async (req, res) => {
         const requestBody = {
             model: targetModel,
             prompt: finalPrompt,
-            temperature: temperature || 0.7,
+            temperature: samplingNumber(temperature, 0.7),
             max_tokens: safeMaxTokens
         };
 

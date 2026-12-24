@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import { layoutId } from '../utils/chatLayouts';
+import { styleSettings } from '../utils/answerStyles';
 
 // Storage key constants
 const STORAGE_KEYS = {
@@ -51,6 +52,17 @@ const migrateSettings = () => {
             // Layouts were renamed and rebuilt on 2026-12-24.
             if (settings.chatStyle && settings.chatStyle !== layoutId(settings.chatStyle)) {
                 settings.chatStyle = layoutId(settings.chatStyle);
+                dirty = true;
+            }
+
+            // Temperature 0.7 with top P 1.0 is what everybody was given
+            // before 2026-12-24, not something they picked. Once: exactly these
+            // two become the Everyday style, anything else stays as it is.
+            if (!settings.answerStylesAdded) {
+                if ((settings.temperature ?? 0.7) === 0.7 && (settings.topP ?? 1) === 1) {
+                    Object.assign(settings, styleSettings('everyday'));
+                }
+                settings.answerStylesAdded = true;
                 dirty = true;
             }
 
@@ -263,8 +275,9 @@ export const useChatStore = create(
         // reset the user's choice on every page load.
         settings: {
             model: null,
-            temperature: 0.7,
-            topP: 1.0,
+            // How freely words are picked: temperature, topP and the name of
+            // the last ready-made style (utils/answerStyles.js).
+            ...styleSettings('everyday'),
             // Reasoning effort for thinking models: 'default' | 'off' | 'low' | 'medium' | 'high' | 'xhigh'
             reasoningEffort: 'default',
             maxTokens: null,  // null = use model's context window dynamically
@@ -312,6 +325,11 @@ export const useChatStore = create(
             roleReview: '',        // '' = use the server default (see roleMode)
             // The secondary reviews parallel worker-agent reports.
             roleCheckWorkers: false,
+            // Marks of the one-time steps in migrateSettings. They are only for
+            // settings saved before them: without the marks here, what a new
+            // user picks would be "migrated" away on the next visit.
+            answerStylesAdded: true,
+            roleDefaultsCleared: true,
             ...loadFromStorage(STORAGE_KEYS.SETTINGS, {}),
         },
 

@@ -4054,8 +4054,7 @@ html body.font-family-martianmono *:not(code):not(pre):not(.code-content):not(.c
 /* One focus treatment for the whole family. */
 .ui-btn:focus-visible, .ui-icon-btn:focus-visible, .ui-chip-btn:focus-visible,
 .msg-tools-toggle:focus-visible, .msg-thinking-toggle:focus-visible,
-.tool-chip-header:focus-visible, .src-chip:focus-visible, .code-hbtn:focus-visible,
-.set-tab:focus-visible, .set-toggle:focus-visible, .set-card:focus-visible {
+.tool-chip-header:focus-visible, .src-chip:focus-visible, .code-hbtn:focus-visible {
     outline: 2px solid color-mix(in oklab, var(--accent) 70%, transparent);
     outline-offset: 2px;
 }
@@ -4412,92 +4411,6 @@ a.src-chip:hover { background: color-mix(in oklab, var(--ink) 8%, transparent); 
 .toast-item.is-info .toast-icon { color: var(--accent); }
 .toast-item.is-info .toast-bar > div { background: var(--accent); }
 
-/* Settings modal */
-.set-dlg { width: min(720px, calc(100vw - 2rem)); max-height: 88vh; }
-.set-tabs { display: flex; align-items: center; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--rule); flex-shrink: 0; }
-.set-tab {
-    display: inline-flex; align-items: center; gap: 7px; height: 42px; padding: 0 12px;
-    font-size: 13px; --fs: 13px; font-weight: 500; color: var(--ink-3); background: transparent; border: 0;
-    border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer;
-    transition: color .12s, border-color .12s;
-}
-.set-tab svg { width: 14px; height: 14px; }
-.set-tab:hover { color: var(--ink); }
-.set-tab.is-active { color: var(--accent); border-bottom-color: var(--accent); }
-.set-body { padding: 20px 22px 24px; display: flex; flex-direction: column; gap: 18px; }
-.set-label { display: block; font-size: 11.5px; --fs: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 8px; }
-.set-label-inline { font-size: 11.5px; --fs: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); display: inline-flex; align-items: center; gap: 6px; }
-.set-row-title { font-size: 13.5px; --fs: 13.5px; font-weight: 600; color: var(--ink); }
-.set-row-help { font-size: 12px; --fs: 12px; color: var(--ink-3); margin-top: 3px; line-height: 1.5; }
-.set-divider { border-top: 1px solid var(--rule-2); }
-.set-value { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 6px; font-family: var(--font-mono); font-size: 12px; --fs: 12px; font-weight: 500; color: var(--accent); background: var(--accent-soft); font-variant-numeric: tabular-nums; }
-.set-range { width: 100%; height: 6px; border-radius: 999px; appearance: none; -webkit-appearance: none; cursor: pointer; background: color-mix(in oklab, var(--ink) 12%, transparent); outline: none; }
-.set-range::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); box-shadow: 0 1px 4px rgba(0,0,0,.35); cursor: pointer; transition: transform .1s; }
-.set-range::-webkit-slider-thumb:hover { transform: scale(1.1); }
-.set-range::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); cursor: pointer; }
-.set-range-ends { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; --fs: 11px; color: var(--ink-4); }
-.set-toggle {
-    position: relative; display: inline-flex; align-items: center; flex-shrink: 0;
-    width: 40px; height: 22px; border-radius: 999px; border: 0; padding: 0; cursor: pointer;
-    background: color-mix(in oklab, var(--ink) 18%, transparent); transition: background .15s;
-}
-.set-toggle.is-on { background: var(--accent); }
-.set-toggle .set-toggle-knob { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); transition: transform .15s; }
-.set-toggle.is-on .set-toggle-knob { transform: translateX(18px); }
-.set-select { width: 100%; height: 36px; padding: 0 34px 0 12px; border-radius: 9px; font-size: 13px; --fs: 13px; color: var(--ink); background: color-mix(in oklab, var(--ink) 4%, transparent); border: 1px solid var(--rule); appearance: none; cursor: pointer; transition: border-color .12s; }
-.set-select:hover { border-color: var(--ink-4); }
-.set-select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 20%, transparent); }
-.set-input { height: 36px; padding: 0 12px; border-radius: 9px; font-size: 13px; --fs: 13px; color: var(--ink); background: color-mix(in oklab, var(--ink) 4%, transparent); border: 1px solid var(--rule); transition: border-color .12s; }
-.set-input::placeholder { color: var(--ink-4); }
-.set-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 20%, transparent); }
-.set-input-sm { height: 30px; padding: 0 8px; font-size: 12.5px; --fs: 12.5px; border-radius: 7px; }
-textarea.set-input { height: auto; padding: 10px 12px; line-height: 1.5; resize: vertical; }
-.set-card {
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
-    min-height: 40px; padding: 8px 10px; border-radius: 10px; cursor: pointer;
-    background: color-mix(in oklab, var(--ink) 3.5%, transparent); border: 1px solid var(--rule-2);
-    color: var(--ink-2); font-size: 12.5px; --fs: 12.5px; font-weight: 500;
-    transition: background .12s, border-color .12s, color .12s;
-}
-.set-card:hover { background: color-mix(in oklab, var(--ink) 7%, transparent); border-color: var(--rule); }
-.set-card.is-active { background: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 55%, transparent); color: var(--accent); }
-.set-card .set-card-icon { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: color-mix(in oklab, var(--ink) 7%, transparent); }
-.set-card.is-active .set-card-icon { background: color-mix(in oklab, var(--accent) 18%, transparent); }
-.set-card .set-card-icon svg { width: 15px; height: 15px; }
-.set-card .set-card-title { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; --fs: 12.5px; font-weight: 600; }
-.set-card .set-card-title svg { width: 11px; height: 11px; }
-.set-card .set-card-sub { font-size: 11px; --fs: 11px; color: var(--ink-4); font-weight: 400; margin-top: -2px; }
-.set-card.is-active .set-card-sub { color: color-mix(in oklab, var(--accent) 70%, var(--ink-3)); }
-.set-group-label { font-size: 12px; --fs: 12px; font-weight: 500; color: var(--ink-3); margin-bottom: 8px; }
-.set-prompt-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 10px 10px 10px 12px; border-radius: 10px; border: 1px solid var(--rule-2); background: color-mix(in oklab, var(--ink) 3%, transparent); transition: border-color .12s, background .12s; }
-.set-prompt-row:hover { border-color: var(--rule); }
-.set-prompt-row.is-active { background: var(--accent-soft); border-color: color-mix(in oklab, var(--accent) 45%, transparent); }
-.set-prompt-row .set-prompt-name { font-size: 13px; --fs: 13px; font-weight: 600; color: var(--ink); }
-.set-prompt-row.is-active .set-prompt-name { color: var(--accent); }
-.set-prompt-row .set-prompt-preview { font-size: 12px; --fs: 12px; color: var(--ink-3); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.set-pill { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; --fs: 10.5px; font-weight: 600; background: color-mix(in oklab, var(--accent) 18%, transparent); color: var(--accent); }
-.set-editor { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 12px; border: 1px solid var(--rule); background: color-mix(in oklab, var(--ink) 2.5%, transparent); }
-.set-tooltip { position: absolute; left: 0; top: 100%; margin-top: 6px; width: 240px; max-width: calc(100vw - 3rem); padding: 8px 10px; border-radius: 8px; font-size: 11.5px; --fs: 11.5px; line-height: 1.5; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--ink); background: var(--surface); border: 1px solid var(--rule); box-shadow: 0 8px 24px -8px rgba(0,0,0,.4); opacity: 0; pointer-events: none; transition: opacity .12s; z-index: 50; }
-.group:hover > .set-tooltip { opacity: 1; }
-.set-help-icon { width: 14px; height: 14px; color: var(--ink-4); cursor: help; }
-.set-help-icon:hover { color: var(--ink-2); }
-.set-dropdown { position: absolute; z-index: 50; top: 100%; left: 0; right: 0; margin-top: 4px; border-radius: 10px; overflow: hidden; background: var(--surface); border: 1px solid var(--rule); box-shadow: 0 16px 40px -12px rgba(0,0,0,.45); }
-.set-dropdown .set-dropdown-search { padding: 8px; border-bottom: 1px solid var(--rule-2); }
-.set-dropdown .set-dropdown-group { position: sticky; top: 0; padding: 4px 12px; font-size: 10px; --fs: 10px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-4); background: var(--surface); }
-.set-dropdown .set-dropdown-item { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 34px; padding: 0 12px; font-size: 13.5px; --fs: 13.5px; color: var(--ink-2); background: transparent; border: 0; cursor: pointer; text-align: left; }
-.set-dropdown .set-dropdown-item:hover { background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink); }
-.set-dropdown .set-dropdown-item.is-active { color: var(--ink); background: color-mix(in oklab, var(--accent) 10%, transparent); }
-.set-preview { padding: 12px; border-radius: 12px; border: 1px solid var(--rule); background: var(--bg); }
-
-/* Empty state in prompts tab */
-.set-empty { text-align: center; padding: 28px 0; }
-.set-empty .set-empty-icon { width: 40px; height: 40px; border-radius: 50%; margin: 0 auto 10px; display: grid; place-items: center; background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink-4); }
-.set-empty .set-empty-icon svg { width: 16px; height: 16px; }
-.set-empty p { font-size: 13px; --fs: 13px; color: var(--ink-3); margin: 0; }
-.set-empty p + p { font-size: 12px; --fs: 12px; color: var(--ink-4); margin-top: 3px; }
-
-/* Touch: keep the enlarged action-row targets consistent with the family */
-
 /* ---- Type-scale guard (still part of the 2026-08 message-area block) ----
    The global font-size setting (`body.font-size-*` in the base layer) forces
    ONE size onto every span/div/button/p/label/input in the app with
@@ -4545,25 +4458,6 @@ body[class*="font-size-"] .markdown-content h3 { font-size: calc(16px * var(--fs
 body[class*="font-size-"] .markdown-content h4 { font-size: calc(15px * var(--fs-scale, 1)) !important; }
 /* Code-block token spans (the base-layer rule sizes every span; keep code at 13px). */
 .code-block pre.code-pre, .code-block pre.code-pre * { --fs: 13px; }
-
-/* Segmented control (Settings → Reasoning effort) */
-.set-seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; border: 1px solid var(--rule); background: color-mix(in oklab, var(--ink) 4%, transparent); }
-.set-seg-btn { height: 28px; padding: 0 12px; border-radius: 7px; font-size: 12.5px; --fs: 12.5px; font-weight: 500; color: var(--ink-2); background: transparent; border: 0; cursor: pointer; transition: background .15s, color .15s; }
-.set-seg-btn:hover { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink); }
-.set-seg-btn.is-active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.set-seg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-
-/* ---- Settings control sizing (switches + segmented groups) ----------------
-   Two problems this fixes:
-   (1) `.set-toggle` is a 40x22 switch, i.e. a 22px-tall tap target — well under
-       the ~44px a finger needs. The switch KEEPS its size (it should not grow
-       into a slab on a phone); an invisible ::after extends only the hit area.
-   (2) `.set-seg` is inline-flex sized to its content, so with the font-size
-       preference on "large" the 5-way Reasoning-effort group measured 307px
-       inside a 299px dialog body and overflowed. It is now allowed to shrink,
-       and on narrow screens it becomes a full-width equal-column grid. */
-.set-seg { max-width: 100%; flex-wrap: wrap; }
-.set-seg-btn { min-width: 0; flex: 0 1 auto; }
 
 /* ============================================================================
    Assistant message readability — modern typography + word tagging (2026-08-29)
@@ -4692,7 +4586,8 @@ body[class*="font-size-"] .markdown-content h4 { font-size: calc(15px * var(--fs
    Specificity is (0,4,2) vs a theme block's (0,1,0), so this wins regardless
    of source order. */
 html:not(.theme-light):not(.theme-research),
-html:not(.theme-light):not(.theme-research) > body:not(.theme-light):not(.theme-research) {
+html:not(.theme-light):not(.theme-research) > body:not(.theme-light):not(.theme-research),
+.theme-swatch:not(.theme-light):not(.theme-research) {
     --bg-primary:   #111113;
     --bg-secondary: #1a1a1e;
     --bg-tertiary:  #252529;
@@ -5444,68 +5339,3 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 .msg-team-toggle .msg-turn-totals { margin-left: 0; }
 .msg-tools-section > .msg-tools-toggle.bar-style { width: 100%; }
 .msg-thinking-toggle.bar-style .msg-thinking-count, .msg-notes-toggle.bar-style .msg-turn-totals { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-
-/* ── System prompts: the template attached to a prompt ─────────────────────
-   Settings → System Prompts (components/chat/PromptsTab.jsx). Theme tokens
-   only; sizes go through --fs so the type-scale guard leaves them alone. */
-.tpl-label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
-.tpl-count { font-size: 11px; --fs: 11px; color: var(--ink-4); text-align: right; }
-.tpl-drop { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px; border-radius: 10px; border: 1px dashed var(--rule); background: color-mix(in oklab, var(--ink) 2%, transparent); transition: border-color .12s, background .12s; }
-.tpl-drop.is-over { border-color: var(--accent); background: var(--accent-soft); }
-.tpl-drop-icon, .tpl-card-icon { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex-shrink: 0; background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink-2); }
-.tpl-drop-icon svg, .tpl-card-icon svg { width: 17px; height: 17px; }
-.tpl-drop-text { flex: 1 1 220px; min-width: 0; }
-.tpl-drop-title { font-size: 13px; --fs: 13px; font-weight: 600; color: var(--ink); }
-.tpl-drop-sub { font-size: 12px; --fs: 12px; color: var(--ink-3); margin-top: 2px; line-height: 1.45; }
-.tpl-drop-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.tpl-paste { display: flex; flex-direction: column; gap: 10px; }
-textarea.set-input.tpl-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; --fs: 12px; line-height: 1.45; white-space: pre; overflow: auto; max-height: 360px; tab-size: 2; }
-.tpl-card { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--rule); background: color-mix(in oklab, var(--ink) 3%, transparent); }
-.tpl-card-head { display: flex; align-items: center; gap: 10px; }
-.tpl-card-icon { background: var(--accent-soft); color: var(--accent); }
-.tpl-card-main { flex: 1; min-width: 0; }
-.tpl-name { width: 100%; min-width: 0; background: transparent; border: 0; border-bottom: 1px solid transparent; padding: 0 0 1px; font-size: 13px; --fs: 13px; font-weight: 600; color: var(--ink); text-overflow: ellipsis; }
-.tpl-name:hover { border-bottom-color: var(--rule); }
-.tpl-name:focus { outline: none; border-bottom-color: var(--accent); }
-.tpl-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 3px; font-size: 11.5px; --fs: 11.5px; color: var(--ink-3); line-height: 1.4; }
-.tpl-kind { display: inline-flex; align-items: center; height: 17px; padding: 0 6px; border-radius: 5px; font-size: 10.5px; --fs: 10.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; background: color-mix(in oklab, var(--ink) 9%, transparent); color: var(--ink-2); flex-shrink: 0; }
-.tpl-card-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.tpl-warn { display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; border-radius: 8px; font-size: 12px; --fs: 12px; line-height: 1.45; color: var(--ink-2); background: color-mix(in oklab, #f5a524 12%, transparent); border: 1px solid color-mix(in oklab, #f5a524 35%, transparent); margin-top: 0; }
-.tpl-drop + .tpl-warn, .tpl-paste + .tpl-warn { margin-top: 8px; }
-.tpl-warn > svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 2px; color: #f5a524; }
-.tpl-warn > span { flex: 1; min-width: 0; }
-.tpl-warn .tpl-fix { flex-shrink: 0; height: 26px; padding: 0 9px; }
-.tpl-strict { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border-radius: 8px; background: color-mix(in oklab, var(--ink) 3.5%, transparent); }
-.tpl-strict-text { flex: 1; min-width: 0; }
-.tpl-strict-title { font-size: 12.5px; --fs: 12.5px; font-weight: 600; color: var(--ink); }
-.tpl-strict-sub { font-size: 11.5px; --fs: 11.5px; color: var(--ink-3); margin-top: 2px; line-height: 1.45; }
-.tpl-links { display: flex; gap: 14px; flex-wrap: wrap; }
-.tpl-link { display: inline-flex; align-items: center; gap: 3px; padding: 0; background: none; border: 0; cursor: pointer; font-size: 12px; --fs: 12px; color: var(--ink-3); }
-.tpl-link:hover { color: var(--ink); }
-.tpl-link svg { width: 13px; height: 13px; }
-.tpl-parts { list-style: none; margin: 0; padding: 4px 0; max-height: 220px; overflow-y: auto; border-radius: 8px; border: 1px solid var(--rule-2); }
-.tpl-parts li { display: flex; align-items: baseline; gap: 10px; padding: 4px 10px; font-size: 12px; --fs: 12px; color: var(--ink-2); }
-.tpl-parts li:nth-child(even) { background: color-mix(in oklab, var(--ink) 2.5%, transparent); }
-.tpl-part-id { flex: 0 0 64px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; --fs: 11px; color: var(--ink-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tpl-part-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tpl-part-n { flex-shrink: 0; font-size: 11px; --fs: 11px; color: var(--ink-4); }
-.tpl-move { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 8px 8px 11px; border-radius: 9px; background: color-mix(in oklab, var(--accent) 7%, transparent); border: 1px solid color-mix(in oklab, var(--accent) 28%, transparent); }
-.tpl-move > svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--accent); }
-.tpl-move-text { flex: 1; min-width: 0; }
-.tpl-move-title { font-size: 12.5px; --fs: 12.5px; font-weight: 600; color: var(--ink); line-height: 1.35; }
-.tpl-move-sub { font-size: 11.5px; --fs: 11.5px; color: var(--ink-3); line-height: 1.4; margin-top: 1px; }
-.tpl-move-btn { flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px 0 10px; border-radius: 7px; font-size: 12px; --fs: 12px; font-weight: 600; white-space: nowrap; cursor: pointer; color: var(--accent); background: transparent; border: 1px solid color-mix(in oklab, var(--accent) 45%, transparent); transition: background .12s, border-color .12s; }
-.tpl-move-btn:hover { background: color-mix(in oklab, var(--accent) 14%, transparent); border-color: var(--accent); }
-.tpl-move-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 25%, transparent); }
-.tpl-move-btn svg { width: 12px; height: 12px; }
-.set-pill.tpl-pill { gap: 3px; background: color-mix(in oklab, var(--ink) 9%, transparent); color: var(--ink-2); }
-.set-pill.tpl-pill svg { width: 10px; height: 10px; }
-.set-pill.tpl-pill.is-muted { color: var(--ink-4); font-weight: 500; }
-.tpl-preview { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 24px; background: color-mix(in oklab, black 60%, transparent); }
-.tpl-preview-panel { display: flex; flex-direction: column; width: min(1180px, 100%); height: min(860px, 100%); border-radius: 12px; overflow: hidden; border: 1px solid var(--rule); background: var(--surface); box-shadow: 0 24px 60px rgba(0,0,0,.45); }
-.tpl-preview-head { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--rule); flex-shrink: 0; }
-.tpl-preview-head > svg { width: 15px; height: 15px; color: var(--ink-3); flex-shrink: 0; }
-.tpl-preview-title { font-size: 13px; --fs: 13px; font-weight: 600; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tpl-preview-note { flex: 1; font-size: 11.5px; --fs: 11.5px; color: var(--ink-4); white-space: nowrap; }
-.tpl-preview-frame { flex: 1; width: 100%; border: 0; background: #fff; }
