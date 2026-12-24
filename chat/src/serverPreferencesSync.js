@@ -11,28 +11,49 @@
 // device; the server is the source of truth across devices.
 
 import { useChatStore } from './stores/useChatStore';
+import { layoutId, textWidthId } from './utils/chatLayouts';
 
 // top-level fields on the chat store. `folders` + `conversationFolderMap`
 // are arrays/objects (not scalars) — the store always replaces them with a
 // fresh reference on every mutation, so the identity comparison in
 // watchAndSync still detects changes correctly.
 const SYNCED_TOP_LEVEL = ['theme', 'folders', 'conversationFolderMap'];
-const SYNCED_SETTINGS = ['fontFamily', 'fontSize', 'layout', 'memoryDisabled',
+const SYNCED_SETTINGS = ['fontFamily', 'fontSize', 'chatStyle', 'chatWidth', 'memoryDisabled',
     'rolePrimaryModel', 'roleSecondaryModel', 'roleMode', 'roleFirstPass',
     'roleLegwork', 'roleReview', 'roleCheckWorkers']; // nested under settings
-const REMOTE_FIELDS = new Set([...SYNCED_TOP_LEVEL, ...SYNCED_SETTINGS]);
 
+// What the store calls `chatStyle` is `layout` on the server.
+const SERVER_NAME = { chatStyle: 'layout' };
+const serverName = (key) => SERVER_NAME[key] || key;
+// What the server holds, as a value this version knows. 'default' is what the
+// admin app writes for everybody: nobody picked it.
+const FROM_SERVER = {
+    chatStyle: (saved) => (saved === 'default' ? null : layoutId(saved)),
+    chatWidth: textWidthId,
+};
+
+// Changes made shortly after each other travel together in one request.
 let pushTimer = null;
+let pending = {};
 function debouncedPush(patch) {
     if (Object.keys(patch).length === 0) return;
+    pending = { ...pending, ...patch };
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = setTimeout(() => {
+        const body = pending;
+        pending = {};
+        pushTimer = null;
         fetch('/api/me/preferences?app=chat', {
             method: 'PUT',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(patch),
-        }).catch((err) => console.warn('[prefs] PUT failed:', err));
+            body: JSON.stringify(body),
+        }).catch((err) => {
+            // No connection: goes along with the next change, unless that
+            // changes the same field.
+            pending = { ...body, ...pending };
+            console.warn('[prefs] PUT failed:', err);
+        });
     }, 350);
 }
 
@@ -52,11 +73,19 @@ export async function hydrateFromServer() {
 
         // Apply settings.* fields via updateSettings (single batch)
         const settingsPatch = {};
+        const localOnly = {};
         for (const k of SYNCED_SETTINGS) {
-            if (preferences[k] != null && preferences[k] !== store.settings?.[k]) {
-                settingsPatch[k] = preferences[k];
+            const local = store.settings?.[k];
+            let saved = preferences[serverName(k)];
+            if (saved != null && FROM_SERVER[k]) saved = FROM_SERVER[k](saved);
+            if (saved != null) {
+                if (saved !== local) settingsPatch[k] = saved;
+            } else if (FROM_SERVER[k] && local) {
+                // Picked on this device before the server could hold it.
+                localOnly[serverName(k)] = local;
             }
         }
+        debouncedPush(localOnly);
         if (Object.keys(settingsPatch).length > 0) {
             store.updateSettings(settingsPatch);
         }
@@ -95,9 +124,7 @@ export function watchAndSync() {
         const next = snapshot(state);
         const patch = {};
         for (const k of Object.keys(next)) {
-            if (REMOTE_FIELDS.has(k) && next[k] !== prev[k] && next[k] != null) {
-                patch[k] = next[k];
-            }
+            if (next[k] !== prev[k] && next[k] != null) patch[serverName(k)] = next[k];
         }
         if (Object.keys(patch).length > 0) {
             debouncedPush(patch);

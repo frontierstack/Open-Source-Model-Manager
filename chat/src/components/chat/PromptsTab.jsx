@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { useOverlay } from '../../utils/overlay';
+import { useOverlay, usePhone } from '../../utils/overlay';
 import {
     Plus, Save, Trash2, Edit3, MessageSquare, FileCode2, Upload, ClipboardPaste, Eye, X,
-    AlertTriangle, ChevronDown, ChevronRight, ArrowDownToLine, Wrench,
+    AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, ArrowDownToLine, Wrench,
 } from 'lucide-react';
 
 // System prompts (personas) and the template attached to one.
@@ -53,7 +53,7 @@ function TemplatePreview({ html, name, onClose }) {
                     <FileCode2 />
                     <span className="tpl-preview-title">{name || 'Template'}</span>
                     <span className="tpl-preview-note">as written, blanks not filled</span>
-                    <button className="ui-icon-btn" onClick={onClose} title="Close" aria-label="Close preview"><X /></button>
+                    <button type="button" className="set-close tap" onClick={onClose} aria-label="Close preview"><X strokeWidth={2} /></button>
                 </div>
                 {/* Scripts run, but without this app's origin: the page cannot reach the chat. */}
                 <iframe className="tpl-preview-frame" title="Template preview" sandbox="allow-scripts" srcDoc={html} />
@@ -143,9 +143,9 @@ function TemplateSlot({ template, onChange, promptName }) {
                         <textarea
                             autoFocus value={pasteText} onChange={(e) => setPasteText(e.target.value)}
                             placeholder="Paste the template code here…" rows={8} spellCheck={false}
-                            className="set-input w-full tpl-code"
+                            className="set-input tpl-code"
                         />
-                        <div className="flex gap-2">
+                        <div className="set-actions">
                             <button type="button" className="ui-btn ui-btn-primary" disabled={!pasteText.trim()} onClick={() => attach(pasteText, '')}>Attach</button>
                             <button type="button" className="ui-btn ui-btn-secondary" onClick={() => { setPasting(false); setPasteText(''); }}>Cancel</button>
                         </div>
@@ -169,10 +169,12 @@ function TemplateSlot({ template, onChange, promptName }) {
             <div className="tpl-card-head">
                 <div className="tpl-card-icon"><FileCode2 /></div>
                 <div className="tpl-card-main">
-                    <input
-                        type="text" value={name} onChange={(e) => onChange({ ...template, name: e.target.value })}
-                        placeholder="Template name" className="tpl-name" aria-label="Template name" spellCheck={false}
-                    />
+                    <label className="tpl-name-box tap">
+                        <input
+                            type="text" value={name} onChange={(e) => onChange({ ...template, name: e.target.value })}
+                            placeholder="Template name" className="tpl-name" aria-label="Template name" spellCheck={false}
+                        />
+                    </label>
                     <div className="tpl-meta">
                         <span className="tpl-kind">{KIND_LABEL[kind] || 'Text'}</span>
                         <span>{info ? info.summary.replace(/^(?:HTML page|Markdown|Text|JSON)\s*·?\s*/, '') || `${fmt(code.length)} characters` : `${fmt(code.length)} characters`}</span>
@@ -230,7 +232,7 @@ function TemplateSlot({ template, onChange, promptName }) {
             {showCode && (
                 <textarea
                     value={code} onChange={(e) => onChange({ ...template, code: e.target.value })}
-                    rows={12} spellCheck={false} className="set-input w-full tpl-code" aria-label="Template code"
+                    rows={12} spellCheck={false} className="set-input tpl-code" aria-label="Template code"
                 />
             )}
             {preview && <TemplatePreview html={(info && info.previewHtml) || code} name={name} onClose={() => setPreview(false)} />}
@@ -289,25 +291,39 @@ function PromptEditor({ prompt, onSave, onCancel, dirtyRef }) {
     // Escape / back returns to the list of prompts first.
     useOverlay(true, onCancel, null);
 
+    const phone = usePhone();
+    const saveButton = (
+        <button type="button" onClick={save} disabled={!name.trim() || saving} className="ui-btn ui-btn-primary">
+            {!phone && <Save />}{saving ? 'Saving…' : 'Save'}
+        </button>
+    );
     const tokens = Math.round(content.length / 3.6);
     return (
         <div className="set-editor">
+            {/* On a phone the editor is a page of its own; this is its header. */}
+            {phone && (
+                <div className="set-editbar">
+                    <button type="button" className="set-back tap" onClick={onCancel} aria-label="Back to the prompts"><ChevronLeft strokeWidth={2} /></button>
+                    <h3>{prompt ? 'Edit prompt' : 'New prompt'}</h3>
+                    {saveButton}
+                </div>
+            )}
             <div>
-                <label className="set-label" style={{ marginBottom: 6 }} htmlFor="prompt-name">Name</label>
+                <label className="set-label" htmlFor="prompt-name">Name</label>
                 <input
                     id="prompt-name" type="text" value={name} onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Malware analyst, Code reviewer…" className="set-input w-full"
+                    placeholder="e.g. Malware analyst, Code reviewer…" className="set-input"
                 />
             </div>
             <div>
                 <div className="tpl-label-row">
-                    <label className="set-label" style={{ marginBottom: 0 }} htmlFor="prompt-content">Instructions</label>
+                    <label className="set-label" htmlFor="prompt-content">Instructions</label>
                     <span className="tpl-count">{fmt(content.length)} characters · about {fmt(tokens)} tokens, sent with every message</span>
                 </div>
                 <textarea
                     id="prompt-content" value={content} onChange={(e) => setContent(e.target.value)}
                     placeholder="Who the model is, what it should do, and the rules it must keep…" rows={11}
-                    className="set-input w-full min-h-[140px] max-h-[420px]"
+                    className="set-input set-instructions"
                 />
                 {embedded && (
                     <div className="tpl-move">
@@ -316,21 +332,20 @@ function PromptEditor({ prompt, onSave, onCancel, dirtyRef }) {
                             <div className="tpl-move-title">HTML template found in these instructions</div>
                             <div className="tpl-move-sub">{fmt(embedded.chars)} characters. Kept in the Template slot it is followed exactly and no longer sent with every message.</div>
                         </div>
-                        <button type="button" className="tpl-move-btn" onClick={moveOut}>Move to Template<ArrowDownToLine /></button>
+                        <button type="button" className="tpl-move-btn tap" onClick={moveOut}>Move to Template<ArrowDownToLine /></button>
                     </div>
                 )}
             </div>
             <div>
-                <div className="tpl-label-row">
-                    <span className="set-label" style={{ marginBottom: 0 }}>Template</span>
-                    <span className="tpl-count">optional</span>
-                </div>
+                <div className="set-label">Template <span className="set-optional">optional</span></div>
                 <TemplateSlot template={template} onChange={setTemplate} promptName={name} />
             </div>
-            <div className="flex gap-2">
-                <button onClick={save} disabled={!name.trim() || saving} className="ui-btn ui-btn-primary"><Save />{saving ? 'Saving…' : 'Save'}</button>
-                <button onClick={onCancel} className="ui-btn ui-btn-secondary">Cancel</button>
-            </div>
+            {!phone && (
+                <div className="set-actions">
+                    {saveButton}
+                    <button type="button" onClick={onCancel} className="ui-btn ui-btn-secondary">Cancel</button>
+                </div>
+            )}
         </div>
     );
 }
@@ -353,42 +368,45 @@ export default function PromptsTab({ prompts, selectedId, onSelect, onSave, onDe
     }
     return (
         <>
-            <button onClick={() => setEditing('new')} className="ui-btn ui-btn-soft w-full" style={{ justifyContent: 'center' }}>
-                <Plus /><span>Create New Prompt</span>
+            <button type="button" onClick={() => setEditing('new')} className="ui-btn ui-btn-soft set-new">
+                <Plus /><span>Create new prompt</span>
             </button>
-            <div className="space-y-1.5">
-                {list.length === 0 ? (
-                    <div className="set-empty">
-                        <div className="set-empty-icon"><MessageSquare /></div>
-                        <p>No system prompts yet</p>
-                        <p>Create one to give the model a role, rules and — if you want — a template its output must follow</p>
-                    </div>
-                ) : list.map((prompt) => {
-                    const tpl = prompt.template && prompt.template.code ? prompt.template : null;
-                    const inside = !tpl && looksLikePage(prompt.content);
-                    return (
-                        <div key={prompt.id} className={`group set-prompt-row ${selectedId === prompt.id ? 'is-active' : ''}`}>
-                            <div className="flex-1 min-w-0 cursor-pointer" onClick={() => onSelect(prompt.id)}>
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="set-prompt-name">{prompt.name || prompt.id}</span>
-                                    {selectedId === prompt.id && <span className="set-pill">Active</span>}
-                                    {tpl && (
-                                        <span className="set-pill tpl-pill" title={tpl.summary || 'A template is attached'}>
-                                            <FileCode2 />{KIND_LABEL[tpl.kind] || 'Template'}{tpl.strict !== false || tpl.mode === 'data' ? ' · exact' : ''}
-                                        </span>
-                                    )}
-                                    {inside && <span className="set-pill tpl-pill is-muted" title="An HTML template sits inside the instructions. Edit the prompt to move it to the Template slot.">template in the text</span>}
+            {list.length === 0 ? (
+                <div className="set-empty">
+                    <div className="set-empty-icon"><MessageSquare /></div>
+                    <p>No system prompts yet</p>
+                    <p>Create one to give the model a role, rules and, if you want, a template its output must follow</p>
+                </div>
+            ) : (
+                <div className="set-prompts">
+                    {list.map((prompt) => {
+                        const tpl = prompt.template && prompt.template.code ? prompt.template : null;
+                        const inside = !tpl && looksLikePage(prompt.content);
+                        const active = selectedId === prompt.id;
+                        return (
+                            <div key={prompt.id} className={`set-prompt-row ${active ? 'is-active' : ''}`}>
+                                <button type="button" className="set-prompt-main" aria-pressed={active} onClick={() => onSelect(prompt.id)}>
+                                    <span className="set-prompt-head">
+                                        <span className="set-prompt-name">{prompt.name || prompt.id}</span>
+                                        {active && <span className="set-pill">Active</span>}
+                                        {tpl && (
+                                            <span className="set-pill tpl-pill" title={tpl.summary || 'A template is attached'}>
+                                                <FileCode2 />{KIND_LABEL[tpl.kind] || 'Template'}{tpl.strict !== false || tpl.mode === 'data' ? ' · exact' : ''}
+                                            </span>
+                                        )}
+                                        {inside && <span className="set-pill tpl-pill is-muted" title="An HTML template sits inside the instructions. Edit the prompt to move it to the Template slot.">template in the text</span>}
+                                    </span>
+                                    {prompt.content && <span className="set-prompt-preview">{prompt.content.substring(0, 160)}</span>}
+                                </button>
+                                <div className="set-prompt-actions">
+                                    <button type="button" onClick={() => setEditing(prompt)} className="ui-icon-btn" title="Edit" aria-label={`Edit ${prompt.name || prompt.id}`}><Edit3 /></button>
+                                    <button type="button" onClick={() => onDelete(prompt.id)} className="ui-icon-btn is-danger" title="Delete" aria-label={`Delete ${prompt.name || prompt.id}`}><Trash2 /></button>
                                 </div>
-                                {prompt.content && <p className="set-prompt-preview">{prompt.content.substring(0, 80)}{prompt.content.length > 80 ? '…' : ''}</p>}
                             </div>
-                            <div className="set-prompt-actions flex items-center gap-0.5 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity ml-2" style={{ marginTop: -2 }}>
-                                <button onClick={() => setEditing(prompt)} className="ui-icon-btn" title="Edit" aria-label={`Edit ${prompt.name || prompt.id}`}><Edit3 /></button>
-                                <button onClick={() => onDelete(prompt.id)} className="ui-icon-btn is-danger" title="Delete" aria-label={`Delete ${prompt.name || prompt.id}`}><Trash2 /></button>
-                            </div>
-                        </div>
-                    );
-                })}
-            </div>
+                        );
+                    })}
+                </div>
+            )}
         </>
     );
 }

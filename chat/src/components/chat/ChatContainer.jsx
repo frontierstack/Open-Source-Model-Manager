@@ -3875,10 +3875,6 @@ export default function ChatContainer({
                 onDeleteSystemPrompt={handleDeleteSystemPrompt}
                 theme={theme}
                 onThemeChange={setTheme}
-                contextSize={selectedModelContextSize}
-                runningModels={combinedModels.filter(m => m.status === 'running').map(m => m.name)}
-                activeConversationId={activeConversationId}
-                activeConversationTitle={conversations.find(c => c.id === activeConversationId)?.title || ''}
             />}
         </div>
     );
