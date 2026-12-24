@@ -126,23 +126,29 @@ function fitWidth() {
     const short = Math.min(window.screen.width, window.screen.height);
     const long = Math.max(window.screen.width, window.screen.height);
     const layout = window.innerWidth;
-    // The browser's own scale tells the real width exactly; before the first
+    // Nobody is pinching while the whole width is visible: that scale is the
+    // browser's own, and it tells the real width exactly. Before the first
     // paint it is not known yet, and the screen's width stands in for it.
-    const shrunk = vv && vv.scale < 0.97 && vv.width >= layout - 3;
+    const whole = vv && vv.width >= layout - 3;
+    if (whole) restScale = vv.scale;
+    const shrunk = whole && vv.scale < 0.97;
     const real = shrunk ? vv.width * vv.scale : (is('(orientation: portrait)') ? short : long);
-    const next = short < 600 && layout / real > 1.1 ? layout / real : 1;
-    restScale = next > 1 && shrunk ? vv.scale : 1;
-    if (Math.abs(next - zoom) < 0.01 && next === 1) return;
+    // Every browser uses about 980px for this. A page that is only a little
+    // wider than the screen was zoomed out by its reader: leave that alone.
+    const next = short < 600 && layout >= 800 && layout / real > 1.1 ? layout / real : 1;
+    const w = Math.round(layout / next);
+    const h = Math.round(window.innerHeight / next);
+    if (next === 1 && zoom === 1) return;
+    if (Math.abs(next - zoom) < 0.005 && w === realW && h === realH) return;
     const was = zoom;
     zoom = next;
-    realW = Math.round(layout / zoom);
-    realH = Math.round(window.innerHeight / zoom);
-    if (was === 1 && zoom > 1) startFitting();
-    if (was > 1 && zoom === 1) stopFitting();
+    realW = w;
+    realH = h;
+    if (was === 1) startFitting();
     root.style.zoom = zoom > 1 ? String(zoom) : '';
     root.classList.toggle('desktop-site', zoom > 1);
-    if (zoom > 1) retargetAll();
-    else if (was > 1) { realW = layout; realH = window.innerHeight; retargetAll(); }
+    retargetAll();
+    if (zoom === 1) stopFitting();
     [...watched].forEach((q) => q.check());
 }
 
