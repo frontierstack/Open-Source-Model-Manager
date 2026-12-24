@@ -5217,8 +5217,9 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
    ignored, which is why the first version rendered every line at 15px).
    No inner scroll boxes: the step list opens inline, the step strip scrolls
    sideways only. */
-.bagent { --fs: 12.5px; position: relative; border: 1px solid var(--border-primary); border-radius: 12px; overflow: hidden; background: var(--bg-secondary); margin: 2px 0 8px; min-width: 0; }
-.bagent-live-wrap { margin: 8px 0 12px; max-width: 760px; min-width: 0; }
+/* A window inside the reply, not a page of its own: the picture opens full size on a click. */
+.bagent { --fs: 12.5px; position: relative; max-width: 480px; border: 1px solid var(--border-primary); border-radius: 12px; overflow: hidden; background: var(--bg-secondary); margin: 2px 0 8px; min-width: 0; }
+.bagent-live-wrap { margin: 8px 0 12px; min-width: 0; }
 .bagent-head { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px 9px; min-width: 0; }
 .bagent-icon { flex: none; width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in oklab, var(--accent-primary) 16%, transparent); color: var(--accent-primary); }
 .bagent-icon svg { width: 15px; height: 15px; }
@@ -5240,7 +5241,7 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .bagent-dots { display: inline-flex; gap: 4px; flex: none; }
 .bagent-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--border-primary); display: block; }
 .bagent-url { --fs: 11.5px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono, ui-monospace, monospace); color: var(--text-secondary); background: var(--bg-primary); border: 1px solid var(--border-primary); border-radius: 6px; padding: 1px 8px; line-height: 1.6; }
-.bagent-view { position: relative; width: 100%; max-height: min(400px, 40vh); background: var(--bg-primary); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.bagent-view { position: relative; width: 100%; max-height: min(290px, 34vh); background: var(--bg-primary); overflow: hidden; display: flex; align-items: center; justify-content: center; }
 /* The shot box keeps the screenshot's own ratio inside a height-capped view,
    so click markers (percent of the viewport) land on the image, not the letterbox. */
 .bagent-shot { position: relative; display: block; height: 100%; width: auto; max-width: 100%; aspect-ratio: inherit; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
@@ -5411,6 +5412,7 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 
 /* Step detail + strip + report: consistent 12px gutters, hairline separators. */
 .bagent .bagent-detail { padding: 10px 12px 2px; }
+.bagent:not(.is-running) .bagent-detail > .is-empty { display: none; }
 .bagent .bagent-detail-action { color: var(--ink); }
 .bagent .bagent-n { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink-2); }
 .bagent .bagent-note, .bagent .bagent-page { color: var(--ink-3); }
@@ -5656,7 +5658,7 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
            .composer-queue        follow-ups the running reply has not read yet
            .composer-box          the rounded container
              .composer-files      pictures and files
-             .composer-text       the text field, grows line by line
+             .composer-text       the text field: two lines, then it grows line by line
              .composer-bottom-row .composer-left: attach, persona
                                   .composer-right: context, model, effort, stop, send
 
@@ -5668,8 +5670,8 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 /* ── Where it sits ─────────────────────────────────────────────────────── */
 .chat-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .input-area { flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
-.chat-empty-stage { align-items: center; justify-content: center; padding: 0 16px 8vh; }
-.chat-empty-composer { width: 100%; max-width: 672px; }
+.chat-empty-stage { align-items: center; justify-content: center; padding: 0 0 8vh; }
+.chat-empty-composer { width: 100%; }
 
 /* Never wider than this, in no theme and no layout: the user asked for a
    compact, centred box. */
@@ -5709,7 +5711,8 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
    free inside a text field. */
 .composer-text {
     display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-    max-height: calc(var(--c-line) * 9 + 20px); padding-top: 12px; /* scrolled text ends below the border */
+    min-height: calc(var(--c-line) * 2 + 20px); max-height: calc(var(--c-line) * 9 + 20px);
+    padding-top: 12px; /* scrolled text ends below the border */
     margin-right: 6px; /* the scrollbar stays clear of the round corner */
     font-size: 15px; line-height: var(--c-line);
 }
@@ -5943,7 +5946,8 @@ button.composer-file-open { cursor: pointer; }
     .kb-open .input-area, .kb-open .chat-empty-composer { padding-bottom: 0; }
     .kb-open .composer-wrapper { padding: 4px 10px 6px; }
 
-    .composer-text { max-height: calc(var(--app-h, 100vh) * .4); padding-top: 10px; }
+    /* Two lines, a little less when the keyboard leaves hardly any room. */
+    .composer-text { min-height: min(calc(var(--c-line) * 2 + 17px), calc(var(--app-h, 100vh) * .2)); max-height: calc(var(--app-h, 100vh) * .4); padding-top: 10px; }
     .composer-text, body.font-size-small .composer-text { --c-line: 24px; font-size: 16px; }
     body.font-size-large .composer-text { --c-line: 26px; font-size: 17.5px; }
     .composer-text::after, .chat-composer-textarea { padding: 2px 10px 5px 16px; }
@@ -5987,7 +5991,7 @@ button.composer-file-open { cursor: pointer; }
     .composer-bottom-row { display: contents; }
     .composer-left { grid-area: left; padding: var(--c-pad) 0 var(--c-pad) var(--c-pad); }
     .composer-right { grid-area: right; padding: var(--c-pad) var(--c-pad) var(--c-pad) 0; }
-    .composer-text { grid-area: text; margin-right: 0; padding-top: 8px; }
+    .composer-text { grid-area: text; min-height: 0; margin-right: 0; padding-top: 8px; }
     .composer-text::after, .chat-composer-textarea { padding: 2px 8px 10px; }
     .composer-text::after { padding-right: 16px; }
     .composer-files { grid-area: files; }
@@ -6569,7 +6573,7 @@ body.font-size-large { --read: 17px; }
 [data-layout="document"] :is(.convo-head, .msg-ask, .msg-meta, .message-actions-row, .streaming-status-chip) { width: 100%; max-width: var(--text); margin-left: auto; margin-right: auto; }
 [data-layout="document"] .message-assistant > :not(.markdown-content) { width: 100%; max-width: var(--text); margin-left: auto; margin-right: auto; }
 [data-layout="document"] .markdown-content > * { margin-left: auto; margin-right: auto; }
-[data-layout="document"] .message-assistant > :is(.msg-figures, .bagent-live-wrap) { max-width: 100%; }
+[data-layout="document"] .message-assistant > .msg-figures { max-width: 100%; }
 [data-layout="document"] .msg-ask { align-items: stretch; padding-top: 46px; border-top: 1px solid var(--line); }
 [data-layout="document"] .message-user { max-width: 100%; padding: 0; border: 0; border-radius: 0; }
 [data-layout="document"] .message-user[data-length="short"] { --read-scale: 1.6; --read-line: 1.28; font-weight: 680; letter-spacing: -.018em; }
@@ -7203,7 +7207,7 @@ button.bagent-head { width: 100%; border: 0; background: none; color: inherit; f
     .artifact-card .ui-icon-btn svg { width: 19px; height: 19px; }
 
     /* ── Browser agent ── */
-    .bagent-live-wrap { max-width: none; }
+    .bagent { max-width: none; }
     .bagent-live-wrap .bagent, .msg-notes-browser .bagent { border-radius: 14px; box-shadow: none; }
     .bagent .bagent-head { display: grid; grid-template-columns: 32px minmax(0, 1fr) 16px; align-items: start; gap: 1px 10px; padding: 11px 12px; }
     .bagent .bagent-head:hover { background: none; }
@@ -7223,19 +7227,18 @@ button.bagent-head { width: 100%; border: 0; background: none; color: inherit; f
     .bagent-dots { display: none; }
     .bagent .bagent-bar { padding: 6px 8px; }
     .bagent .bagent-url { padding: 3px 11px; font-size: 12.5px; --fs: 12.5px; }
-    .bagent .bagent-view { max-height: calc(var(--app-h, 100vh) * .42); }
+    .bagent .bagent-view { max-height: max(130px, calc(var(--app-h, 100vh) * .28)); }
     .bagent-nav { width: 32px; height: 32px; }
     .bagent-nav::before { content: ''; position: absolute; inset: -7px; }
     .bagent-nav svg { width: 18px; height: 18px; }
     .bagent-live, .bagent-badge { padding: 3px 10px; font-size: 12px; --fs: 12px; }
     .bagent .bagent-detail { padding: 11px 12px 2px; }
     .bagent-detail-line { gap: 9px; }
-    .bagent .bagent-detail-action { -webkit-line-clamp: 3; font-size: 14px; --fs: 14px; }
+    .bagent .bagent-detail-action { font-size: 14px; --fs: 14px; }
     .bagent-n { min-width: 21px; height: 20px; font-size: 12px; --fs: 12px; }
     .bagent-at { font-size: 12.5px; --fs: 12.5px; color: var(--quiet); }
     .bagent-note, .bagent-errline { margin-left: 30px; font-size: 13.5px; --fs: 13.5px; }
     .bagent-page { margin-left: 30px; font-size: 13px; --fs: 13px; }
-    .bagent:not(.is-running) .bagent-detail > .is-empty { display: none; }
     .bagent .bagent-note, .bagent .bagent-page { color: var(--quiet); }
     .bagent-code { margin-left: 30px; }
     .bagent-code summary { position: relative; padding: 6px 0; font-size: 13px; --fs: 13px; color: var(--quiet); }
@@ -7320,6 +7323,7 @@ button.bagent-head { width: 100%; border: 0; background: none; color: inherit; f
     .media-grid.is-videos.is-one, .media-inline { max-width: 460px; }
     .is-one > .artifact-image, .is-one > .artifact-image img { width: auto; }
     .markdown-content .md-img { width: auto; }
+    .bagent { max-width: 480px; }
     .bagent-lightbox .bagent-view { max-height: calc(var(--app-h, 100vh) - 108px); }
     .bagent-lightbox-bar, .bagent-lightbox-nav { padding: 6px 14px; }
 }
@@ -8092,7 +8096,7 @@ textarea.set-input.tpl-code { max-height: 360px; overflow: auto; font-family: va
     .bagent-lightbox-title { font-size: 15px; font-weight: 600; }
     .bagent-lightbox-bar a { padding: 12px 4px; font-size: 13.5px; }
     .bagent-lightbox-bar button { width: 36px; height: 36px; padding: 0; border-radius: 50%; background: color-mix(in oklab, var(--ink) 8%, transparent); }
-    .bagent-lightbox .bagent-view { flex: 1; min-height: 0; max-height: none; }
+    .bagent-lightbox .bagent-view { flex: 0 1 auto; min-height: 0; max-height: none; margin: auto 0; } /* its own shape, in the middle: never stretched */
     .bagent-lightbox-nav button { height: 36px; padding: 0 14px; border-radius: 10px; font-size: 13.5px; }
     .bagent-lightbox-url { font-size: 12px; }
 }
