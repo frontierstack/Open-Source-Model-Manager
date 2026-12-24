@@ -1,195 +1,30 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { X, Eye, Code, RefreshCw, Download, Share2, FileText, Maximize2, Minimize2, Play, Square, Loader2, AlertCircle, Copy, Check } from 'lucide-react';
-import { usePhone, useOverlay } from '../../utils/overlay';
+import React, { useState, useEffect } from 'react';
+import { X, Eye, Code, Download, Share2, FileText, Maximize2, Minimize2 } from 'lucide-react';
+import { usePhone } from '../../utils/overlay';
+import { pageZoom } from '../../utils/viewport';
+import { downloadArtifact, extractArtifacts, fmtBytes, fmtWhen, langFromName } from '../../utils/artifacts';
+import { hasText, useArtifact } from './useArtifact';
+import ArtifactsPage from './ArtifactsPage';
 import CodeBlock from './CodeBlock';
-import { injectSandboxPreview } from '../../utils/sandboxPreview';
-import { codeFromToolCall, languageForTool, PREVIEWABLE_LANGS } from '../../utils/toolCodeArtifacts';
+import HtmlFrame, { canFrame } from './HtmlFrame';
+import RunnablePreview from './RunnablePreview';
+
+export { extractArtifacts, langFromName };
 
 /**
- * ArtifactsPanel — right-rail panel with Preview / Source / Diff tabs.
- *
- * Artifacts come from two places:
- *   - Fenced code blocks (```lang\n...\n```) in assistant prose
- *     → kind='code', source is the raw code
- *   - Tool-call artifacts (files written by create_file / run_python /
- *     make_downloadable etc., emitted via _artifacts on the tool result)
- *     → kind='file', `url` points at /api/tool-artifacts/<runId>/<name>
- *     so the Preview tab can iframe HTML, render images inline, and the
- *     Source tab can fetch the bytes for code-style files. This closes
- *     the gap where a model that wrote an .html via create_file produced
- *     no side-panel artifact at all.
+ * Pages, documents and files of the chat: a panel at the side (docked, or a
+ * window that can be dragged around), and on a phone a page of its own.
  */
-const FILE_LANG_BY_EXT = {
-    html: 'html', htm: 'html', xhtml: 'html',
-    js: 'javascript', mjs: 'javascript', cjs: 'javascript',
-    ts: 'typescript', tsx: 'typescript',
-    jsx: 'javascript',
-    css: 'css', scss: 'scss', less: 'less',
-    json: 'json', md: 'markdown', txt: 'text', csv: 'csv', tsv: 'tsv',
-    py: 'python', rb: 'ruby', go: 'go', rs: 'rust',
-    java: 'java', kt: 'kotlin', swift: 'swift',
-    sh: 'bash', bash: 'bash', zsh: 'bash',
-    yaml: 'yaml', yml: 'yaml', toml: 'toml', ini: 'ini',
-    xml: 'xml', svg: 'xml',
-    png: 'image', jpg: 'image', jpeg: 'image', gif: 'image', webp: 'image', bmp: 'image',
-    pdf: 'pdf', zip: 'archive', tar: 'archive', gz: 'archive',
-    // Office files and databases: the panel used to print their raw bytes.
-    xlsx: 'document', xls: 'document', docx: 'document', doc: 'document', pptx: 'document', ppt: 'document',
-    db: 'document', sqlite: 'document', '7z': 'archive', rar: 'archive', xz: 'archive', tgz: 'archive',
-    mp3: 'audio', wav: 'audio', mp4: 'video', webm: 'video',
-};
-export function langFromName(name) {
-    const ext = (name || '').toLowerCase().split('.').pop();
-    return FILE_LANG_BY_EXT[ext] || 'text';
+export default function ArtifactsPanel(props) {
+    return usePhone() ? <ArtifactsPage {...props} /> : <DockedPanel {...props} />;
 }
 
-// `startIndex` offsets the message index used to build artifact ids. The live
-// streaming message is extracted on its own (startIndex = committed length) so
-// per-token re-extraction stays cheap AND its id matches the id the same block
-// will get once it commits into `messages` at that index.
-export function extractArtifacts(messages = [], startIndex = 0) {
-    const artifacts = [];
-    messages.forEach((msg, i) => {
-        const msgIdx = startIndex + i;
-        if (msg.role !== 'assistant') return;
-        // Timestamp of the message this artifact came from — used in the list
-        // to show when each was produced and to flag the most recent one.
-        const createdAt = msg.timestamp || null;
-        // Fenced code blocks in prose ----------------------------------
-        const content = msg.content || '';
-        const fenceRegex = /```(\w+)?\s*(?:\[([^\]]+)\])?\n([\s\S]*?)```/g;
-        let match;
-        let blockIdx = 0;
-        while ((match = fenceRegex.exec(content)) !== null) {
-            const lang = match[1] || 'text';
-            const label = match[2] || '';
-            const source = match[3].trimEnd();
-            const firstLine = source.split('\n').find(l => l.trim().length > 0) || '';
-            const title = label
-                || (firstLine.length > 0 ? firstLine.slice(0, 60) : `${lang} snippet`);
-            artifacts.push({
-                id: `m${msgIdx}_b${blockIdx}`,
-                title,
-                language: lang,
-                source,
-                messageIdx: msgIdx,
-                createdAt,
-                kind: 'code',
-            });
-            blockIdx++;
-        }
+// Window size and drag distance as CSS lengths ("Desktop site" zooms the page).
+const winW = () => window.innerWidth / pageZoom();
+const winH = () => window.innerHeight / pageZoom();
 
-        // Streaming: capture a trailing UNCLOSED fenced block — code still being
-        // written THIS turn (the closed-fence regex above can't match it because
-        // there is no closing ```). This makes the in-progress code show LIVE in
-        // the Artifacts panel as it streams. When the block finally closes, the
-        // regex above matches it instead (same id, same blockIdx position), so
-        // the artifact transitions seamlessly from streaming to final.
-        const tail = content.slice(fenceRegex.lastIndex);
-        const openFence = /```([A-Za-z0-9_+#.-]*)[^\n]*\n([\s\S]*)$/.exec(tail);
-        if (openFence && tail.indexOf('```', openFence.index + 3) === -1) {
-            const lang = openFence[1] || 'text';
-            const source = openFence[2].trimEnd();
-            if (source.trim().length > 0) {
-                const firstLine = source.split('\n').find(l => l.trim().length > 0) || '';
-                artifacts.push({
-                    id: `m${msgIdx}_b${blockIdx}`,
-                    title: firstLine.length > 0 ? firstLine.slice(0, 60) : `${lang} snippet`,
-                    language: lang,
-                    source,
-                    messageIdx: msgIdx,
-                    createdAt,
-                    kind: 'code',
-                    streaming: true,
-                });
-                blockIdx++;
-            }
-        }
-
-        // Tool-call artifacts (files written by skills) ----------------
-        const tcalls = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
-        tcalls.forEach((tc, tcIdx) => {
-            const arts = Array.isArray(tc?.artifacts) ? tc.artifacts : [];
-            arts.forEach((a, aIdx) => {
-                if (!a || typeof a !== 'object' || !a.url || !a.name) return;
-                const lang = langFromName(a.name);
-                artifacts.push({
-                    id: `m${msgIdx}_t${tcIdx}_a${aIdx}`,
-                    title: a.name,
-                    language: lang,
-                    // Empty `source` until we fetch it on demand. CodeBlock
-                    // and the line-count footer fall back gracefully on ''.
-                    source: '',
-                    url: a.url,
-                    fileSize: typeof a.size === 'number' ? a.size : undefined,
-                    fileName: a.name,
-                    messageIdx: msgIdx,
-                    createdAt,
-                    kind: 'file',
-                });
-            });
-        });
-
-        // Code written THROUGH a tool call (create_file / run_python …) ----
-        // The source lives in the call's arguments, not in a prose fence, so
-        // it never reached this panel unless the write happened to land under
-        // artifacts/ (and then only as a file to fetch). Surface it as a code
-        // artifact — same id the live draft used while it streamed, so the
-        // panel transitions seamlessly. Skipped when the same file already
-        // surfaced as a downloadable file artifact above.
-        tcalls.forEach((tc, tcIdx) => {
-            const c = codeFromToolCall(tc);
-            if (!c) return;
-            const base = (c.filePath || '').split('/').pop();
-            const arts = Array.isArray(tc?.artifacts) ? tc.artifacts : [];
-            if (base && arts.some(a => a && a.name === base)) return;
-            artifacts.push({
-                id: `m${msgIdx}_tc${tcIdx}_src`,
-                title: base || `${tc.name} source`,
-                language: languageForTool(tc.name, c.filePath, langFromName),
-                source: c.source,
-                messageIdx: msgIdx,
-                createdAt,
-                kind: 'code',
-            });
-        });
-    });
-    // Delivered files always; code only when it is something to preview (a
-    // page, a diagram, a document). A script shown in the reply stays in the
-    // reply as a code block.
-    return artifacts.filter(a => a.kind !== 'code' || PREVIEWABLE_LANGS.has(String(a.language || '').toLowerCase()));
-}
-
-function fmtBytes(b) {
-    if (typeof b !== 'number' || !Number.isFinite(b) || b < 0) return '';
-    if (b < 1024) return `${b} B`;
-    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-    return `${(b / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-// Compact "when" label for an artifact: "just now" / "5m ago" / "2h ago" for
-// recent items, falling back to an absolute date+time for older ones. Returns
-// '' when the source message had no usable timestamp.
-function fmtWhen(ts) {
-    if (!ts) return '';
-    const d = new Date(ts);
-    const t = d.getTime();
-    if (!Number.isFinite(t)) return '';
-    const diff = Date.now() - t;
-    if (diff < 0) return 'just now';
-    if (diff < 60_000) return 'just now';
-    if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
-    if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
-    return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-}
-
-export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
-    const [tab, setTab] = useState('preview');
-    // On a phone the panel is the whole screen: nothing to dock, detach or resize.
-    const phone = usePhone();
-    const panelRef = useRef(null);
-    useOverlay(!!open && phone, onClose, panelRef);
-    const [copied, setCopied] = useState(false);
+function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
+    const { active, tab, setTab, fileSource, copied, copy } = useArtifact(artifacts, activeId);
 
     // --- Resize (docked) + detach (floating window) ----------------------
     // Self-contained, no ChatContainer changes: docked mode overrides the
@@ -201,24 +36,23 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
         // Default roomier (640) so an HTML/app preview fits without being cut
         // off; cap generously (up to ~92% of the viewport) so the panel can
         // expand to fill the display when the user drags it wider.
-        const cap = Math.max(640, Math.round(window.innerWidth * 0.92));
+        const cap = Math.max(640, Math.round(winW() * 0.92));
         return Number.isFinite(v) ? Math.max(320, Math.min(v, cap)) : 640;
     });
-    const [detachedPref, setDetached] = useState(() => localStorage.getItem('artifactsPanelDetached') === '1');
-    const detached = detachedPref && !phone;
+    const [detached, setDetached] = useState(() => localStorage.getItem('artifactsPanelDetached') === '1');
     const [winPos, setWinPos] = useState(() => {
         try {
             const f = JSON.parse(localStorage.getItem('artifactsPanelFloat') || 'null');
             if (f && typeof f.x === 'number') return f;
         } catch (_) { /* ignore */ }
-        return { x: Math.max(40, window.innerWidth - 620), y: 96, w: 560, h: 640 };
+        return { x: Math.max(40, winW() - 620), y: 96, w: 560, h: 640 };
     });
     // While a drag is active we lay a transparent full-viewport overlay on
     // top so the preview <iframe> doesn't swallow the mousemove stream.
     const [dragging, setDragging] = useState(false);
 
     useEffect(() => { try { localStorage.setItem('artifactsPanelWidth', String(Math.round(docW))); } catch (_) {} }, [docW]);
-    useEffect(() => { try { localStorage.setItem('artifactsPanelDetached', detachedPref ? '1' : '0'); } catch (_) {} }, [detachedPref]);
+    useEffect(() => { try { localStorage.setItem('artifactsPanelDetached', detached ? '1' : '0'); } catch (_) {} }, [detached]);
     useEffect(() => { try { localStorage.setItem('artifactsPanelFloat', JSON.stringify(winPos)); } catch (_) {} }, [winPos]);
 
     // Generic pointer-drag: binds window listeners for one drag, restores
@@ -232,7 +66,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
         setDragging(true);
         document.body.style.userSelect = 'none';
         document.body.style.cursor = cursor || 'default';
-        const move = (ev) => onMove(ev.clientX - sx, ev.clientY - sy);
+        const move = (ev) => onMove((ev.clientX - sx) / pageZoom(), (ev.clientY - sy) / pageZoom());
         const up = () => {
             window.removeEventListener('mousemove', move);
             window.removeEventListener('mouseup', up);
@@ -244,85 +78,32 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
         window.addEventListener('mouseup', up);
     };
     const onDockResize = (e) => {
-        const startW = docW;
+        const startW = e.currentTarget.parentElement.offsetWidth;
         // Handle sits on the LEFT edge → dragging left (dx<0) widens.
         startDrag(e, (dx) => {
             // Let the panel expand to fill the display (leave a slim 120px of
             // chat). The old min(1200, innerWidth-260) cap kept wide app
             // previews cut off on big screens.
-            const w = Math.max(320, Math.min(startW - dx, window.innerWidth - 120));
+            const w = Math.max(320, Math.min(startW - dx, winW() - 120));
             setDocW(w);
         }, 'col-resize');
     };
     const onFloatMove = (e) => {
         const s = winPos;
         startDrag(e, (dx, dy) => {
-            const x = Math.max(0, Math.min(s.x + dx, window.innerWidth - 120));
-            const y = Math.max(0, Math.min(s.y + dy, window.innerHeight - 48));
+            const x = Math.max(0, Math.min(s.x + dx, winW() - 120));
+            const y = Math.max(0, Math.min(s.y + dy, winH() - 48));
             setWinPos(p => ({ ...p, x, y }));
         }, 'grabbing');
     };
     const onFloatResize = (e) => {
         const s = winPos;
         startDrag(e, (dx, dy) => {
-            const w = Math.max(360, Math.min(s.w + dx, window.innerWidth - s.x));
-            const h = Math.max(300, Math.min(s.h + dy, window.innerHeight - s.y));
+            const w = Math.max(360, Math.min(s.w + dx, winW() - s.x));
+            const h = Math.max(300, Math.min(s.h + dy, winH() - s.y));
             setWinPos(p => ({ ...p, w, h }));
         }, 'nwse-resize');
     };
-
-    const active = useMemo(() => {
-        if (!artifacts.length) return null;
-        return artifacts.find(a => a.id === activeId) || artifacts[artifacts.length - 1];
-    }, [artifacts, activeId]);
-
-    // While the active artifact is still STREAMING, show the Source tab so the
-    // user watches the code build; the moment it finishes, flip to Preview.
-    // Keyed on the streaming→done transition, so a manual tab click in between
-    // is respected until the next transition.
-    const prevStreamingRef = useRef(false);
-    useEffect(() => {
-        const streaming = !!active?.streaming;
-        if (streaming && !prevStreamingRef.current) {
-            setTab('source');
-        } else if (!streaming && prevStreamingRef.current) {
-            setTab('preview');
-        }
-        prevStreamingRef.current = streaming;
-    }, [active?.streaming]);
-
-    // Source fetch for file artifacts. The active artifact carries only
-    // a URL (the bytes live on the server); pull them on demand and
-    // memoise per artifact id so switching tabs / artifacts is cheap and
-    // refreshing the active artifact re-fetches.
-    const [fileSources, setFileSources] = useState({}); // { [id]: { text|null, error|null, loading } }
-    useEffect(() => {
-        if (!active || active.kind !== 'file' || !active.url) return;
-        // Don't refetch if already cached
-        if (fileSources[active.id] && !fileSources[active.id].loading) return;
-        // Skip binaries — Source tab shows a placeholder for image/pdf/archive.
-        const lang = active.language;
-        if (['image', 'pdf', 'archive', 'document', 'audio', 'video'].includes(lang)) return;
-        let cancelled = false;
-        setFileSources(prev => ({ ...prev, [active.id]: { text: null, error: null, loading: true } }));
-        fetch(active.url, { credentials: 'include' })
-            .then(r => r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`)))
-            .then(text => {
-                if (cancelled) return;
-                setFileSources(prev => ({
-                    ...prev,
-                    [active.id]: { text: text.slice(0, 500_000), error: null, loading: false },
-                }));
-            })
-            .catch(err => {
-                if (cancelled) return;
-                setFileSources(prev => ({
-                    ...prev,
-                    [active.id]: { text: null, error: err.message || 'Fetch failed', loading: false },
-                }));
-            });
-        return () => { cancelled = true; };
-    }, [active?.id, active?.url, active?.kind, active?.language]);
 
     if (!open) return null;
 
@@ -343,16 +124,15 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
             background: 'var(--bg-2)',
             display: 'flex', flexDirection: 'column',
         }
-        : { ...panel, position: 'relative', width: docW };
+        // Beside the sidebar the chat keeps 360px, unless the panel was dragged
+        // wider on purpose.
+        : { ...panel, position: 'relative', width: docW > 640 ? docW : `min(${docW}px, max(320px, 100vw - 628px))` };
     const header = {
         display: 'flex', alignItems: 'center', gap: 4,
         padding: '10px 10px 10px 16px',
         minHeight: 56,
         borderBottom: '1px solid var(--rule)',
     };
-    // Icon buttons share the .ui-icon-btn family (28px, 14px glyph); this
-    // object only carries the bits the class doesn't (link reset).
-    const iconBtn = { textDecoration: 'none' };
     const tabs = {
         display: 'flex', alignItems: 'center', gap: 2,
         padding: '0 10px',
@@ -382,44 +162,15 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
         borderTop: '1px solid var(--rule)',
         background: 'var(--bg-2)',
     };
-    const copyActive = async () => {
-        try {
-            let toCopy = active.source;
-            if (active.kind === 'file') {
-                const cached = fileSources[active.id];
-                toCopy = (cached && cached.text) || active.url || '';
-            }
-            await navigator.clipboard.writeText(toCopy);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-        } catch (e) { /* ignore */ }
-    };
-    const copyButton = (
-        <button className="ui-icon-btn" onClick={copyActive} aria-label={copied ? 'Copied' : 'Copy the source'}>
-            {copied ? <Check strokeWidth={2} /> : <Copy strokeWidth={1.75} />}
-        </button>
-    );
-
     return (
         <>
-            {/* Mobile overlay backdrop — taps close the panel */}
-            <div
-                className="md:hidden fixed inset-0 z-40"
-                style={{ background: 'color-mix(in oklab, var(--ink) 60%, transparent)', backdropFilter: 'blur(4px)' }}
-                onClick={onClose}
-            />
             {/* Drag overlay — keeps mousemove flowing over the preview iframe */}
             {dragging && (
                 <div style={{ position: 'fixed', inset: 0, zIndex: 200 }} />
             )}
-            <aside
-                ref={panelRef}
-                style={panelStyle}
-                className="artifacts-panel"
-                {...(phone ? { role: 'dialog', 'aria-modal': true, 'aria-label': 'Artifacts' } : {})}
-            >
+            <aside style={panelStyle} className="artifacts-panel">
             {/* Docked: left-edge resize handle */}
-            {!detached && !phone && (
+            {!detached && (
                 <div
                     onMouseDown={onDockResize}
                     title="Drag to resize"
@@ -429,12 +180,12 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                     }}
                 />
             )}
-            <div style={header} className="artifacts-head">
+            <div style={header}>
                 <div
                     style={{ flex: 1, minWidth: 0, cursor: detached ? 'move' : 'default' }}
                     onMouseDown={detached ? onFloatMove : undefined}
                 >
-                    <div className="artifacts-kicker" style={{
+                    <div style={{
                         fontSize: 10.5, '--fs': '10.5px', color: 'var(--ink-3)',
                         letterSpacing: '.06em', textTransform: 'uppercase', fontWeight: 600,
                     }}>
@@ -449,73 +200,29 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                     </div>
                 </div>
                 {active && (active.kind === 'file' && active.url ? (
-                    // fetch+blob path: the native <a download> works in most
-                    // browsers, but Chrome surfaces "Network issue" on the
-                    // background download request when the server URL is a
-                    // self-signed-cert HTTPS endpoint. Fetching into a blob
-                    // and triggering the save from a `blob:` URL routes
-                    // around that — bytes are in-memory + same-origin. The
-                    // <a href download> is kept on the element so right-
-                    // click → Save As still works as a fallback path.
+                    // The href is kept so "Save link as" still works.
                     <a
                         href={active.url + (active.url.includes('?') ? '&' : '?') + 'download=1'}
                         download={active.fileName || active.title}
                         title="Download"
                         aria-label={`Download ${active.title}`}
-                        onClick={(e) => {
-                            e.preventDefault();
-                            const dlUrl = active.url + (active.url.includes('?') ? '&' : '?') + 'download=1';
-                            const fname = active.fileName || active.title || 'download';
-                            (async () => {
-                                try {
-                                    const r = await fetch(dlUrl, { credentials: 'same-origin' });
-                                    if (!r.ok) throw new Error('HTTP ' + r.status);
-                                    const blob = await r.blob();
-                                    const blobUrl = URL.createObjectURL(blob);
-                                    const a = document.createElement('a');
-                                    a.href = blobUrl;
-                                    a.download = fname;
-                                    document.body.appendChild(a);
-                                    a.click();
-                                    document.body.removeChild(a);
-                                    setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
-                                } catch (_err) {
-                                    window.location.href = dlUrl;
-                                }
-                            })();
-                        }}
+                        onClick={(e) => { e.preventDefault(); downloadArtifact(active, active.fileName || active.title || 'download'); }}
                         className="ui-icon-btn"
-                        style={iconBtn}
+                        style={{ textDecoration: 'none' }}
                     >
                         <Download strokeWidth={1.75} />
                     </a>
                 ) : (
-                    // Code-block artifact: build a Blob from the captured
-                    // source. The blob URL is data-only and same-origin,
-                    // so the click chain doesn't trip download blockers.
                     <button
                         className="ui-icon-btn"
-                        onClick={() => {
-                            const blob = new Blob([active.source], { type: 'text/plain' });
-                            const url = URL.createObjectURL(blob);
-                            const a = document.createElement('a');
-                            a.href = url;
-                            a.download = `${active.title.replace(/[^a-z0-9.-]+/gi, '_')}.${active.language || 'txt'}`;
-                            document.body.appendChild(a);
-                            a.click();
-                            setTimeout(() => {
-                                document.body.removeChild(a);
-                                URL.revokeObjectURL(url);
-                            }, 0);
-                        }}
+                        onClick={() => downloadArtifact(active, `${active.title.replace(/[^a-z0-9.-]+/gi, '_')}.${active.language || 'txt'}`)}
                         title="Download"
                         aria-label={`Download ${active.title}`}
                     >
                         <Download strokeWidth={1.75} />
                     </button>
                 ))}
-                {active && phone && copyButton}
-                {!phone && <button
+                <button
                     className="ui-icon-btn"
                     onClick={() => setDetached(d => !d)}
                     title={detached ? 'Dock to side' : 'Detach — float anywhere'}
@@ -524,7 +231,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                     {detached
                         ? <Minimize2 strokeWidth={1.75} />
                         : <Maximize2 strokeWidth={1.75} />}
-                </button>}
+                </button>
                 <button
                     className="ui-icon-btn ui-icon-btn-lg"
                     onClick={onClose}
@@ -535,7 +242,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                 </button>
             </div>
 
-            <div style={tabs} className="artifacts-tabs">
+            <div style={tabs}>
                 <button style={tabBtn(tab === 'preview')} onClick={() => setTab('preview')}>
                     <Eye style={{ width: 13, height: 13 }} strokeWidth={1.75} />
                     <span>Preview</span>
@@ -548,7 +255,7 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                     <FileText style={{ width: 13, height: 13 }} strokeWidth={1.75} />
                     <span>All ({artifacts.length})</span>
                 </button>
-                <span style={version} className="artifacts-version">
+                <span style={version}>
                     {active
                         ? ((active.kind === 'file'
                             ? `${active.language || 'file'}${active.fileSize ? ' · ' + fmtBytes(active.fileSize) : ''}`
@@ -568,13 +275,13 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                 ) : !active ? (
                     <EmptyState />
                 ) : tab === 'preview' ? (
-                    <FilePreviewBody active={active} fileSource={fileSources[active.id]} />
+                    <FilePreviewBody active={active} fileSource={fileSource} />
                 ) : (
-                    <FileSourceBody active={active} fileSource={fileSources[active.id]} />
+                    <FileSourceBody active={active} fileSource={fileSource} />
                 )}
             </div>
 
-            {!phone && <div style={footer}>
+            <div style={footer}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <span style={{
                         width: 7, height: 7, borderRadius: '50%',
@@ -587,13 +294,13 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
                 {active && (
                     <button
                         className="ui-btn ui-btn-sm ui-btn-primary"
-                        onClick={copyActive}
+                        onClick={copy}
                     >
                         <Share2 strokeWidth={1.75} />
                         <span>{copied ? 'Copied' : 'Copy'}</span>
                     </button>
                 )}
-            </div>}
+            </div>
             {/* Detached: bottom-right resize grip */}
             {detached && (
                 <div
@@ -609,120 +316,6 @@ export default function ArtifactsPanel({ open, artifacts = [], activeId, onSelec
             )}
             </aside>
         </>
-    );
-}
-
-// Preview tab body. For code artifacts, renders the captured source via
-// CodeBlock (existing behavior). For file artifacts: HTML iframes live so
-// the user can interact with maps / dashboards / generated pages, images
-// render inline, and binary file types fall back to an "Open in new tab"
-// button. Text-based files (json, csv, md, py, js, ...) render their
-// fetched source through CodeBlock.
-// Run-in-panel for Python / Java artifacts. Posts to the same
-// /api/sandbox/run-code endpoint the inline code-block Run button uses, then
-// renders stdout / stderr and any image artifacts inline in the panel.
-function RunnablePreview({ code, language }) {
-    const serverLang = language === 'java' ? 'java' : 'python';
-    const [state, setState] = useState('idle'); // idle | running | done | error
-    const [output, setOutput] = useState(null);
-    const abortRef = useRef(null);
-
-    const run = async () => {
-        setState('running');
-        setOutput(null);
-        abortRef.current = new AbortController();
-        try {
-            const res = await fetch('/api/sandbox/run-code', {
-                method: 'POST',
-                credentials: 'include',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ language: serverLang, code, timeoutMs: 60_000 }),
-                signal: abortRef.current.signal,
-            });
-            const data = await res.json();
-            setState(!res.ok || data.success === false ? 'error' : 'done');
-            setOutput(data);
-        } catch (e) {
-            if (e.name === 'AbortError') { setState('idle'); setOutput(null); return; }
-            setState('error');
-            setOutput({ error: e.message });
-        } finally {
-            abortRef.current = null;
-        }
-    };
-    const stop = () => { if (abortRef.current) abortRef.current.abort(); };
-
-    const pre = {
-        margin: 0, padding: '10px 12px', fontFamily: 'var(--font-mono)',
-        fontSize: 12, '--fs': '12px', lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-        overflowX: 'auto',
-    };
-
-    return (
-        <div style={{ padding: '14px 16px 40px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-                <span style={{ fontSize: 11, '--fs': '11px', color: 'var(--ink-3)', fontFamily: 'var(--font-mono)' }}>
-                    {serverLang} · sandbox
-                </span>
-                {state === 'running' ? (
-                    <button className="ui-btn ui-btn-sm" style={{ background: 'color-mix(in oklab, var(--danger) 12%, transparent)', color: 'var(--danger)' }} onClick={stop}>
-                        <Square strokeWidth={2.5} /> Stop
-                    </button>
-                ) : (
-                    <button className="ui-btn ui-btn-sm ui-btn-primary" onClick={run}>
-                        <Play strokeWidth={2.5} /> Run
-                    </button>
-                )}
-            </div>
-
-            <CodeBlock code={code} language={language} isStreaming={false} />
-
-            {state === 'running' && (
-                <div style={{ marginTop: 10, display: 'inline-flex', alignItems: 'center', gap: 8, color: 'var(--ink-3)', fontSize: 12, '--fs': '12px' }}>
-                    <Loader2 style={{ width: 13, height: 13 }} className="animate-spin" /> executing in sandbox…
-                </div>
-            )}
-
-            {output && (state === 'done' || state === 'error') && (
-                <div style={{ marginTop: 12, border: '1px solid var(--rule)', borderRadius: 8, overflow: 'hidden' }}>
-                    <div style={{ padding: '6px 12px', background: 'var(--bg-2)', fontSize: 10.5, '--fs': '10.5px', color: 'var(--ink-3)', fontFamily: 'var(--font-mono)', display: 'flex', alignItems: 'center', gap: 6 }}>
-                        {state === 'error' && <AlertCircle style={{ width: 12, height: 12, color: 'var(--danger)' }} />}
-                        output
-                        {typeof output.durationMs === 'number' && (
-                            <span style={{ marginLeft: 'auto', color: 'var(--ink-4)' }}>{Math.round(output.durationMs)}ms</span>
-                        )}
-                    </div>
-                    {output.stdout && <pre style={{ ...pre, color: 'var(--ink-2)' }}>{output.stdout}</pre>}
-                    {output.stderr && <pre style={{ ...pre, color: 'var(--danger)', borderTop: '1px solid var(--rule)' }}>{output.stderr}</pre>}
-                    {output.error && !output.stdout && !output.stderr && (
-                        <pre style={{ ...pre, color: 'var(--danger)' }}>{output.error}</pre>
-                    )}
-                    {output.timedOut && (
-                        <div style={{ padding: '6px 12px', fontSize: 11, '--fs': '11px', color: 'var(--warning)', borderTop: '1px solid var(--rule)' }}>execution timed out</div>
-                    )}
-                    {Array.isArray(output.artifacts) && output.artifacts.length > 0 && (
-                        <div style={{ borderTop: '1px solid var(--rule)', padding: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
-                            {output.artifacts.map(a => {
-                                const isImage = /\.(png|jpe?g|gif|webp|svg)$/i.test(a.name);
-                                return (
-                                    <div key={a.runId + '/' + a.name} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                                        {isImage && (
-                                            <img src={a.url} alt={a.name} style={{ maxWidth: '100%', maxHeight: 320, borderRadius: 6, border: '1px solid var(--rule)', background: '#fff' }} />
-                                        )}
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 10.5, '--fs': '10.5px', color: 'var(--ink-3)', fontFamily: 'var(--font-mono)' }}>
-                                            <span>{a.name}</span>
-                                            <span style={{ color: 'var(--ink-4)' }}>{fmtBytes(a.size)}</span>
-                                            <a href={a.url} target="_blank" rel="noreferrer" download={a.name}
-                                               style={{ marginLeft: 'auto', color: 'var(--accent)', textDecoration: 'underline' }}>download</a>
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
-                </div>
-            )}
-        </div>
     );
 }
 
@@ -755,6 +348,9 @@ function useBlobPreviewUrl(active, enabled) {
     return blobUrl;
 }
 
+// Preview tab body: pages in a sandboxed frame, pictures inline, Python and
+// Java with a Run button, other text through CodeBlock, and a link for files
+// a browser cannot show.
 function FilePreviewBody({ active, fileSource }) {
     // Hook must run unconditionally (before the early returns below). Blob
     // preview only for PDF/audio — video stays on the direct URL so large
@@ -762,11 +358,7 @@ function FilePreviewBody({ active, fileSource }) {
     // download path is the panel-header button).
     const wantsBlobPreview = active.kind === 'file' && !!active.url && ['pdf', 'audio'].includes(active.language);
     const mediaBlobUrl = useBlobPreviewUrl(active, wantsBlobPreview);
-    // Runnable languages (Python / Java) get a Run button right in the
-    // Preview tab — executed server-side in the gVisor sandbox, with stdout
-    // and any image artifacts (matplotlib PNGs, etc.) rendered inline here.
-    const RUNNABLE = ['python', 'py', 'python3', 'java'];
-    if (RUNNABLE.includes(active.language)) {
+    if (['python', 'py', 'python3', 'java'].includes(active.language)) {
         if (active.kind === 'file') {
             if (fileSource?.loading) {
                 return <div style={{ padding: 24, color: 'var(--ink-3)', fontSize: 12, '--fs': '12px' }}>Loading…</div>;
@@ -779,65 +371,9 @@ function FilePreviewBody({ active, fileSource }) {
         return <RunnablePreview code={code} language={active.language} />;
     }
     const lang = active.language;
-    // HTML preview — render in a sandboxed iframe. This runs for BOTH a fenced
-    // ```html code block (kind='code', the markup lives inline in `source`) and
-    // a written file (kind='file', bytes fetched into fileSource). Previously a
-    // code artifact took an early `kind !== 'file'` return straight to CodeBlock
-    // below, so a generated page (e.g. the "Tower Game") showed as SOURCE in the
-    // Preview tab instead of actually rendering — only file artifacts reached
-    // this branch. The early code-artifact return now sits AFTER this, so HTML
-    // renders regardless of kind and other languages still fall through to it.
     if (lang === 'html' || lang === 'htm') {
-        // Sandboxed at an OPAQUE origin: deliberately NO allow-same-origin. The
-        // artifact is served from the app's own origin, so allow-scripts +
-        // allow-same-origin together would let model-generated code reach the
-        // parent app, its cookies and storage (the browser even warns it "can
-        // escape its sandboxing"). With an opaque origin the page's scripts run
-        // (button handlers, canvas, timers) but cannot touch the app — the real
-        // security boundary that makes the relaxed artifact CSP safe.
-        // `allow-downloads` lets Ctrl+S / right-click-save work (Chrome blocks
-        // it otherwise); `allow-popups-to-escape-sandbox` opens links externally
-        // with their own origin (Leaflet/Mapbox tiles).
-        const htmlSandbox = "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads";
-        // Prefer rendering the markup via srcDoc so we can inject an in-memory
-        // localStorage/sessionStorage shim (the opaque origin makes the real
-        // ones throw a SecurityError, crashing snippets that save state — e.g. a
-        // game's high score) plus a <base href> so the page's relative URLs
-        // still resolve against where it was served. Code artifacts have the
-        // text inline; file artifacts fetch it (capped at 500KB) — when a file
-        // is truncated or hasn't loaded yet we fall back to src=url so the full
-        // artifact still renders.
-        let usableText;
-        if (active.kind === 'file') {
-            const htmlText = fileSource && !fileSource.loading && !fileSource.error ? fileSource.text : null;
-            usableText = (htmlText != null && htmlText.length < 500_000) ? htmlText : null;
-        } else {
-            const src = active.source || '';
-            usableText = src.length < 500_000 ? src : null;
-        }
-        if (usableText != null) {
-            return (
-                <iframe
-                    title={active.title || 'preview'}
-                    sandbox={htmlSandbox}
-                    srcDoc={injectSandboxPreview(usableText, { baseHref: active.url })}
-                    style={{ width: '100%', height: '100%', border: 0, background: '#fff' }}
-                />
-            );
-        }
-        // File artifact too large to inline (or still loading) — point the
-        // iframe straight at the served bytes.
-        if (active.kind === 'file') {
-            return (
-                <iframe
-                    src={active.url}
-                    title={active.title || 'preview'}
-                    sandbox={htmlSandbox}
-                    style={{ width: '100%', height: '100%', border: 0, background: '#fff' }}
-                />
-            );
-        }
-        // Oversized inline code artifact — fall through to the source view below.
+        const text = active.kind === 'file' ? fileSource?.text : active.source;
+        if (canFrame({ text, url: active.url })) return <HtmlFrame title={active.title} text={text} url={active.url} />;
     }
     if (active.kind !== 'file') {
         return (
@@ -927,8 +463,7 @@ function FileSourceBody({ active, fileSource }) {
     if (active.kind !== 'file') {
         return <pre style={preStyle}>{active.source}</pre>;
     }
-    const lang = active.language;
-    if (['image', 'pdf', 'archive', 'document', 'audio', 'video'].includes(lang)) {
+    if (!hasText(active)) {
         return (
             <div style={{ padding: 24, color: 'var(--ink-3)', fontSize: 12.5, '--fs': '12.5px' }}>
                 Binary file — no source view. Use Preview or open in a new tab.

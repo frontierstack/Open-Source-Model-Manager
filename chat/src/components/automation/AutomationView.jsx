@@ -1,47 +1,43 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
     ReactFlow, ReactFlowProvider, Background, Controls, MiniMap,
-    useNodesState, useEdgesState, addEdge, useReactFlow,
+    useNodesState, useEdgesState, addEdge, useReactFlow, useStoreApi,
     BaseEdge, EdgeLabelRenderer, getBezierPath,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import './automation.css';
 import {
     ArrowLeft, Plus, Play, Square, Save, Trash2, Archive, ArchiveRestore,
-    Power, PowerOff, Copy, Check, ChevronDown, ChevronRight, History as HistoryIcon, X as CloseIcon, Download, Braces, Menu as MenuIcon,
-     Wand2, FlaskConical, RotateCcw,
-    LayoutGrid, Workflow, ListChecks, Boxes, Clock, Blocks, MoreHorizontal } from 'lucide-react';
+    Power, PowerOff, Copy, Check, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, History as HistoryIcon, X as CloseIcon, Download,
+    Wand2, FlaskConical, RotateCcw, CalendarDays,
+    LayoutGrid, Workflow, ListChecks, Boxes, Blocks } from 'lucide-react';
 import { useChatStore } from '../../stores/useChatStore';
 import { useConfirm } from '../ConfirmDialog';
 import Sheet from '../Sheet';
-import { useMediaQuery, useOverlay } from '../../utils/overlay';
-import AutomationNode, { iconFor, handlesFor, NodeDropContext, NodeToggleContext } from './AutomationNode';
+import PhonePage, { Segments } from '../PhonePage';
+import { TOUCH_QUERY, useMediaQuery, useOverlay, usePhone } from '../../utils/overlay';
+import { pageZoom } from '../../utils/viewport';
+import AutomationNode, { categoryOf, iconFor, handlesFor, NodeDropContext, NodeToggleContext } from './AutomationNode';
+import { CanvasDock, ConnectHint, FlowBar, FlowList, FlowTabs, PickPage, PickRows, RunCard, stepRow, useCanvasZoom } from './AutomationPhone';
 
 const nodeTypes = { automation: AutomationNode };
-
-// Same as the phone blocks in automation.css: up to 768px wide, or a phone on its side.
-const COMPACT_QUERY = '(max-width: 768px), (max-height: 500px) and (hover: none) and (pointer: coarse)';
-
-// Dropped inside a dialog's backdrop: on phones the back button and Escape
-// close that dialog, and focus stays inside it.
-function PhoneLayer({ onClose, open = true }) {
-    const compact = useMediaQuery(COMPACT_QUERY);
-    const root = useRef(null);
-    useOverlay(compact && open, onClose, root);
-    return <span hidden ref={(el) => { root.current = el && el.parentElement; }} />;
-}
 
 // Edges carry a hover-revealed "×" that removes the connection without touching
 // the nodes. The delete action comes from context so it uses the parent's
 // useEdgesState setter (controlled mode) and marks the graph dirty.
+// On a phone the line has to be tapped first: between two steps there is no
+// room for a "×" a finger can tell from their dots.
 const EdgeActionsContext = React.createContext(null);
 
-function DeletableEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, style }) {
+function DeletableEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, style, selected }) {
     const actions = React.useContext(EdgeActionsContext);
+    const phone = !!actions && actions.phone;
     const [edgePath, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+    const line = <BaseEdge id={id} path={edgePath} markerEnd={markerEnd} style={style} interactionWidth={phone ? 40 : 20} />;
+    if (phone && !selected) return line;
     return (
         <>
-            <BaseEdge id={id} path={edgePath} markerEnd={markerEnd} style={style} />
+            {line}
             <EdgeLabelRenderer>
                 <button
                     className="auto-edge-delete nodrag nopan"
@@ -49,7 +45,7 @@ function DeletableEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition,
                     title="Delete connection"
                     onClick={(e) => { e.stopPropagation(); if (actions) actions.deleteEdge(id); }}
                 >
-                    ×
+                    {phone ? <CloseIcon size={15} strokeWidth={2.2} /> : '×'}
                 </button>
             </EdgeLabelRenderer>
         </>
@@ -328,7 +324,8 @@ function captionForRole(role, label) {
 function FlowEditor({ showSnackbar, models }) {
     const setView = useChatStore(s => s.setView);
     const confirm = useConfirm();
-    const { screenToFlowPosition, fitView, setViewport } = useReactFlow();
+    const { screenToFlowPosition, fitView, setViewport, setCenter } = useReactFlow();
+    const flowStore = useStoreApi();
     const runningModels = useMemo(() => (models || []).filter(m => m.status === 'running'), [models]);
 
     const [automations, setAutomations] = useState([]);
@@ -390,24 +387,18 @@ function FlowEditor({ showSnackbar, models }) {
         return v >= 190 && v <= 520 ? v : 230;
     });
     useEffect(() => { try { localStorage.setItem('automationLeftWidth', String(leftWidth)); } catch (_) {} }, [leftWidth]);
-    // Mobile (<=768px): the fixed 3-column layout (left rail + canvas + right
-    // panel) can't fit, so it collapses to match the chat sidebar pattern — the
-    // left rail becomes a slide-out drawer (hamburger-toggled) and the config /
-    // history panel becomes a full-screen overlay. 768px is the app's `md`
-    // breakpoint (Tailwind `md:`, ChatSidebar's drawer cutover).
-    const isMobile = useMediaQuery(COMPACT_QUERY);
-    // Start the drawer open on mobile so the automations list is visible on
-    // first load (nothing is selected yet); it closes once one is picked.
-    const [leftDrawerOpen, setLeftDrawerOpen] = useState(() => typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia(COMPACT_QUERY).matches);
-    const [moreOpen, setMoreOpen] = useState(false); // phone: the toolbar's "more" sheet
-    const railRef = useRef(null);
-    useOverlay(isMobile && leftDrawerOpen && screen === 'builder', () => setLeftDrawerOpen(false), railRef);
+    // Phone: list, canvas and step settings are pages of their own instead of
+    // three columns, and the list takes the place of the dashboard.
+    const phone = usePhone();
+    const touch = useMediaQuery(TOUCH_QUERY);
+    const canvasZoom = useCanvasZoom();
+    const page = phone && screen === 'dashboard' ? 'builder' : screen;
     // Drag the right edge of the left rail (automations + palette) to widen it.
     const onLeftResizeStart = useCallback((e) => {
         e.preventDefault();
         const startX = e.clientX;
         const startW = leftWidth;
-        const onMove = (ev) => setLeftWidth(Math.min(520, Math.max(190, startW + (ev.clientX - startX))));
+        const onMove = (ev) => setLeftWidth(Math.min(520, Math.max(190, startW + (ev.clientX - startX) / pageZoom())));
         const onUp = () => {
             window.removeEventListener('mousemove', onMove);
             window.removeEventListener('mouseup', onUp);
@@ -422,7 +413,7 @@ function FlowEditor({ showSnackbar, models }) {
         e.preventDefault();
         const startX = e.clientX;
         const startW = panelWidth;
-        const onMove = (ev) => setPanelWidth(Math.min(760, Math.max(280, startW + (startX - ev.clientX))));
+        const onMove = (ev) => setPanelWidth(Math.min(760, Math.max(280, startW + (startX - ev.clientX) / pageZoom())));
         const onUp = () => {
             window.removeEventListener('mousemove', onMove);
             window.removeEventListener('mouseup', onUp);
@@ -439,6 +430,9 @@ function FlowEditor({ showSnackbar, models }) {
         const t = palette.find(p => p.kind === kind && !p.custom);
         return (t && t.label) || kind;
     }, [palette]);
+    // Many steps share the kind "tool": the tool says which one it is.
+    const stepType = (d) => (d.kind !== 'tool' ? labelFor(d.kind)
+        : palette.find(p => p.kind === 'tool' && !p.custom && (p.defaults.tool || '') === (d.tool || ''))?.label || d.tool);
 
     // ---- initial load: automations list + palette ----
     const loadAutomations = useCallback(async () => {
@@ -517,7 +511,6 @@ function FlowEditor({ showSnackbar, models }) {
             setRunResult(null);
             setWebhookUrl('');
             setNodeOutputs({});
-            setLeftDrawerOpen(false); // mobile: reveal the canvas after picking from the drawer
             addCountRef.current = n.length;
             if (animate === 'build' && n.length && animFnsRef.current.animateConstruction) {
                 // role map: every node is freshly added in a from-scratch build.
@@ -570,6 +563,21 @@ function FlowEditor({ showSnackbar, models }) {
         setAssistantPrompt('');
     }, [setNodes, setEdges]);
 
+    // Phone: opening something else replaces the canvas, so unsaved changes are
+    // asked about first. (On a computer the Save button stays in view.)
+    const mayLeave = useCallback(async () => !phone || !dirty || confirm({
+        title: 'Discard your changes?',
+        message: `“${name || 'Untitled'}” has changes that are not saved.`,
+        confirmText: 'Discard', cancelText: 'Keep editing', variant: 'danger',
+    }), [phone, dirty, name, confirm]);
+    const leaveFlow = useCallback(async () => { if (await mayLeave()) backToList(); }, [mayLeave, backToList]);
+    // The phone's back button: canvas, then list, then the chat.
+    useOverlay(phone && touch, () => {
+        if (page !== 'builder') setScreen('builder');
+        else if (selected) leaveFlow();
+        else setView('chat');
+    }, null);
+
     // ---- AI Assistant (Build + Edit in one roomy modal) ----
     // One modal serves both flows: Build a new automation from a description, or
     // Edit the open one. A wide composer + a readable result view (NL summary,
@@ -599,8 +607,12 @@ function FlowEditor({ showSnackbar, models }) {
         setBuildResult(null);
         setEditResult(null);
     }, [assistantBusy]);
-    // Reset the assistant's pending result when the open automation changes.
-    useEffect(() => { setEditResult(null); setBuildResult(null); }, [selected && selected.id]);
+    // Reset the assistant's pending result when the open automation changes. The
+    // one just built keeps its result: its summary comes next.
+    useEffect(() => {
+        setEditResult(null);
+        setBuildResult(r => (r && selected && r.id === selected.id ? r : null));
+    }, [selected && selected.id]);
 
     const buildAutomation = useCallback(async () => {
         const p = assistantPrompt.trim();
@@ -624,10 +636,10 @@ function FlowEditor({ showSnackbar, models }) {
                 testReport: data.testReport || null,
                 nodeCount: Array.isArray(data.nodes) ? data.nodes.length : 0,
             });
-            notify('Built with LLM — review the summary, then watch it assemble', 'success');
+            if (!phone) notify('Built with LLM — review the summary, then watch it assemble', 'success');
         } catch (err) { notify(err.message, 'error'); }
         finally { setAssistantBusy(false); }
-    }, [assistantPrompt, assistantBusy, assistantTest, loadAutomations, selectAutomation]);
+    }, [phone, assistantPrompt, assistantBusy, assistantTest, loadAutomations, selectAutomation]);
 
     // Close the modal and play the construction time-lapse on the board.
     const watchBuild = useCallback(() => {
@@ -778,7 +790,7 @@ function FlowEditor({ showSnackbar, models }) {
         setEdges(es => es.filter(e => e.id !== id));
         setDirty(true);
     }, [setEdges]);
-    const edgeActions = useMemo(() => ({ deleteEdge }), [deleteEdge]);
+    const edgeActions = useMemo(() => ({ deleteEdge, phone }), [deleteEdge, phone]);
 
     const addFromPalette = useCallback((item, dropPos) => {
         const id = uid('node');
@@ -790,9 +802,17 @@ function FlowEditor({ showSnackbar, models }) {
         }));
         setSelectedNodeId(id);
         setDirty(true);
-        setLeftDrawerOpen(false); // mobile: close the drawer so the new node + its config are visible
         return id;
     }, [setNodes]);
+
+    // From the runs and the library: open this automation, unless it is the one
+    // on the canvas already (loading it again would drop its unsaved changes).
+    const openFlow = useCallback(async (id) => {
+        if (phone && selected && selected.id === id) return true;
+        if (!(await mayLeave())) return false;
+        await selectAutomation(id);
+        return true;
+    }, [phone, selected, mayLeave, selectAutomation]);
 
     // Phone: "Add step" puts the new step after the last one and connects it,
     // because dragging a line between two handles with a finger is fiddly.
@@ -801,29 +821,36 @@ function FlowEditor({ showSnackbar, models }) {
         const tail = open.reduce((best, n) => (!best || n.position.x > best.position.x ? n : best), null);
         const target = handlesFor(item.kind, item.defaults || {}).targets[0];
         const right = nodes.reduce((m, n) => Math.max(m, n.position.x), -240);
-        const id = addFromPalette(item, tail && target
-            ? { x: tail.position.x + 280, y: tail.position.y }
-            : { x: right + 280, y: 110 });
+        const at = tail && target ? { x: tail.position.x + 280, y: tail.position.y } : { x: right + 280, y: 110 };
+        const id = addFromPalette(item, at);
+        setCenter(at.x + 105, at.y + 60, { zoom: canvasZoom }); // where the user looks after its settings are closed
         if (tail && target) {
             const sources = handlesFor(tail.data.kind, tail.data).sources;
             onConnect({ source: tail.id, sourceHandle: sources[0], target: id, targetHandle: target });
         }
-    }, [nodes, edges, addFromPalette, onConnect]);
+    }, [nodes, edges, addFromPalette, onConnect, setCenter, canvasZoom]);
+    // A step picked in the library joins once its automation is on the canvas.
+    const [queuedStep, setQueuedStep] = useState(null);
+    useEffect(() => {
+        if (!queuedStep) return;
+        setQueuedStep(null);
+        addStep(queuedStep);
+    }, [queuedStep, addStep]);
 
     // Phone: fitting a whole workflow into 390px makes the steps unreadable, so
-    // it opens at the first step; the fit button still shows all of it.
+    // it opens at the first step; "Show all steps" still shows all of it.
+    const showStart = useCallback((list, duration) => {
+        const first = list.find(n => String(n.data.kind || '').startsWith('trigger.')) || list[0];
+        if (first) setViewport({ x: (20 - first.position.x) * canvasZoom, y: (84 - first.position.y) * canvasZoom, zoom: canvasZoom }, { duration });
+    }, [setViewport, canvasZoom]);
     const framedRef = useRef(null);
     useEffect(() => {
-        if (!selected || screen !== 'builder') { framedRef.current = null; return undefined; }
-        if (!isMobile || !nodes.length || framedRef.current === selected.id) return undefined;
-        const t = setTimeout(() => {
-            framedRef.current = selected.id;
-            const first = nodes.find(n => String(n.data.kind || '').startsWith('trigger.')) || nodes[0];
-            const zoom = 0.9;
-            setViewport({ x: 20 - first.position.x * zoom, y: 110 - first.position.y * zoom, zoom });
-        }, 60);
+        if (!phone || !selected || page !== 'builder') { framedRef.current = null; return undefined; }
+        const view = `${selected.id} ${canvasZoom}`;
+        if (!nodes.length || framedRef.current === view) return undefined;
+        const t = setTimeout(() => { framedRef.current = view; showStart(nodes); }, 60);
         return () => clearTimeout(t);
-    }, [selected, screen, isMobile, nodes, setViewport]);
+    }, [selected, page, phone, nodes, canvasZoom, showStart]);
 
     // Drag-and-drop from the palette onto the canvas.
     const onPaletteDragStart = useCallback((e, item) => {
@@ -893,16 +920,16 @@ function FlowEditor({ showSnackbar, models }) {
         } catch (err) { notify(err.message, 'error'); return null; }
     }, [selected, nodes, edges, name, loadAutomations]);
 
-    const toggleFlag = useCallback(async (field) => {
-        if (!selected) return;
+    const toggleFlag = useCallback(async (field, flow = selected) => {
+        if (!flow) return;
         try {
-            const res = await fetch(`/api/automations/${selected.id}/${field === 'enabled' ? 'enable' : 'archive'}`, {
+            const res = await fetch(`/api/automations/${flow.id}/${field === 'enabled' ? 'enable' : 'archive'}`, {
                 method: 'POST', credentials: 'include',
                 headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
             });
             if (!res.ok) throw new Error('Update failed');
             const wf = await res.json();
-            setSelected(wf);
+            if (selected && selected.id === flow.id) setSelected(wf);
             loadAutomations();
         } catch (err) { notify(err.message, 'error'); }
     }, [selected, loadAutomations]);
@@ -917,11 +944,14 @@ function FlowEditor({ showSnackbar, models }) {
         try {
             const res = await fetch(`/api/automations/${id}`, { method: 'DELETE', credentials: 'include' });
             if (!res.ok) throw new Error('Delete failed');
-            if (selected && selected.id === id) { setSelected(null); setNodes([]); setEdges([]); }
+            if (selected && selected.id === id) {
+                if (phone) backToList();
+                else { setSelected(null); setNodes([]); setEdges([]); }
+            }
             notify('Automation deleted');
             loadAutomations();
         } catch (err) { notify(err.message, 'error'); }
-    }, [selected, loadAutomations, setNodes, setEdges, confirm]);
+    }, [phone, selected, loadAutomations, backToList, confirm]);
 
     const genWebhook = useCallback(async () => {
         if (!selected) return;
@@ -984,7 +1014,8 @@ function FlowEditor({ showSnackbar, models }) {
             setEdges(rfEdges);
             setAssembling(false);
             setAnimCaption(''); setAnimStep(null);
-            try { requestAnimationFrame(() => fitView({ duration: 200, padding: 0.2 })); } catch (_) {}
+            if (phone) showStart(rfNodes);
+            else try { requestAnimationFrame(() => fitView({ duration: 200, padding: 0.2 })); } catch (_) {}
             return;
         }
 
@@ -1004,6 +1035,7 @@ function FlowEditor({ showSnackbar, models }) {
         const hidden = rfNodes.map(n => ({ ...n, data: { ...n.data, anim: 'hidden', status: undefined } }));
         setNodes(hidden);
         setEdges(rfEdges.map(e => ({ ...e, className: 'is-pending', animated: false })));
+        if (phone) fitView({ padding: 0.12 }); // watch all of it, then go to the first step
 
         revealOrder.forEach((id, idx) => {
             animLater(token, idx * STAGGER, () => {
@@ -1038,9 +1070,10 @@ function FlowEditor({ showSnackbar, models }) {
             setNodes(ns => ns.map(n => n.data && n.data.anim ? { ...n, data: { ...n.data, anim: null } } : n));
             setAssembling(false);
             setAnimCaption(''); setAnimStep(null);
-            try { fitView({ duration: 260, padding: 0.2 }); } catch (_) {}
+            if (phone) showStart(rfNodes, 260);
+            else try { fitView({ duration: 260, padding: 0.2 }); } catch (_) {}
         });
-    }, [cancelAnim, animLater, setNodes, setEdges, fitView]);
+    }, [cancelAnim, animLater, setNodes, setEdges, fitView, phone, showStart]);
 
     // Diff-aware replay for Edit→Apply: removed nodes fade out first, then the
     // new graph is revealed with changed nodes pulsing accent and added nodes
@@ -1059,7 +1092,8 @@ function FlowEditor({ showSnackbar, models }) {
         if (prefersReducedMotion()) {
             setNodes(nextNodes); setEdges(nextEdges); setAssembling(false);
             setAnimCaption(''); setAnimStep(null);
-            try { requestAnimationFrame(() => fitView({ duration: 200, padding: 0.2 })); } catch (_) {}
+            if (phone) showStart(nextNodes);
+            else try { requestAnimationFrame(() => fitView({ duration: 200, padding: 0.2 })); } catch (_) {}
             return;
         }
         const removedIds = new Set((diff && diff.removedNodes || []).map(n => n.id));
@@ -1077,7 +1111,7 @@ function FlowEditor({ showSnackbar, models }) {
         } else {
             animateConstruction(nextNodes, nextEdges, { accentIds: changedIds, roleById });
         }
-    }, [cancelAnim, animLater, animateConstruction, setNodes, setEdges, fitView]);
+    }, [cancelAnim, animLater, animateConstruction, setNodes, setEdges, fitView, phone, showStart]);
 
     // Forget the last replay + clear the time-lapse HUD (used when a run, a new
     // selection, or returning to the list supersedes the assembly view).
@@ -1206,7 +1240,8 @@ function FlowEditor({ showSnackbar, models }) {
                     let evt; try { evt = JSON.parse(line.slice(6)); } catch { continue; }
                     if (evt.type === 'done') {
                         setRunResult({ status: evt.status, result: evt.result, error: evt.error });
-                        if (evt.status === 'failed' && evt.error === 'Run cancelled') notify('Automation stopped');
+                        if (phone) { /* the card above the canvas buttons says it */ }
+                        else if (evt.status === 'failed' && evt.error === 'Run cancelled') notify('Automation stopped');
                         else if (evt.status === 'failed') notify(evt.error || 'Automation failed', 'error');
                         else notify('Automation completed');
                     } else {
@@ -1220,7 +1255,7 @@ function FlowEditor({ showSnackbar, models }) {
             setRunning(false);
             runAbortRef.current = null;
         }
-    }, [selected, save, resetRunVisuals, handleRunEvent]);
+    }, [phone, selected, save, resetRunVisuals, handleRunEvent]);
 
     // Stop the run on the server (by its id, else every active run of this
     // automation), then keep the live stream open so the "stopped" frames for
@@ -1281,9 +1316,19 @@ function FlowEditor({ showSnackbar, models }) {
     // Refresh the history list when a run finishes while the panel is open.
     useEffect(() => { if (showHistory && !running) loadRuns(); }, [running, showHistory]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const onNodeClick = useCallback((_e, node) => { setSelectedNodeId(node.id); setAddMenu(null); }, []);
+    const onNodeClick = useCallback((e, node) => {
+        // Phone: a tap on a step's dot starts a connection (ConnectHint); the
+        // settings page would hide the step it should lead to.
+        if (phone && e.target.closest('.react-flow__handle')) return;
+        setSelectedNodeId(node.id);
+        setAddMenu(null);
+    }, [phone]);
     // Single click empty canvas → just deselect (and dismiss any open add menu).
-    const onPaneClick = useCallback(() => { setSelectedNodeId(null); setAddMenu(null); }, []);
+    const onPaneClick = useCallback(() => {
+        setSelectedNodeId(null);
+        setAddMenu(null);
+        if (phone) flowStore.setState({ connectionClickStartHandle: null });
+    }, [phone, flowStore]);
     // DOUBLE-click empty canvas → open the "+" add-node popup at the cursor; the
     // picked node drops at that flow position. Only fires on the bare pane so a
     // double-click on a node is unaffected.
@@ -1307,6 +1352,14 @@ function FlowEditor({ showSnackbar, models }) {
         for (const p of palette) { (groups[p.category] || (groups[p.category] = [])).push(p); }
         return groups;
     }, [palette]);
+    // Phone: the same list as rows. Most automations start with one trigger, so
+    // once there is one the triggers go to the end.
+    const started = nodes.some(n => String(n.data.kind || '').startsWith('trigger.'));
+    const stepRows = useMemo(() => {
+        const groups = Object.entries(groupedPalette);
+        if (started) groups.push(groups.shift());
+        return groups.flatMap(([cat, items]) => items.map(item => stepRow(item, CATEGORY_LABEL[cat] || cat)));
+    }, [groupedPalette, started]);
 
     // ---- Assistant result renderers (plain functions — no focusable inputs, so
     // calling them inline in JSX is safe and avoids remount concerns) ----
@@ -1377,53 +1430,37 @@ function FlowEditor({ showSnackbar, models }) {
         );
     };
 
+    const tabs = phone && !(page === 'builder' && selected);
     return (
-        <div className="auto-shell" style={{ display: 'flex', flexDirection: 'row', height: '100%', background: 'var(--bg)' }}>
+        <div className="auto-shell">
             {/* Console icon side-rail (design nav): Dashboard / Builder / Runs / Library */}
-            <AutoIconRail screen={screen} setScreen={setScreen} onChat={isMobile ? () => setView('chat') : null} />
-            <div className="auto-main" style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }}>
-            {screen === 'dashboard' && (
+            {!phone && <AutoIconRail screen={screen} setScreen={setScreen} />}
+            <div className={`auto-main${tabs ? ' has-tabs' : ''}`}>
+            {page === 'dashboard' && (
                 <DashboardScreen automations={automations} onOpen={(a) => { selectAutomation(a.id); setScreen('builder'); }} onNew={() => { newAutomation(); setScreen('builder'); }} onRuns={() => setScreen('runs')} />
             )}
-            {screen === 'runs' && (
-                <RunsScreen automations={automations} selectedId={selected?.id} confirm={confirm} notify={notify} onOpenBuilder={(a) => { if (a) selectAutomation(a.id); setScreen('builder'); }} />
+            {page === 'runs' && (
+                <RunsScreen automations={automations} confirm={confirm} notify={notify} onOpenBuilder={async (a) => { if (!a || await openFlow(a.id)) setScreen('builder'); }} />
             )}
-            {screen === 'library' && (
-                <LibraryScreen groupedPalette={groupedPalette} categoryOrder={CATEGORY_ORDER} categoryLabel={CATEGORY_LABEL} automations={automations} notify={notify} confirm={confirm} onPaletteChanged={loadPalette} onAddToFlow={async (item, flowId) => { if (flowId) { await selectAutomation(flowId); } else { await newAutomation(); } addFromPalette(item); setScreen('builder'); }} />
+            {page === 'library' && (
+                <LibraryScreen groupedPalette={groupedPalette} categoryOrder={CATEGORY_ORDER} categoryLabel={CATEGORY_LABEL} automations={automations} notify={notify} confirm={confirm} onPaletteChanged={loadPalette} onAddToFlow={async (item, flowId) => {
+                    if (!(await (flowId ? openFlow(flowId) : mayLeave()))) return;
+                    if (!flowId) await newAutomation();
+                    if (phone) setQueuedStep(item); else addFromPalette(item);
+                    setScreen('builder');
+                }} />
             )}
-            {screen === 'builder' && (<>
-            {/* Header */}
-            <div className="auto-toolbar" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderBottom: '1px solid var(--rule)', flexShrink: 0 }}>
-                {isMobile ? (<>
-                    <button className="auto-btn auto-btn--icon auto-btn--bare" onClick={() => setLeftDrawerOpen(true)} aria-label="Automations list">
-                        <MenuIcon size={20} />
-                    </button>
-                    {selected ? (<>
-                        <input className="auto-toolbar__name" value={name} onChange={(e) => onNameChange(e.target.value)}
-                            placeholder="Automation name" aria-label="Automation name" style={{ ...fieldInput, flex: 1, minWidth: 0, marginBottom: 0 }} />
-                        {dirty && <button className="auto-btn is-active" onClick={save}>Save</button>}
-                        {running ? (
-                            <button className="auto-btn auto-btn--danger" onClick={stop} disabled={stopping} aria-label="Stop"><Square size={14} /></button>
-                        ) : (
-                            <button className="auto-btn auto-btn--accent" onClick={run}><Play size={14} /> <span>Run</span></button>
-                        )}
-                        <button className="auto-btn auto-btn--icon auto-btn--bare" onClick={() => setMoreOpen(true)} aria-label="More actions">
-                            <MoreHorizontal size={20} />
-                        </button>
-                        <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title={name || 'Automation'}>
-                            {[
-                                [selected.enabled !== false ? PowerOff : Power, selected.enabled !== false ? 'Turn off' : 'Turn on', () => toggleFlag('enabled')],
-                                [Wand2, 'Edit with AI', () => openAssistant('edit')],
-                                [HistoryIcon, 'Run history', () => setScreen('runs')],
-                                [selected.archived ? ArchiveRestore : Archive, selected.archived ? 'Unarchive' : 'Archive', () => toggleFlag('archived')],
-                            ].map(([Icon, label, act]) => (
-                                <button key={label} type="button" className="sheet-item" onClick={() => { setMoreOpen(false); act(); }}>
-                                    <Icon /><span>{label}</span>
-                                </button>
-                            ))}
-                        </Sheet>
-                    </>) : <span style={{ fontWeight: 600, color: 'var(--ink)', fontSize: 15 }}>Automations</span>}
-                </>) : (<>
+            {page === 'builder' && phone && !selected && (
+                <FlowList automations={automations} loaded={listLoaded} onOpen={selectAutomation} onToggle={(a) => toggleFlag('enabled', a)}
+                    onNew={newAutomation} onBuild={() => openAssistant('build')} />
+            )}
+            {page === 'builder' && phone && selected && (
+                <FlowBar flow={selected} name={name} dirty={dirty} running={running} stopping={stopping} onName={onNameChange} onBack={leaveFlow}
+                    onSave={save} onRun={run} onStop={stop} onFlag={toggleFlag} onEdit={() => openAssistant('edit')}
+                    onRuns={() => setScreen('runs')} onDelete={() => deleteAutomation(selected.id)} />
+            )}
+            {page === 'builder' && !phone && (
+            <div className="auto-toolbar">
                 <button className="auto-btn" onClick={() => setView('chat')} title="Back to chat">
                     <ArrowLeft size={15} /> <span>Chat</span>
                 </button>
@@ -1467,28 +1504,15 @@ function FlowEditor({ showSnackbar, models }) {
                         </div>
                     </>
                 )}
-                </>)}
             </div>
-
-            <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-                {/* Backdrop behind the mobile drawer */}
-                {isMobile && leftDrawerOpen && (
-                    <div onClick={() => setLeftDrawerOpen(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 55 }} />
-                )}
-                {/* Left rail: automations + palette (slide-out drawer on mobile) */}
-                <div className="auto-rail" ref={railRef} role={isMobile ? 'dialog' : undefined} aria-label={isMobile ? 'Automations' : undefined} style={isMobile
-                    ? { position: 'fixed', top: 0, bottom: 0, left: 0, zIndex: 60, width: 'min(86vw, 320px)', background: 'var(--bg)', borderRight: '1px solid var(--rule)', display: 'flex', flexDirection: 'column', overflow: 'hidden', transform: leftDrawerOpen ? 'translateX(0)' : 'translateX(-100%)', transition: 'transform 0.28s ease, visibility 0.28s', visibility: leftDrawerOpen ? 'visible' : 'hidden', boxShadow: leftDrawerOpen ? '0 0 24px rgba(0,0,0,0.4)' : 'none' }
-                    : { width: leftWidth, position: 'relative', borderRight: '1px solid var(--rule)', display: 'flex', flexDirection: 'column', flexShrink: 0, overflow: 'hidden' }}>
-                    {!isMobile && <ResizeHandle side="right" onResizeStart={onLeftResizeStart} />}
+            )}
+            {page === 'builder' && (!phone || selected) && (
+            <div className="auto-panes">
+                {/* Left rail: automations */}
+                {!phone && (
+                <div className="auto-rail" style={{ width: leftWidth, position: 'relative', borderRight: '1px solid var(--rule)', display: 'flex', flexDirection: 'column', flexShrink: 0, overflow: 'hidden' }}>
+                    <ResizeHandle side="right" onResizeStart={onLeftResizeStart} />
                     <div style={{ padding: '12px 12px 11px', flexShrink: 0 }}>
-                        {isMobile && (
-                            <div className="auto-rail__mhead">
-                                <span>Automations</span>
-                                <button className="auto-btn auto-btn--icon" onClick={() => setLeftDrawerOpen(false)} aria-label="Close automations list" title="Close">
-                                    <CloseIcon size={16} />
-                                </button>
-                            </div>
-                        )}
                         <div style={{ display: 'flex', justifyContent: 'center' }}>
                             <button className="auto-btn auto-btn--accent auto-newbtn" onClick={newAutomation}>
                                 <Plus size={14} strokeWidth={2.2} /> <span>New automation</span>
@@ -1537,19 +1561,19 @@ function FlowEditor({ showSnackbar, models }) {
                     </div>
                     {/* Node palette + Transforms moved out of the Builder: nodes come from the Library tab / double-clicking the canvas; transforms are attached from a node's inspector. */}
                 </div>
+                )}
 
                 {/* Canvas */}
-                <div style={{ flex: 1, minWidth: 0, position: 'relative' }} onDragOver={onDragOver} onDrop={onDrop} onDoubleClick={onCanvasDoubleClick}>
+                <div className="auto-canvas" onDragOver={onDragOver} onDrop={onDrop} onDoubleClick={onCanvasDoubleClick}>
                     {!selected ? (
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: 'var(--ink-3)', fontSize: 13, textAlign: 'center', padding: 24 }}>
-                            {isMobile
-                                ? <button className="auto-btn auto-btn--accent" onClick={() => setLeftDrawerOpen(true)}>Choose an automation</button>
-                                : 'Select an automation on the left, or create a new one to start building a workflow.'}
+                            Select an automation on the left, or create a new one to start building a workflow.
                         </div>
                     ) : (
                         <NodeDropContext.Provider value={handleDropChip}>
                         <NodeToggleContext.Provider value={toggleNodeDisabled}>
                         <EdgeActionsContext.Provider value={edgeActions}>
+                        <div className="auto-flowbox" style={canvasZoom > 1 ? { zoom: 1 / canvasZoom } : undefined}>
                         <ReactFlow
                             className="automation-flow"
                             nodes={nodes}
@@ -1565,16 +1589,18 @@ function FlowEditor({ showSnackbar, models }) {
                             onNodesDelete={() => setDirty(true)}
                             nodeTypes={nodeTypes}
                             edgeTypes={edgeTypes}
-                            fitView={!isMobile}
-                            minZoom={isMobile ? 0.2 : 0.5}
+                            fitView={!phone}
+                            minZoom={phone ? 0.2 * canvasZoom : 0.5}
+                            maxZoom={2 * canvasZoom}
                             deleteKeyCode={['Backspace', 'Delete']}
                             zoomOnDoubleClick={false}
                             proOptions={{ hideAttribution: true }}
                         >
                             <Background gap={18} size={1} />
-                            <Controls />
-                            <MiniMap pannable zoomable style={{ width: 130, height: 90 }} />
+                            {!phone && <Controls />}
+                            {!phone && <MiniMap pannable zoomable style={{ width: 130, height: 90 }} />}
                         </ReactFlow>
+                        </div>
                         </EdgeActionsContext.Provider>
                         </NodeToggleContext.Provider>
                         </NodeDropContext.Provider>
@@ -1591,28 +1617,31 @@ function FlowEditor({ showSnackbar, models }) {
                             ) : null}
                         </div>
                     )}
-                    {isMobile && selected && !assembling && !addMenu && (
-                        <button className="auto-addstep" onClick={() => setAddMenu({ x: 0, y: 0, step: true })}>
-                            <Plus size={18} /> Add step
-                        </button>
+                    {phone && !assembling && nodes.length === 0 && (
+                        <div className="flow-none is-canvas">
+                            <b>No steps yet</b>
+                            <p>Start with what should set it off, for example a schedule. Then add what it should do.</p>
+                        </div>
                     )}
-                    {addMenu && (
-                        <NodePicker
-                            sheet={isMobile}
-                            x={addMenu.x} y={addMenu.y}
-                            items={palette}
-                            onPick={(item) => { if (addMenu.step) addStep(item); else addFromPalette(item, addMenu.flowPos || undefined); setAddMenu(null); }}
-                            onClose={() => setAddMenu(null)}
-                        />
+                    {phone && !assembling && <ConnectHint />}
+                    {phone && !assembling && (
+                        <CanvasDock onAdd={() => setAddMenu({ step: true })}>
+                            {runResult && <RunCard run={runResult} onClose={() => setRunResult(null)} />}
+                        </CanvasDock>
                     )}
+                    {addMenu && (() => {
+                        const pick = (item) => { if (addMenu.step) addStep(item); else addFromPalette(item, addMenu.flowPos || undefined); setAddMenu(null); };
+                        return phone
+                            ? <PickPage title="Add a step" placeholder="Search steps" items={stepRows} onPick={pick} onClose={() => setAddMenu(null)} />
+                            : <NodePicker x={addMenu.x} y={addMenu.y} items={palette} onPick={pick} onClose={() => setAddMenu(null)} />;
+                    })()}
                     {!assembling && canReplay && selected && (
                         <button className="auto-btn auto-btn--sm auto-replay" onClick={replayAssembly} title="Replay how the assistant assembled this workflow">
                             <RotateCcw size={13} /> <span>Replay assembly</span>
                         </button>
                     )}
-                    {runResult && (
+                    {!phone && runResult && (
                         <div className="auto-runresult" style={{ position: 'absolute', bottom: 12, left: 12, right: 150, maxHeight: 140, overflow: 'auto', background: 'var(--surface)', border: `1px solid ${runResult.status === 'failed' ? 'var(--danger, #ef4444)' : 'var(--ok, #22c55e)'}`, borderRadius: 8, padding: '8px 10px', fontSize: 11.5, color: 'var(--ink-2)' }}>
-                            {isMobile && <button className="auto-btn auto-btn--icon auto-btn--bare auto-runresult__x" onClick={() => setRunResult(null)} aria-label="Close result"><CloseIcon size={18} /></button>}
                             <strong style={{ color: runResult.status === 'failed' ? 'var(--danger, #ef4444)' : 'var(--ok, #22c55e)' }}>
                                 {runResult.status === 'failed' ? (runResult.error === 'Run cancelled' ? 'Stopped' : 'Failed') : 'Completed'}
                             </strong>
@@ -1631,14 +1660,14 @@ function FlowEditor({ showSnackbar, models }) {
                     <NodeConfig
                         key={selectedNode.id}
                         node={selectedNode}
-                        typeLabel={labelFor(selectedNode.data.kind)}
+                        typeLabel={stepType(selectedNode.data)}
                         runningModels={runningModels}
                         lastRun={nodeOutputs[selectedNode.id]}
                         allOutputs={nodeOutputs}
                         nodeList={nodes}
                         edgeList={edges}
                         width={panelWidth}
-                        mobile={isMobile}
+                        phone={phone}
                         onClose={() => setSelectedNodeId(null)}
                         onResizeStart={onPanelResizeStart}
                         onChange={(patch) => updateNodeData(selectedNode.id, patch)}
@@ -1653,7 +1682,8 @@ function FlowEditor({ showSnackbar, models }) {
                 )}
                 {/* Run history now lives in the full Runs screen (icon rail). */}
             </div>
-            </>)}
+            )}
+            {tabs && <FlowTabs screen={page} onChange={(id) => (id === 'chat' ? setView('chat') : setScreen(id))} />}
             {chipBuilderOpen && <ChipBuilder onClose={() => setChipBuilderOpen(false)} customChips={customChips} onSaved={loadChips} notify={notify} />}
 
             {/* ---- AI Assistant modal: roomy composer + readable suggestions ---- */}
@@ -1663,19 +1693,123 @@ function FlowEditor({ showSnackbar, models }) {
                 const tr = result && result.testReport;
                 const stepChain = (nodes || []).map(n => (n.data && n.data.label) || n.type);
                 const submit = () => (mode === 'build' ? buildAutomation() : previewEdit());
+                const switchTo = (m) => { if (!assistantBusy) { setAssistantMode(m); setBuildResult(null); setEditResult(null); } };
+                // On a phone the buttons stay in view below the page and the X closes it.
+                const actions = !result ? (<>
+                    <button className="auto-btn auto-btn--accent" onClick={submit} disabled={assistantBusy || !assistantPrompt.trim()}>
+                        {mode === 'build' ? <span>{assistantBusy ? 'Building…' : 'Build'}</span> : <><Wand2 size={14} /> <span>{assistantBusy ? 'Thinking…' : 'Preview changes'}</span></>}
+                    </button>
+                    {!phone && <button className="auto-btn auto-btn--ghost" onClick={closeAssistant} disabled={assistantBusy}>Cancel</button>}
+                    {!phone && <span className="ai-modal__hint">⌘ / Ctrl + Enter</span>}
+                </>) : mode === 'build' ? (<>
+                    <button className="auto-btn auto-btn--accent" onClick={watchBuild}><Play size={13} /> <span>Watch it build</span></button>
+                    <button className="auto-btn auto-btn--ghost" onClick={() => { setBuildResult(null); setAssistantPrompt(''); }}>Build another</button>
+                    {!phone && <button className="auto-btn auto-btn--ghost" onClick={closeAssistant}>Done</button>}
+                </>) : (<>
+                    {!result.noChange && (
+                        <button className="auto-btn auto-btn--accent" onClick={applyEdit} disabled={assistantBusy}>{assistantBusy ? 'Working…' : <><Check size={14} /> <span>Apply changes</span></>}</button>
+                    )}
+                    <button className="auto-btn auto-btn--ghost" onClick={() => { setEditResult(null); setEditSteps([]); setRefinePrompt(''); }} disabled={assistantBusy}>Start over</button>
+                    {!phone && <button className="auto-btn auto-btn--ghost" onClick={closeAssistant} disabled={assistantBusy}>{result.noChange ? 'Close' : 'Discard'}</button>}
+                </>);
+                const content = (<>
+                    {!result ? (
+                        <>
+                            <label className="ai-modal__label">{mode === 'build' ? 'Describe the automation you want' : `Describe the change to “${name || 'this automation'}”`}</label>
+                            <textarea
+                                className="ai-modal__composer"
+                                value={assistantPrompt}
+                                onChange={(e) => setAssistantPrompt(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && assistantPrompt.trim() && !assistantBusy) submit(); }}
+                                placeholder={mode === 'build'
+                                    ? 'e.g. Every weekday at 8am, fetch three cybersecurity RSS feeds, keep only the articles I have not seen before, write a short digest, and DM it to me on Telegram.'
+                                    : 'e.g. Also post the summary to Slack, and only alert me when something actually changed since the last run.'}
+                                disabled={assistantBusy}
+                                autoFocus={!phone}
+                            />
+                            <div className="ai-modal__opts">
+                                <Toggle checked={assistantTest} onChange={setAssistantTest} disabled={assistantBusy}>
+                                    Test &amp; improve {phone
+                                        ? <small>Runs it once and fixes what goes wrong. Takes longer.</small>
+                                        : <span style={{ opacity: 0.7 }}>— run it &amp; let the model fix issues before showing you (slower)</span>}
+                                </Toggle>
+                            </div>
+                            {assistantBusy && (
+                                <div className="ai-modal__busy">
+                                    <span className="auto-node__spinner" style={{ width: 15, height: 15 }} />
+                                    <span>{assistantTest
+                                        ? (mode === 'build' ? 'Building, testing & improving…' : 'Revising, testing & improving…')
+                                        : (mode === 'build' ? 'The model is assembling your workflow…' : 'The model is revising your workflow…')}</span>
+                                </div>
+                            )}
+                        </>
+                    ) : mode === 'build' ? (
+                        <>
+                            <div className="ai-summary"><div>{result.summary || `A ${result.nodeCount}-step automation is ready.`}</div></div>
+                            <div className="ai-sec__label">Steps</div>
+                            <div className="ai-chain">
+                                {stepChain.map((l, i) => <React.Fragment key={i}>{i > 0 && <span className="ai-chain__arrow">→</span>}<span className="ai-chain__step">{l}</span></React.Fragment>)}
+                            </div>
+                            {renderTestReport(tr)}
+                        </>
+                    ) : (
+                        <>
+                            {editSteps.length > 0 && (
+                                <ol className="ai-steps">{editSteps.map((p, i) => <li key={i}>{p}</li>)}</ol>
+                            )}
+                            <div className={`ai-summary ${result.noChange ? 'ai-summary--quiet' : ''}`}><Wand2 size={16} /><div>{result.summary || (result.noChange ? 'No change was needed.' : 'Proposed changes are ready to review.')}</div></div>
+                            {Array.isArray(result.notes) && result.notes.length > 0 && (
+                                <ul className="ai-notes">{result.notes.map((l, i) => <li key={i}>{l}</li>)}</ul>
+                            )}
+                            {Array.isArray(result.changelog) && result.changelog.length > 0 && (
+                                <>
+                                    <div className="ai-sec__label">Change log</div>
+                                    <ul className="ai-changelog">{result.changelog.map((l, i) => <li key={i}>{l}</li>)}</ul>
+                                </>
+                            )}
+                            {!result.noChange && (<>
+                                <div className="ai-sec__label">Details</div>
+                                {renderChangeDetail(result.diff)}
+                            </>)}
+                            {Array.isArray(result.buildLog) && result.buildLog.some(l => /^[⚠✗]/.test(l)) && !tr && (
+                                <ul className="ai-notes ai-notes--warn">{result.buildLog.filter(l => /^[⚠✗]/.test(l)).map((l, i) => <li key={i}>{l}</li>)}</ul>
+                            )}
+                            {renderTestReport(tr)}
+                            <div className="ai-refine">
+                                <textarea
+                                    className="ai-refine__input"
+                                    value={refinePrompt}
+                                    onChange={(e) => setRefinePrompt(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && refinePrompt.trim() && !assistantBusy) previewEdit(true); }}
+                                    placeholder={result.noChange ? 'Describe a different change…' : 'Adjust this preview, e.g. “use 8am instead” or “also add a Slack message”'}
+                                    disabled={assistantBusy}
+                                    rows={2}
+                                />
+                                <button className="auto-btn" onClick={() => previewEdit(true)} disabled={assistantBusy || !refinePrompt.trim()}>
+                                    {assistantBusy ? <span className="auto-node__spinner" style={{ width: 13, height: 13 }} /> : <Wand2 size={13} />} <span>{assistantBusy ? 'Revising…' : 'Revise'}</span>
+                                </button>
+                            </div>
+                        </>
+                    )}
+                </>);
+                if (phone) return (
+                    <PhonePage className="auto-page" name={mode === 'build' ? 'Build with AI' : 'Edit with AI'} meta={mode === 'edit' && name}
+                        onClose={closeAssistant} closeDisabled={assistantBusy} foot={actions}>
+                        <div className="ai-modal__body">{content}</div>
+                    </PhonePage>
+                );
                 return (
                     <div className="ai-modal-backdrop" onClick={closeAssistant}>
-                        <PhoneLayer onClose={closeAssistant} />
                         <div className="ai-modal" onClick={(e) => e.stopPropagation()}>
                             <div className="ai-modal__head">
                                 <div className="ai-modal__tabs">
                                     <button className={`ai-tab ${mode === 'build' ? 'is-active' : ''}`} disabled={assistantBusy}
-                                        onClick={() => { if (!assistantBusy) { setAssistantMode('build'); setBuildResult(null); setEditResult(null); } }}>
+                                        onClick={() => switchTo('build')}>
 <span>Build new</span>
                                     </button>
                                     <button className={`ai-tab ${mode === 'edit' ? 'is-active' : ''}`} disabled={assistantBusy || !selected}
                                         title={selected ? '' : 'Open an automation first'}
-                                        onClick={() => { if (!assistantBusy && selected) { setAssistantMode('edit'); setBuildResult(null); setEditResult(null); } }}>
+                                        onClick={() => { if (selected) switchTo('edit'); }}>
                                         <Wand2 size={13} /> <span>{selected ? `Edit “${name || 'current'}”` : 'Edit'}</span>
                                     </button>
                                 </div>
@@ -1683,101 +1817,8 @@ function FlowEditor({ showSnackbar, models }) {
                             </div>
 
                             <div className="ai-modal__body">
-                                {!result ? (
-                                    <>
-                                        <label className="ai-modal__label">{mode === 'build' ? 'Describe the automation you want' : `Describe the change to “${name || 'this automation'}”`}</label>
-                                        <textarea
-                                            className="ai-modal__composer"
-                                            value={assistantPrompt}
-                                            onChange={(e) => setAssistantPrompt(e.target.value)}
-                                            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && assistantPrompt.trim() && !assistantBusy) submit(); }}
-                                            placeholder={mode === 'build'
-                                                ? 'e.g. Every weekday at 8am, fetch three cybersecurity RSS feeds, keep only the articles I have not seen before, write a short digest, and DM it to me on Telegram.'
-                                                : 'e.g. Also post the summary to Slack, and only alert me when something actually changed since the last run.'}
-                                            disabled={assistantBusy}
-                                            autoFocus
-                                        />
-                                        <div className="ai-modal__opts">
-                                            <Toggle checked={assistantTest} onChange={setAssistantTest} disabled={assistantBusy}>
-                                                Test &amp; improve <span style={{ opacity: 0.7 }}>— run it &amp; let the model fix issues before showing you (slower)</span>
-                                            </Toggle>
-                                        </div>
-                                        {assistantBusy && (
-                                            <div className="ai-modal__busy">
-                                                <span className="auto-node__spinner" style={{ width: 15, height: 15 }} />
-                                                <span>{assistantTest
-                                                    ? (mode === 'build' ? 'Building, testing & improving…' : 'Revising, testing & improving…')
-                                                    : (mode === 'build' ? 'The model is assembling your workflow…' : 'The model is revising your workflow…')}</span>
-                                            </div>
-                                        )}
-                                        <div className="ai-modal__actions">
-                                            <button className="auto-btn auto-btn--accent" onClick={submit} disabled={assistantBusy || !assistantPrompt.trim()}>
-                                                {mode === 'build' ? <span>{assistantBusy ? 'Building…' : 'Build'}</span> : <><Wand2 size={14} /> <span>{assistantBusy ? 'Thinking…' : 'Preview changes'}</span></>}
-                                            </button>
-                                            <button className="auto-btn auto-btn--ghost" onClick={closeAssistant} disabled={assistantBusy}>Cancel</button>
-                                            <span className="ai-modal__hint">⌘ / Ctrl + Enter</span>
-                                        </div>
-                                    </>
-                                ) : mode === 'build' ? (
-                                    <>
-                                        <div className="ai-summary"><div>{result.summary || `A ${result.nodeCount}-step automation is ready.`}</div></div>
-                                        <div className="ai-sec__label">Steps</div>
-                                        <div className="ai-chain">
-                                            {stepChain.map((l, i) => <React.Fragment key={i}>{i > 0 && <span className="ai-chain__arrow">→</span>}<span className="ai-chain__step">{l}</span></React.Fragment>)}
-                                        </div>
-                                        {renderTestReport(tr)}
-                                        <div className="ai-modal__actions">
-                                            <button className="auto-btn auto-btn--accent" onClick={watchBuild}><Play size={13} /> <span>Watch it build</span></button>
-                                            <button className="auto-btn auto-btn--ghost" onClick={() => { setBuildResult(null); setAssistantPrompt(''); }}>Build another</button>
-                                            <button className="auto-btn auto-btn--ghost" onClick={closeAssistant}>Done</button>
-                                        </div>
-                                    </>
-                                ) : (
-                                    <>
-                                        {editSteps.length > 0 && (
-                                            <ol className="ai-steps">{editSteps.map((p, i) => <li key={i}>{p}</li>)}</ol>
-                                        )}
-                                        <div className={`ai-summary ${result.noChange ? 'ai-summary--quiet' : ''}`}><Wand2 size={16} /><div>{result.summary || (result.noChange ? 'No change was needed.' : 'Proposed changes are ready to review.')}</div></div>
-                                        {Array.isArray(result.notes) && result.notes.length > 0 && (
-                                            <ul className="ai-notes">{result.notes.map((l, i) => <li key={i}>{l}</li>)}</ul>
-                                        )}
-                                        {Array.isArray(result.changelog) && result.changelog.length > 0 && (
-                                            <>
-                                                <div className="ai-sec__label">Change log</div>
-                                                <ul className="ai-changelog">{result.changelog.map((l, i) => <li key={i}>{l}</li>)}</ul>
-                                            </>
-                                        )}
-                                        {!result.noChange && (<>
-                                            <div className="ai-sec__label">Details</div>
-                                            {renderChangeDetail(result.diff)}
-                                        </>)}
-                                        {Array.isArray(result.buildLog) && result.buildLog.some(l => /^[⚠✗]/.test(l)) && !tr && (
-                                            <ul className="ai-notes ai-notes--warn">{result.buildLog.filter(l => /^[⚠✗]/.test(l)).map((l, i) => <li key={i}>{l}</li>)}</ul>
-                                        )}
-                                        {renderTestReport(tr)}
-                                        <div className="ai-refine">
-                                            <textarea
-                                                className="ai-refine__input"
-                                                value={refinePrompt}
-                                                onChange={(e) => setRefinePrompt(e.target.value)}
-                                                onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && refinePrompt.trim() && !assistantBusy) previewEdit(true); }}
-                                                placeholder={result.noChange ? 'Describe a different change…' : 'Adjust this preview, e.g. “use 8am instead” or “also add a Slack message”'}
-                                                disabled={assistantBusy}
-                                                rows={2}
-                                            />
-                                            <button className="auto-btn" onClick={() => previewEdit(true)} disabled={assistantBusy || !refinePrompt.trim()}>
-                                                {assistantBusy ? <span className="auto-node__spinner" style={{ width: 13, height: 13 }} /> : <Wand2 size={13} />} <span>{assistantBusy ? 'Revising…' : 'Revise'}</span>
-                                            </button>
-                                        </div>
-                                        <div className="ai-modal__actions">
-                                            {!result.noChange && (
-                                                <button className="auto-btn auto-btn--accent" onClick={applyEdit} disabled={assistantBusy}>{assistantBusy ? 'Working…' : <><Check size={14} /> <span>Apply changes</span></>}</button>
-                                            )}
-                                            <button className="auto-btn auto-btn--ghost" onClick={() => { setEditResult(null); setEditSteps([]); setRefinePrompt(''); }} disabled={assistantBusy}>Start over</button>
-                                            <button className="auto-btn auto-btn--ghost" onClick={closeAssistant} disabled={assistantBusy}>{result.noChange ? 'Close' : 'Discard'}</button>
-                                        </div>
-                                    </>
-                                )}
+                                {content}
+                                <div className="ai-modal__actions">{actions}</div>
                             </div>
                         </div>
                     </div>
@@ -1818,8 +1859,8 @@ function CountdownLine({ intervalMs, anchorMs }) {
     if (!intervalMs) return null;
     const next = scheduleNextFire(now, intervalMs, Number(anchorMs));
     return (
-        <div style={{ fontSize: 11, color: 'var(--accent)', marginBottom: 8, fontVariantNumeric: 'tabular-nums' }}>
-            Next run in {fmtCountdown(next - now)} <span style={{ color: 'var(--ink-3)' }}>· {new Date(next).toLocaleTimeString()}</span>
+        <div className="cf-next">
+            Next run in {fmtCountdown(next - now)} <span>· {new Date(next).toLocaleTimeString()}</span>
         </div>
     );
 }
@@ -1936,10 +1977,14 @@ function cfMerge(parts) {
 }
 function cfGrow(el) { if (!el) return; el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 240) + 'px'; }
 
+// Addresses, tokens, field names: a phone keyboard must not "correct" them.
+const LITERAL = { autoCapitalize: 'none', autoCorrect: 'off' };
+
 // A value chip: editable text interleaved with data sub-chips. Accepts dropped
 // data refs; registers itself as the "active field" so a clicked data chip lands
 // here. Internal part state keeps stable keys → no focus loss while typing.
 function ValueChip({ chip, value, onChange, onRemove, nodeList, registerActive, suggestions }) {
+    const phone = usePhone();
     const multi = chip.type === 'multiline';
     const acceptsData = chip.acceptsData !== false;
     const onChangeRef = useRef(onChange); onChangeRef.current = onChange;
@@ -1953,9 +1998,9 @@ function ValueChip({ chip, value, onChange, onRemove, nodeList, registerActive, 
             <div className={`cf-chip cf-chip--value${multi ? ' cf-chip--multi' : ''}`}>
                 <span className="cf-chip__label">{chip.label}</span>
                 {multi
-                    ? <textarea className="cf-text cf-text--multi" value={value || ''} placeholder={chip.placeholder || ''} onChange={(e) => onChange(e.target.value)} />
-                    : <input className="cf-text" style={{ flex: 1 }} value={value || ''} placeholder={chip.placeholder || ''} onChange={(e) => onChange(e.target.value)} />}
-                {onRemove && <button className="cf-chip__rm" title="Remove" onClick={onRemove}>×</button>}
+                    ? <textarea className="cf-text cf-text--multi" value={value || ''} placeholder={chip.placeholder || ''} aria-label={chip.label} onChange={(e) => onChange(e.target.value)} />
+                    : <input className="cf-text" style={{ flex: 1 }} value={value || ''} placeholder={chip.placeholder || ''} aria-label={chip.label} {...LITERAL} onChange={(e) => onChange(e.target.value)} />}
+                {onRemove && <button className="cf-chip__rm" title="Remove" aria-label={`Remove ${chip.label}`} onClick={onRemove}>×</button>}
             </div>
         );
     }
@@ -1971,16 +2016,18 @@ function ValueChip({ chip, value, onChange, onRemove, nodeList, registerActive, 
             <div className="cf-chip cf-chip--value cf-chip--multi">
                 <span className="cf-chip__label">{chip.label}</span>
                 <textarea
-                    className="cf-text cf-text--multi cf-text--mono"
+                    className={`cf-text cf-text--multi cf-text--mono${phone ? ' font-mono' : ''}`}
                     value={raw}
                     placeholder={chip.placeholder || ''}
+                    aria-label={chip.label}
+                    {...LITERAL} spellCheck={phone ? false : undefined}
                     ref={cfGrow}
                     onFocus={() => registerActive && registerActive({ insert: append })}
                     onChange={(e) => { onChange(e.target.value); cfGrow(e.target); }}
                     onDrop={(e) => { const ref = e.dataTransfer.getData(CHIP_REF_DRAG); if (ref) { e.preventDefault(); append(ref); } }}
                     onDragOver={(e) => { if (Array.from(e.dataTransfer.types || []).includes(CHIP_REF_DRAG)) e.preventDefault(); }}
                 />
-                {onRemove && <button className="cf-chip__rm" title="Remove" onClick={onRemove}>×</button>}
+                {onRemove && <button className="cf-chip__rm" title="Remove" aria-label={`Remove ${chip.label}`} onClick={onRemove}>×</button>}
             </div>
         );
     }
@@ -1996,10 +2043,10 @@ function ValueChip({ chip, value, onChange, onRemove, nodeList, registerActive, 
             <span className="cf-chip__label">{chip.label}</span>
             <div className={`cf-val${drop ? ' is-drop' : ''}`} onDrop={onDrop} onDragOver={onDragOver} onDragLeave={() => setDrop(false)}>
                 {parts.map(p => p.t === 'r'
-                    ? <span key={p.id} className="cf-sub" title={p.v}><span className="cf-sub__t">{chipRefLabel(p.v, nodeList)}</span><button className="cf-sub__x" onMouseDown={(e) => e.preventDefault()} onClick={() => rmRef(p.id)}>×</button></span>
+                    ? <span key={p.id} className="cf-sub" title={p.v}><span className="cf-sub__t">{chipRefLabel(p.v, nodeList)}</span><button className="cf-sub__x" aria-label="Remove" onMouseDown={(e) => e.preventDefault()} onClick={() => rmRef(p.id)}>×</button></span>
                     : (multi
-                        ? <textarea key={p.id} className={`cf-text cf-text--multi${chip.mono ? ' cf-text--mono' : ''}`} rows={1} value={p.v} placeholder={parts.length === 1 ? (chip.placeholder || '') : ''} ref={cfGrow} onFocus={() => registerActive && registerActive(apiRef.current)} onChange={(e) => { editText(p.id, e.target.value); cfGrow(e.target); }} />
-                        : <input key={p.id} className="cf-text" size={Math.max((p.v || '').length || 1, parts.length === 1 ? Math.min(42, (chip.placeholder || '').length) : 1)} value={p.v} placeholder={parts.length === 1 ? (chip.placeholder || '') : ''} onFocus={() => registerActive && registerActive(apiRef.current)} onChange={(e) => editText(p.id, e.target.value)} />)
+                        ? <textarea key={p.id} className={`cf-text cf-text--multi${chip.mono ? ' cf-text--mono' : ''}`} rows={1} value={p.v} aria-label={chip.label} placeholder={parts.length === 1 ? (chip.placeholder || '') : ''} ref={cfGrow} onFocus={() => registerActive && registerActive(apiRef.current)} onChange={(e) => { editText(p.id, e.target.value); cfGrow(e.target); }} />
+                        : <input key={p.id} className="cf-text" aria-label={chip.label} {...LITERAL} size={Math.max((p.v || '').length || 1, parts.length === 1 ? Math.min(42, (chip.placeholder || '').length) : 1)} value={p.v} placeholder={parts.length === 1 ? (chip.placeholder || '') : ''} onFocus={() => registerActive && registerActive(apiRef.current)} onChange={(e) => editText(p.id, e.target.value)} />)
                 )}
             </div>
             {Array.isArray(suggestions) && suggestions.length > 0 && (
@@ -2007,38 +2054,66 @@ function ValueChip({ chip, value, onChange, onRemove, nodeList, registerActive, 
                     {suggestions.slice(0, 12).map(s => <button key={s} className="cf-add" onClick={() => onChange(s)} title={`Use ${s}`}><span className="cf-add__plus">+</span>{s}</button>)}
                 </div>
             )}
-            {onRemove && <button className="cf-chip__rm" title="Remove" onClick={onRemove}>×</button>}
+            {onRemove && <button className="cf-chip__rm" title="Remove" aria-label={`Remove ${chip.label}`} onClick={onRemove}>×</button>}
         </div>
     );
 }
 
-// Choice chip — replaces a dropdown. Selected option shown; click for a popover.
+// Choice chip — replaces a dropdown. Selected option shown; click for a popover
+// (a bottom sheet on phones).
 function ChoiceChip({ chip, value, options, onChange, onRemove }) {
+    const phone = usePhone();
     const [open, setOpen] = useState(false); const [pos, setPos] = useState(null); const btnRef = useRef(null);
-    useEffect(() => { if (!open) return undefined; const c = () => setOpen(false); window.addEventListener('scroll', c, true); window.addEventListener('resize', c); return () => { window.removeEventListener('scroll', c, true); window.removeEventListener('resize', c); }; }, [open]);
+    useEffect(() => { if (!open || phone) return undefined; const c = () => setOpen(false); window.addEventListener('scroll', c, true); window.addEventListener('resize', c); return () => { window.removeEventListener('scroll', c, true); window.removeEventListener('resize', c); }; }, [open, phone]);
     const opts = options || [];
     const cur = opts.find(o => o.value === (value ?? chip.default)) || opts[0] || { value: '', label: '—' };
-    const toggle = () => { if (open) { setOpen(false); return; } const r = btnRef.current && btnRef.current.getBoundingClientRect(); if (r) { const H = Math.min(300, opts.length * 34 + 12); setPos({ top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - H - 8)), left: Math.max(8, Math.min(r.left, window.innerWidth - 210)) }); } setOpen(true); };
+    const pick = (v) => { onChange(v); setOpen(false); };
+    const toggle = () => {
+        if (open) { setOpen(false); return; }
+        const r = btnRef.current && btnRef.current.getBoundingClientRect();
+        if (r) {
+            const z = pageZoom(); const H = Math.min(300, opts.length * 34 + 12);
+            setPos({ top: Math.max(8, Math.min(r.bottom / z + 4, window.innerHeight / z - H - 8)), left: Math.max(8, Math.min(r.left / z, window.innerWidth / z - 210)) });
+        }
+        setOpen(true);
+    };
     return (
         <div className="cf-chip cf-chip--choice">
             {chip.label ? <span className="cf-chip__label">{chip.label}</span> : null}
-            <button ref={btnRef} type="button" className="cf-choiceval" onClick={toggle}>{cur.label} ▾</button>
-            {onRemove && <button className="cf-chip__rm" title="Remove" onClick={onRemove}>×</button>}
-            {open && pos && (<>
+            <button ref={btnRef} type="button" className="cf-choiceval" onClick={toggle} aria-haspopup="true" aria-label={chip.label ? `${chip.label}: ${cur.label}` : undefined}>
+                {phone ? <><span>{cur.label}</span><ChevronDown strokeWidth={2} /></> : <>{cur.label} ▾</>}
+            </button>
+            {onRemove && <button className="cf-chip__rm" title="Remove" aria-label={`Remove ${chip.label}`} onClick={onRemove}>×</button>}
+            {phone && (
+                <Sheet open={open} onClose={() => setOpen(false)} title={chip.label || 'Choose'}>
+                    {opts.map(o => (
+                        <button key={String(o.value)} type="button" className={`sheet-item${o.value === cur.value ? ' is-active' : ''}`} onClick={() => pick(o.value)}>
+                            <span>{o.label}</span>{o.value === cur.value && <Check strokeWidth={2.2} />}
+                        </button>
+                    ))}
+                </Sheet>
+            )}
+            {!phone && open && pos && (<>
                 <div className="auto-tagmenu-backdrop" onMouseDown={() => setOpen(false)} />
                 <div className="cf-pop" style={{ top: pos.top, left: pos.left }}>
-                    {opts.map(o => <button key={String(o.value)} type="button" className={`cf-pop__item${o.value === cur.value ? ' is-sel' : ''}`} onClick={() => { onChange(o.value); setOpen(false); }}>{o.label}</button>)}
+                    {opts.map(o => <button key={String(o.value)} type="button" className={`cf-pop__item${o.value === cur.value ? ' is-sel' : ''}`} onClick={() => pick(o.value)}>{o.label}</button>)}
                 </div>
             </>)}
         </div>
     );
 }
 function ToggleChip({ chip, value, onChange }) {
+    const phone = usePhone();
     const on = !!value;
-    return (<div className={`cf-chip cf-chip--toggle${on ? ' is-on' : ''}`} role="button" onClick={() => onChange(!on)}><span className="cf-chip__label">{chip.label}</span><span className="cf-chip__state">{on ? 'On' : 'Off'}</span></div>);
+    return (
+        <button type="button" className={`cf-chip cf-chip--toggle${on ? ' is-on' : ''}`} role="switch" aria-checked={on} onClick={() => onChange(!on)}>
+            <span className="cf-chip__label">{chip.label}</span>
+            {phone ? <span className="auto-switch__track"><span className="auto-switch__thumb" /></span> : <span className="cf-chip__state">{on ? 'On' : 'Off'}</span>}
+        </button>
+    );
 }
 function NumberChip({ chip, value, onChange, onRemove }) {
-    return (<div className="cf-chip cf-chip--num"><span className="cf-chip__label">{chip.label}</span><input type="number" className="cf-num" value={value ?? ''} placeholder={chip.placeholder || ''} min={chip.min} max={chip.max} onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))} />{onRemove && <button className="cf-chip__rm" title="Remove" onClick={onRemove}>×</button>}</div>);
+    return (<div className="cf-chip cf-chip--num"><span className="cf-chip__label">{chip.label}</span><input type="number" inputMode="numeric" className="cf-num" value={value ?? ''} placeholder={chip.placeholder || ''} aria-label={chip.label} min={chip.min} max={chip.max} onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))} />{onRemove && <button className="cf-chip__rm" title="Remove" aria-label={`Remove ${chip.label}`} onClick={onRemove}>×</button>}</div>);
 }
 
 // Per-tool parameter chips (replaces the raw JSON args box).
@@ -2074,8 +2149,8 @@ function ToolArgsChips({ d, onChange, nodeList, registerActive }) {
                 : <ValueChip key={p.key} chip={{ label: p.label, type: p.multiline ? 'multiline' : 'value', acceptsData: true, mono: p.mono }} value={args[p.key]} onChange={(v) => setArg(p.key, v)} nodeList={nodeList} registerActive={registerActive} />)}
             {extra.map(k => <ValueChip key={k} chip={{ label: k, type: 'value', acceptsData: true }} value={args[k]} onChange={(v) => setArg(k, v)} nodeList={nodeList} registerActive={registerActive} onRemove={() => { setArg(k, undefined); setCustomKeys(cs => cs.filter(x => x !== k)); }} />)}
             {adding ? (
-                <div className="cf-row__head">
-                    <input className="cf-num" style={{ width: 140 }} autoFocus placeholder="parameter name" value={newKey} onChange={(e) => setNewKey(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && newKey.trim()) { setCustomKeys(cs => [...cs, newKey.trim()]); setNewKey(''); setAdding(false); } }} />
+                <div className="cf-row__head cf-newkey">
+                    <input className="cf-num" autoFocus placeholder="parameter name" aria-label="Parameter name" {...LITERAL} value={newKey} onChange={(e) => setNewKey(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && newKey.trim()) { setCustomKeys(cs => [...cs, newKey.trim()]); setNewKey(''); setAdding(false); } }} />
                     <button className="cf-add" onClick={() => { if (newKey.trim()) setCustomKeys(cs => [...cs, newKey.trim()]); setNewKey(''); setAdding(false); }}>Add</button>
                 </div>
             ) : <div className="cf-tray"><button className="cf-add" onClick={() => setAdding(true)}><span className="cf-add__plus">+</span> Add a custom field</button></div>}
@@ -2094,7 +2169,7 @@ function SwitchCases({ d, onChange, nodeList, registerActive }) {
                     <div className="cf-row" key={i}>
                         <div className="cf-row__head">
                             <ChoiceChip chip={{ label: 'When' }} value={c.op || '=='} options={SWITCH_OP_OPTIONS} onChange={(v) => setCase(i, { op: v })} />
-                            <button className="cf-chip__rm" title="Remove case" style={{ marginLeft: 'auto' }} onClick={() => onChange({ cases: cases.filter((_, idx) => idx !== i) })}>×</button>
+                            <button className="cf-chip__rm" title="Remove case" aria-label="Remove case" onClick={() => onChange({ cases: cases.filter((_, idx) => idx !== i) })}>×</button>
                         </div>
                         <ValueChip chip={{ label: 'Value', type: 'value', acceptsData: true }} value={(c.value ?? c.equals ?? '')} onChange={(v) => setCase(i, { value: v })} nodeList={nodeList} registerActive={registerActive} />
                         <ValueChip chip={{ label: 'Route label', type: 'value', acceptsData: false }} value={c.handle || ''} onChange={(v) => setCase(i, { handle: v })} />
@@ -2138,6 +2213,7 @@ function compileScheduleCron(sd) {
 // `weeklyTimes` shape: { '0': '09:00', '3': '14:30' } (dow 0=Sun … 6=Sat).
 // Specific dates fire ONCE via `runAt[]` (ISO local strings parsed server-side).
 const DOW_FULL = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DOW_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 function compileWeeklyTimesCrons(weeklyTimes) {
     const byTime = new Map();
@@ -2186,6 +2262,7 @@ function monthMatrix(year, month /* 0-11 */) {
     return cells;
 }
 function CalendarPickerModal({ initialWeekly, initialRunAt, onSave, onClose }) {
+    const phone = usePhone();
     const [weekly, setWeekly] = useState(() => ({ ...(initialWeekly || {}) }));
     const [runAt, setRunAt] = useState(() => Array.isArray(initialRunAt) ? [...initialRunAt] : []);
     const [defaultTime, setDefaultTime] = useState('09:00');
@@ -2215,97 +2292,84 @@ function CalendarPickerModal({ initialWeekly, initialRunAt, onSave, onClose }) {
     const cells = monthMatrix(viewYear, viewMonth);
     const todayYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
     const weeklyEntries = Object.keys(weekly).map(k => Number(k)).sort((a, b) => a - b);
+    const removeMark = phone ? <CloseIcon size={16} strokeWidth={2} /> : '×';
+    const panes = (<>
+        <section className="cal__pane">
+            <div className="cf-sec__label">Recurring weekly</div>
+            <div className="cf-hint">Pick the days this should run. Each day can have its own time.</div>
+            <div className="cf-chip cal__row is-default">
+                <span className="cf-chip__label">Default time</span>
+                <input type="time" className="cf-num" aria-label="Default time" value={defaultTime} onChange={(e) => setDefaultTime(e.target.value)} />
+                <button className="cf-add" onClick={applyDefaultToAll} disabled={!weeklyEntries.length}>Apply to all</button>
+            </div>
+            <div className="cf-tray cf-days is-7">
+                {DOW_LABELS.map(([label, dow]) => (
+                    <button key={dow} type="button" aria-pressed={weekly[dow] !== undefined} className={`cf-add${weekly[dow] !== undefined ? ' is-on' : ''}`} onClick={() => toggleDow(dow)}>{label}</button>
+                ))}
+            </div>
+            {weeklyEntries.length === 0 && <div className="cf-hint">No days picked yet.</div>}
+            {weeklyEntries.map(dow => (
+                <div key={dow} className="cf-chip cal__row">
+                    <span className="cf-chip__label">{phone ? DOW_LONG[dow] : DOW_FULL[dow]}</span>
+                    <input type="time" className="cf-num" aria-label={`Time on ${DOW_LONG[dow]}`} value={weekly[dow]} onChange={(e) => setDowTime(dow, e.target.value)} />
+                    <button className="cf-chip__rm" onClick={() => toggleDow(dow)} title="Remove" aria-label={`Remove ${DOW_LONG[dow]}`}>{removeMark}</button>
+                </div>
+            ))}
+        </section>
+        <section className="cal__pane">
+            <div className="cf-sec__label">Specific dates (one-off)</div>
+            <div className="cal__nav">
+                <button className="cf-add" onClick={prevMonth} aria-label="Previous month">{phone ? <ChevronLeft /> : '‹'}</button>
+                <div className="cal__month">{MONTH_FULL[viewMonth]} {viewYear}</div>
+                <button className="cf-add" onClick={nextMonth} aria-label="Next month">{phone ? <ChevronRight /> : '›'}</button>
+            </div>
+            <div className="cal__grid">
+                {DOW_LABELS.map(([lbl, dow]) => <div key={dow} className="cal__dow">{lbl}</div>)}
+                {cells.map((day, i) => {
+                    if (!day) return <div key={i} />;
+                    const ymd = cellYmd(day);
+                    const isSelected = !!runAtForDay(day);
+                    const isPast = ymd < todayYmd;
+                    return (
+                        <button key={i} type="button" onClick={() => toggleDate(day)} disabled={isPast && !isSelected} title={isPast ? 'Past date' : ''}
+                            aria-pressed={isSelected} aria-label={`${MONTH_FULL[viewMonth]} ${day}`}
+                            className={`cal__day${isSelected ? ' is-on' : ''}${ymd === todayYmd ? ' is-today' : ''}${isPast ? ' is-past' : ''}`}>{day}</button>
+                    );
+                })}
+            </div>
+            {runAt.length === 0 && <div className="cf-hint">No specific dates picked yet. {phone ? 'Tap' : 'Click'} a date above.</div>}
+            {runAt.map(iso => {
+                const d = new Date(iso);
+                if (Number.isNaN(d.getTime())) return null;
+                const tm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+                const label = `${MONTH_FULL[d.getMonth()].slice(0, 3)} ${d.getDate()}, ${d.getFullYear()}`;
+                return (
+                    <div key={iso} className="cf-chip cal__row is-date">
+                        <span className="cf-chip__label">{label}</span>
+                        <input type="time" className="cf-num" aria-label={`Time on ${label}`} value={tm} onChange={(e) => {
+                            const [hh, mm] = parseHHMM(e.target.value);
+                            setRunAtTime(iso, localIsoFromYMDHM(d.getFullYear(), d.getMonth(), d.getDate(), hh, mm));
+                        }} />
+                        <button className="cf-chip__rm" onClick={() => removeRunAt(iso)} title="Remove" aria-label={`Remove ${label}`}>{removeMark}</button>
+                    </div>
+                );
+            })}
+        </section>
+    </>);
+    const actions = (<>
+        <button className="auto-btn auto-btn--ghost" onClick={onClose}>Cancel</button>
+        <button className={`auto-btn auto-btn--${phone ? 'accent' : 'primary'}`} onClick={() => onSave({ weekly, runAt })}>Done</button>
+    </>);
+    if (phone) return <PhonePage className="auto-page" name="Calendar and time" onClose={onClose} foot={actions}><div className="cal">{panes}</div></PhonePage>;
     return (
         <div className="cf-modal-backdrop" onMouseDown={onClose}>
-            <PhoneLayer onClose={onClose} />
-            <div className="cf-modal" style={{ width: 820 }} onMouseDown={(e) => e.stopPropagation()}>
+            <div className="cf-modal is-wide" onMouseDown={(e) => e.stopPropagation()}>
                 <div className="cf-modal__head">
                     <b>Calendar &amp; time picker</b>
                     <button className="cf-chip__rm" onClick={onClose} aria-label="Close">×</button>
                 </div>
-                <div className="cf-modal__body cf-modal__body--split" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 0 }}>
-                    {/* Recurring weekly */}
-                    <div style={{ padding: 14, borderRight: '1px solid var(--rule)', overflowY: 'auto' }}>
-                        <div className="cf-sec__label">Recurring weekly</div>
-                        <div className="cf-hint" style={{ marginBottom: 8 }}>Pick the days this should run. Each day can have its own time.</div>
-                        <div className="cf-chip" style={{ marginBottom: 8 }}>
-                            <span className="cf-chip__label">Default time</span>
-                            <input type="time" className="cf-num" style={{ width: 110 }} value={defaultTime} onChange={(e) => setDefaultTime(e.target.value)} />
-                            <button className="cf-add" style={{ marginLeft: 'auto' }} onClick={applyDefaultToAll} disabled={!weeklyEntries.length}>Apply to all</button>
-                        </div>
-                        <div className="cf-tray" style={{ marginBottom: 10 }}>
-                            {DOW_LABELS.map(([label, dow]) => (
-                                <button key={dow} type="button" className={`cf-add${weekly[dow] !== undefined ? ' is-on' : ''}`} onClick={() => toggleDow(dow)}>{label}</button>
-                            ))}
-                        </div>
-                        {weeklyEntries.length === 0 && <div className="cf-hint">No days picked yet.</div>}
-                        {weeklyEntries.map(dow => (
-                            <div key={dow} className="cf-chip" style={{ marginBottom: 6 }}>
-                                <span className="cf-chip__label" style={{ width: 60 }}>{DOW_FULL[dow]}</span>
-                                <input type="time" className="cf-num" style={{ width: 110 }} value={weekly[dow]} onChange={(e) => setDowTime(dow, e.target.value)} />
-                                <button className="cf-chip__rm" onClick={() => toggleDow(dow)} title="Remove">×</button>
-                            </div>
-                        ))}
-                    </div>
-                    {/* Specific dates */}
-                    <div style={{ padding: 14, overflowY: 'auto' }}>
-                        <div className="cf-sec__label">Specific dates (one-off)</div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, marginBottom: 8 }}>
-                            <button className="cf-add" onClick={prevMonth}>‹</button>
-                            <div style={{ flex: 1, textAlign: 'center', fontWeight: 600, color: 'var(--ink)' }}>{MONTH_FULL[viewMonth]} {viewYear}</div>
-                            <button className="cf-add" onClick={nextMonth}>›</button>
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 3, marginBottom: 10 }}>
-                            {DOW_LABELS.map(([lbl, dow]) => (
-                                <div key={dow} style={{ textAlign: 'center', fontSize: 10, fontWeight: 700, color: 'var(--ink-3)', textTransform: 'uppercase' }}>{lbl}</div>
-                            ))}
-                            {cells.map((day, i) => {
-                                if (!day) return <div key={i} />;
-                                const ymd = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-                                const isSelected = !!runAtForDay(day);
-                                const isToday = ymd === todayYmd;
-                                const isPast = ymd < todayYmd;
-                                return (
-                                    <button
-                                        key={i}
-                                        type="button"
-                                        onClick={() => toggleDate(day)}
-                                        disabled={isPast && !isSelected}
-                                        title={isPast ? 'Past date' : ''}
-                                        style={{
-                                            aspectRatio: '1', border: '1px solid ' + (isSelected ? 'var(--accent)' : 'var(--rule-2, var(--rule))'),
-                                            background: isSelected ? 'var(--accent)' : (isToday ? 'var(--accent-soft, var(--bg))' : 'var(--bg)'),
-                                            color: isSelected ? '#fff' : (isPast ? 'var(--ink-3)' : 'var(--ink)'),
-                                            borderRadius: 7, fontSize: 12, fontWeight: isToday ? 700 : 500,
-                                            cursor: isPast && !isSelected ? 'not-allowed' : 'pointer', opacity: isPast && !isSelected ? 0.45 : 1,
-                                            padding: 0
-                                        }}
-                                    >{day}</button>
-                                );
-                            })}
-                        </div>
-                        {runAt.length === 0 && <div className="cf-hint">No specific dates picked yet. Click a date above.</div>}
-                        {runAt.map(iso => {
-                            const d = new Date(iso);
-                            if (Number.isNaN(d.getTime())) return null;
-                            const tm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-                            return (
-                                <div key={iso} className="cf-chip" style={{ marginBottom: 6 }}>
-                                    <span className="cf-chip__label" style={{ width: 96 }}>{MONTH_FULL[d.getMonth()].slice(0, 3)} {d.getDate()}, {d.getFullYear()}</span>
-                                    <input type="time" className="cf-num" style={{ width: 110 }} value={tm} onChange={(e) => {
-                                        const [hh, mm] = parseHHMM(e.target.value);
-                                        setRunAtTime(iso, localIsoFromYMDHM(d.getFullYear(), d.getMonth(), d.getDate(), hh, mm));
-                                    }} />
-                                    <button className="cf-chip__rm" onClick={() => removeRunAt(iso)} title="Remove">×</button>
-                                </div>
-                            );
-                        })}
-                    </div>
-                </div>
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', padding: 12, borderTop: '1px solid var(--rule)' }}>
-                    <button className="auto-btn auto-btn--ghost" onClick={onClose}>Cancel</button>
-                    <button className="auto-btn auto-btn--primary" onClick={() => onSave({ weekly, runAt })}>Done</button>
-                </div>
+                <div className="cf-modal__body cal">{panes}</div>
+                <div className="cal__foot">{actions}</div>
             </div>
         </div>
     );
@@ -2314,14 +2378,15 @@ function CalendarPickerModal({ initialWeekly, initialRunAt, onSave, onClose }) {
 function DayPillRow({ items, selected, onToggle }) {
     const sel = new Set(selected || []);
     return (
-        <div className="cf-tray">
+        <div className={`cf-tray cf-days is-${items.length === 12 ? 6 : 7}`}>
             {items.map(([label, value]) => (
-                <button key={value} type="button" className={`cf-add${sel.has(value) ? ' is-on' : ''}`} onClick={() => { const next = new Set(sel); if (next.has(value)) next.delete(value); else next.add(value); onToggle([...next]); }}>{label}</button>
+                <button key={value} type="button" aria-pressed={sel.has(value)} className={`cf-add${sel.has(value) ? ' is-on' : ''}`} onClick={() => { const next = new Set(sel); if (next.has(value)) next.delete(value); else next.add(value); onToggle([...next]); }}>{label}</button>
             ))}
         </div>
     );
 }
 function ScheduleChips({ d, onChange }) {
+    const phone = usePhone();
     const ms = Number(d.intervalMs) || 0;
     let unit = 'minutes', amount = 5;
     if (ms > 0) { const u = [...SCHEDULE_UNITS].reverse().find(([, m]) => ms % m === 0) || SCHEDULE_UNITS[0]; unit = u[0]; amount = Math.round(ms / u[1]); }
@@ -2371,12 +2436,14 @@ function ScheduleChips({ d, onChange }) {
         <div className="cf-sec">
             <ChoiceChip chip={{ label: 'Mode' }} value={mode} options={MODE_OPTS} onChange={switchMode} />
             {mode === 'interval' && (<>
-                <div className="cf-chip cf-chip--num"><span className="cf-chip__label">Run every</span><input type="number" min="1" className="cf-num" value={amount} onChange={(e) => apply(e.target.value, unit)} /></div>
-                <ChoiceChip chip={{ label: 'Unit' }} value={unit} options={SCHEDULE_UNITS.map(([n]) => ({ value: n, label: n }))} onChange={(v) => apply(amount, v)} />
+                <div className="cf-duo">
+                    <div className="cf-chip cf-chip--num"><span className="cf-chip__label">Run every</span><input type="number" inputMode="numeric" min="1" className="cf-num" aria-label="Run every" value={amount} onChange={(e) => apply(e.target.value, unit)} /></div>
+                    <ChoiceChip chip={{ label: 'Unit' }} value={unit} options={SCHEDULE_UNITS.map(([n]) => ({ value: n, label: n }))} onChange={(v) => apply(amount, v)} />
+                </div>
                 <CountdownLine intervalMs={ms} anchorMs={Number(d.anchorMs)} />
             </>)}
             {(mode === 'daily' || mode === 'weekly' || mode === 'monthly') && (<>
-                <div className="cf-chip"><span className="cf-chip__label">At time</span><input type="time" className="cf-num" style={{ width: 110 }} value={time} onChange={(e) => patchSchedule({ scheduleTime: e.target.value })} /></div>
+                <div className="cf-chip cf-chip--num"><span className="cf-chip__label">At time</span><input type="time" className="cf-num" aria-label="At time" value={time} onChange={(e) => patchSchedule({ scheduleTime: e.target.value })} /></div>
                 {mode === 'weekly' && (
                     <div className="cf-chip cf-chip--multi"><span className="cf-chip__label">On days</span>
                         <DayPillRow items={DOW_LABELS} selected={d.scheduleDow || []} onToggle={(v) => patchSchedule({ scheduleDow: v })} />
@@ -2390,14 +2457,14 @@ function ScheduleChips({ d, onChange }) {
                 <div className="cf-chip cf-chip--multi"><span className="cf-chip__label">{months.length ? 'In months' : 'Months (empty = every month)'}</span>
                     <DayPillRow items={MONTH_LABELS} selected={months} onToggle={(v) => patchSchedule({ scheduleMonths: v })} />
                 </div>
-                {d.cron && <div className="cf-hint" style={{ fontVariantNumeric: 'tabular-nums', color: 'var(--ink-3)', fontSize: 11 }}>Cron: <code>{d.cron}</code></div>}
+                {d.cron && <div className="cf-hint cf-cron">Cron: <code>{d.cron}</code></div>}
             </>)}
             {mode === 'cron' && (
                 <ValueChip chip={{ label: 'Cron (min hour dom mon dow)', type: 'value', acceptsData: false, placeholder: '0 9 * * 1-5' }} value={d.cron || ''} onChange={(v) => onChange({ cron: v, scheduleMode: 'cron', intervalMs: 0 })} />
             )}
             {mode === 'calendar' && (<>
-                <button className="cf-add" style={{ width: '100%', justifyContent: 'center', padding: '8px 12px', fontSize: 12.5 }} onClick={() => setCalOpen(true)}>
-                    <span className="cf-add__plus">📅</span> Open calendar &amp; time picker
+                <button className="cf-add cal-open" onClick={() => setCalOpen(true)}>
+                    {phone ? <CalendarDays /> : <span className="cf-add__plus">📅</span>} Open calendar &amp; time picker
                 </button>
                 {(d.crons || []).length === 0 && (d.runAt || []).length === 0 && (
                     <div className="cf-hint">Pick recurring days (each with its own time) and/or specific one-off dates.</div>
@@ -2406,7 +2473,7 @@ function ScheduleChips({ d, onChange }) {
                     <div className="cf-chip cf-chip--multi">
                         <span className="cf-chip__label">Recurring</span>
                         {(d.crons || []).map((c, i) => (
-                            <div key={i} style={{ fontSize: 11.5, color: 'var(--ink-2)', padding: '2px 0' }}>• {fmtCronHuman(c)}</div>
+                            <div key={i} className="cal-line">• {fmtCronHuman(c)}</div>
                         ))}
                     </div>
                 )}
@@ -2414,7 +2481,7 @@ function ScheduleChips({ d, onChange }) {
                     <div className="cf-chip cf-chip--multi">
                         <span className="cf-chip__label">Specific dates</span>
                         {(d.runAt || []).map((iso, i) => (
-                            <div key={i} style={{ fontSize: 11.5, color: 'var(--ink-2)', padding: '2px 0' }}>• {fmtRunAt(iso)}</div>
+                            <div key={i} className="cal-line">• {fmtRunAt(iso)}</div>
                         ))}
                     </div>
                 )}
@@ -2436,15 +2503,14 @@ function ScheduleChips({ d, onChange }) {
 }
 function WebhookChip({ ctx }) {
     const w = ctx.webhookUrl;
-    const box = { wordBreak: 'break-all', background: 'var(--bg)', border: '1px solid var(--rule-2)', borderRadius: 6, padding: 8 };
     const curl = w ? `curl -X POST '${w.url}' -H '${w.header}: ${w.token}' -H 'Content-Type: application/json' -d '{}'` : '';
     return (<div className="cf-sec">
         <button className="cf-add" onClick={ctx.onGenWebhook}><span className="cf-add__plus">+</span> {w ? 'Rotate webhook token' : 'Generate webhook token'}</button>
-        {w && <div className="cf-hint" style={box}>
+        {w && <div className="cf-hint cf-hook">
             <div><b>URL:</b> {w.url}</div>
             <div><b>Header:</b> {w.header}: {w.token}</div>
-            <button className="cf-add" style={{ marginTop: 6 }} onClick={() => ctx.onCopyWebhook(curl)}>{ctx.copied ? 'Copied' : 'Copy curl command'}</button>
-            {w.legacyUrl && <div style={{ marginTop: 8 }}>Sender can't set headers? Use <span style={{ fontFamily: 'monospace' }}>{w.legacyUrl}</span> instead (the token then appears in logs).</div>}
+            <button className="cf-add" onClick={() => ctx.onCopyWebhook(curl)}>{ctx.copied ? 'Copied' : 'Copy curl command'}</button>
+            {w.legacyUrl && <div className="cf-hook__old">Sender can't set headers? Use <span>{w.legacyUrl}</span> instead (the token then appears in logs).</div>}
         </div>}
         <div className="cf-hint">POST to the URL with the token in the {w ? w.header : 'X-Webhook-Token'} header; the request body becomes the run input. Rotating invalidates the old token.</div>
     </div>);
@@ -2689,6 +2755,7 @@ const CHIP_LIB_BY_ID = Object.fromEntries(CHIP_LIBRARY.map(c => [c.id, c]));
 // Attach an output transform to the selected node from its inspector (replaces
 // the old drag-from-the-left-rail flow). Click to open a searchable list.
 function TransformAdder({ attached = [], onAdd }) {
+    const phone = usePhone();
     const [open, setOpen] = useState(false);
     const [q, setQ] = useState('');
     const ql = q.trim().toLowerCase();
@@ -2698,7 +2765,11 @@ function TransformAdder({ attached = [], onAdd }) {
             <button type="button" className={`cf-add${open ? ' is-on' : ''}`} onClick={() => { setOpen(o => !o); setQ(''); }}>
                 <span className="cf-add__plus">+</span> Add a clean-up step
             </button>
-            {open && (
+            {open && phone && (
+                <PickPage title="Add a clean-up step" placeholder="Search clean-up steps" onClose={() => setOpen(false)} onPick={(i) => { onAdd(i.key); setOpen(false); }}
+                    items={avail.map(c => ({ key: c.id, label: c.label, note: c.desc, group: c.category }))} />
+            )}
+            {open && !phone && (
                 <div className="cf-tadd__panel">
                     <input className="cf-binput" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search transforms…" autoFocus style={{ marginBottom: 6 }} />
                     <div className="cf-tadd__list">
@@ -2717,6 +2788,7 @@ function TransformAdder({ attached = [], onAdd }) {
 }
 
 function ChipBoard({ node, ctx, onChange }) {
+    const phone = usePhone();
     const d = node.data || {}; const kind = d.kind;
     // NOTE: do NOT filter out `special: 'toolArgs'` here — that hid the
     // Parameters section (a tool/Script Block node's args, e.g. the Python
@@ -2769,7 +2841,7 @@ function ChipBoard({ node, ctx, onChange }) {
             <div className="cf-sec__label">Clean up the output (optional)</div>
             {attached.length > 0 && (
                 <div className="cf-tray">{attached.map((cid, i) => { const c = CHIP_LIB_BY_ID[cid]; return (
-                    <span key={i} className="cf-chip-pill" title={c ? c.desc : cid}>{c ? c.label : cid}<button className="cf-sub__x" onClick={() => onChange({ chips: attached.filter((_, j) => j !== i) })}>×</button></span>
+                    <span key={i} className="cf-chip-pill" title={c ? c.desc : cid}>{c ? c.label : cid}<button className="cf-sub__x" aria-label={`Remove ${c ? c.label : cid}`} onClick={() => onChange({ chips: attached.filter((_, j) => j !== i) })}>×</button></span>
                 ); })}</div>
             )}
             {canAddTransforms && <TransformAdder attached={attached} onAdd={(id) => { if (!attached.includes(id)) onChange({ chips: [...attached, id] }); }} />}
@@ -2783,15 +2855,15 @@ function ChipBoard({ node, ctx, onChange }) {
         <div className="cf-board">
             {/* If a node has no main field (merge/output/manual), show its Advanced
                 fields inline rather than an empty box + lone disclosure. */}
-            <div className="cf-sec" style={{ gap: 8 }}>{(mainEmpty ? shownAdv : shownMain).map(renderField)}</div>
+            <div className="cf-sec cf-fields">{(mainEmpty ? shownAdv : shownMain).map(renderField)}</div>
             {mainEmpty && transformsBlock}
             {hasAdvanced && (
                 <div className="cf-sec">
-                    <button type="button" className="cf-advhead" onClick={() => setAdvOpen(o => !o)}>
-                        <span aria-hidden>{advOpen ? '▾' : '▸'}</span> Advanced
+                    <button type="button" className="cf-advhead" aria-expanded={advOpen} onClick={() => setAdvOpen(o => !o)}>
+                        {phone ? <>Advanced {advOpen ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}</> : <><span aria-hidden>{advOpen ? '▾' : '▸'}</span> Advanced</>}
                     </button>
                     {advOpen && (<>
-                        {shownAdv.length > 0 && <div className="cf-sec" style={{ gap: 8 }}>{shownAdv.map(renderField)}</div>}
+                        {shownAdv.length > 0 && <div className="cf-sec cf-fields">{shownAdv.map(renderField)}</div>}
                         {transformsBlock}
                     </>)}
                 </div>
@@ -2855,7 +2927,6 @@ function ChipBuilder({ onClose, customChips, onSaved, notify }) {
     const fieldSugg = oneKind ? knownFieldsForKind(oneKind) : [];
     return (
         <div className="cf-modal-backdrop" onMouseDown={onClose}>
-            <PhoneLayer onClose={onClose} />
             <div className="cf-modal" onMouseDown={(e) => e.stopPropagation()}>
                 <div className="cf-modal__head"><b>Chip builder</b><button className="cf-chip__rm" onClick={onClose} aria-label="Close">×</button></div>
                 <div className="cf-modal__body">
@@ -2918,7 +2989,9 @@ function ChipBuilder({ onClose, customChips, onSaved, notify }) {
     );
 }
 
-function NodeConfig({ node, typeLabel, runningModels = [], lastRun, allOutputs = {}, nodeList = [], edgeList = [], width = 300, mobile = false, onClose, onResizeStart, onChange, onDelete, webhookUrl, onGenWebhook, copied, onCopyWebhook, customChips = [], onOpenChipBuilder }) {
+const INSPECTOR_TABS = [{ value: 'parameters', label: 'Parameters' }, { value: 'settings', label: 'Settings' }, { value: 'docs', label: 'Docs' }];
+
+function NodeConfig({ node, typeLabel, runningModels = [], lastRun, allOutputs = {}, nodeList = [], edgeList = [], width = 300, phone = false, onClose, onResizeStart, onChange, onDelete, webhookUrl, onGenWebhook, copied, onCopyWebhook, customChips = [], onOpenChipBuilder }) {
     const kind = node.data.kind;
     const d = node.data;
     // Fields available from the node feeding into this one (for the dedup-key
@@ -2947,69 +3020,75 @@ function NodeConfig({ node, typeLabel, runningModels = [], lastRun, allOutputs =
     // Everything the chip board needs to render this node's chips + data palette.
     const chipCtx = { runningModels, nodeList, edgeList, parseFields, incomingFields, customChips, webhookUrl, onGenWebhook, copied, onCopyWebhook, onOpenChipBuilder };
 
+    const title = d.label || typeLabel || kind;
+    const icon = <span className="auto-panel__icon" style={{ background: `color-mix(in oklab, var(--cat-${categoryOf(kind)}) 16%, transparent)`, color: `var(--cat-${categoryOf(kind)})` }}><HeadIcon size={16} strokeWidth={2} /></span>;
+    const content = (<>
+        {tab === 'parameters' && <ChipBoard node={node} ctx={chipCtx} onChange={onChange} />}
+
+        {tab === 'settings' && (
+            <div className="cf-board">
+                <div className="cf-sec">
+                    <div className="cf-sec__label">State</div>
+                    <label className="auto-switch" style={{ padding: '2px 0' }}>
+                        <input type="checkbox" checked={!d.disabled} onChange={() => onChange({ disabled: !d.disabled })} />
+                        <span className="auto-switch__track"><span className="auto-switch__thumb" /></span>
+                        <span>{d.disabled ? `${phone ? 'Step' : 'Node'} disabled — skipped on run` : `${phone ? 'Step' : 'Node'} enabled`}</span>
+                    </label>
+                </div>
+                <div className="cf-sec">
+                    <div className="cf-sec__label">Danger zone</div>
+                    <button className="auto-btn auto-btn--danger auto-btn--block auto-btn--sm" onClick={onDelete}>
+                        <Trash2 size={13} /> <span>Delete this {phone ? 'step' : 'node'}</span>
+                    </button>
+                </div>
+            </div>
+        )}
+
+        {tab === 'docs' && (
+            <div className="cf-board">
+                <div className="cf-sec">
+                    <div className="cf-sec__label">About</div>
+                    <div className="cf-hint">{typeLabel || kind}{isTrigger ? ' — starts the workflow.' : ''}</div>
+                </div>
+                <div className="cf-sec">
+                    <div className="cf-sec__label">Reference this step</div>
+                    <div className="auto-panel__ref">
+                        <code>{nodeRef}</code>
+                        <button className="auto-panel__refbtn" onClick={copyRef}>{refCopied ? <Check size={12} /> : <Copy size={12} />}{refCopied ? 'Copied' : 'Copy'}</button>
+                    </div>
+                    <div className="cf-hint" style={{ marginTop: 6 }}>{phone
+                        ? 'Paste this into a field of a later step to use what this step produced.'
+                        : 'Drop this into a later node’s field (or use its “{ }” picker) to pass this step’s output downstream.'}</div>
+                </div>
+            </div>
+        )}
+    </>);
+
     return (
         <DataTagsContext.Provider value={tagGroups}>
-        <div className={mobile ? 'auto-panel--phone' : undefined} role={mobile ? 'dialog' : undefined} aria-label={mobile ? 'Step settings' : undefined} style={mobile
-            ? { position: 'fixed', inset: 0, zIndex: 60, width: '100%', overflowY: 'auto', background: 'var(--surface)' }
-            : { position: 'relative', width, borderLeft: '1px solid var(--rule)', flexShrink: 0, overflowY: 'auto', padding: 12, background: 'var(--surface)' }}>
-            {!mobile && onResizeStart && <ResizeHandle onResizeStart={onResizeStart} />}
-            {mobile && <PhoneLayer onClose={onClose} />}
+        {phone ? (
+            <PhonePage className="auto-page" lead={icon} name={title} meta={typeLabel || kind} label="Step settings" closeLabel="Back to the workflow" onClose={onClose}
+                tools={<Segments label="Step settings" value={tab} onChange={setTab} options={INSPECTOR_TABS} />}>
+                {content}
+            </PhonePage>
+        ) : (
+        <div style={{ position: 'relative', width, borderLeft: '1px solid var(--rule)', flexShrink: 0, overflowY: 'auto', padding: 12, background: 'var(--surface)' }}>
+            {onResizeStart && <ResizeHandle onResizeStart={onResizeStart} />}
             <div className="auto-panel__head">
-                {mobile && (
-                    <button className="auto-btn auto-btn--icon auto-btn--sm" onClick={onClose} aria-label="Back to the workflow" style={{ flexShrink: 0 }}><ArrowLeft size={20} /></button>
-                )}
-                <span className="auto-panel__icon" style={{ background: `color-mix(in oklab, var(--cat-${consoleCat(kind)}) 16%, transparent)`, color: `var(--cat-${consoleCat(kind)})` }}><HeadIcon size={16} strokeWidth={2} /></span>
+                {icon}
                 <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="auto-panel__title" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.label || typeLabel || kind}</div>
+                    <div className="auto-panel__title" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</div>
                     <div className="auto-panel__sub">{typeLabel || kind}</div>
                 </div>
                 <button className="auto-btn auto-btn--icon auto-btn--sm auto-btn--danger" onClick={onDelete} title="Delete node" style={{ flexShrink: 0 }}><Trash2 size={14} /></button>
             </div>
 
             <div className="auto-insptabs">
-                <button className={`auto-insptab${tab === 'parameters' ? ' is-on' : ''}`} onClick={() => setTab('parameters')}>Parameters</button>
-                <button className={`auto-insptab${tab === 'settings' ? ' is-on' : ''}`} onClick={() => setTab('settings')}>Settings</button>
-                <button className={`auto-insptab${tab === 'docs' ? ' is-on' : ''}`} onClick={() => setTab('docs')}>Docs</button>
+                {INSPECTOR_TABS.map(t => <button key={t.value} className={`auto-insptab${tab === t.value ? ' is-on' : ''}`} onClick={() => setTab(t.value)}>{t.label}</button>)}
             </div>
-
-            {tab === 'parameters' && <ChipBoard node={node} ctx={chipCtx} onChange={onChange} />}
-
-            {tab === 'settings' && (
-                <div className="cf-board">
-                    <div className="cf-sec">
-                        <div className="cf-sec__label">State</div>
-                        <label className={`auto-switch${false ? ' is-disabled' : ''}`} style={{ padding: '2px 0' }}>
-                            <input type="checkbox" checked={!d.disabled} onChange={() => onChange({ disabled: !d.disabled })} />
-                            <span className="auto-switch__track"><span className="auto-switch__thumb" /></span>
-                            <span>{d.disabled ? 'Node disabled — skipped on run' : 'Node enabled'}</span>
-                        </label>
-                    </div>
-                    <div className="cf-sec">
-                        <div className="cf-sec__label">Danger zone</div>
-                        <button className="auto-btn auto-btn--danger auto-btn--block auto-btn--sm" onClick={onDelete}>
-                            <Trash2 size={13} /> <span>Delete this node</span>
-                        </button>
-                    </div>
-                </div>
-            )}
-
-            {tab === 'docs' && (
-                <div className="cf-board">
-                    <div className="cf-sec">
-                        <div className="cf-sec__label">About</div>
-                        <div className="cf-hint">{typeLabel || kind}{isTrigger ? ' — starts the workflow.' : ''}</div>
-                    </div>
-                    <div className="cf-sec">
-                        <div className="cf-sec__label">Reference this step</div>
-                        <div className="auto-panel__ref">
-                            <code>{nodeRef}</code>
-                            <button className="auto-panel__refbtn" onClick={copyRef}>{refCopied ? <Check size={12} /> : <Copy size={12} />}{refCopied ? 'Copied' : 'Copy'}</button>
-                        </div>
-                        <div className="cf-hint" style={{ marginTop: 6 }}>Drop this into a later node’s field (or use its “{'{ }'}” picker) to pass this step’s output downstream.</div>
-                    </div>
-                </div>
-            )}
+            {content}
         </div>
+        )}
         </DataTagsContext.Provider>
     );
 }
@@ -3190,15 +3269,6 @@ function NodeStatusDot({ status }) {
  * Library). The Builder screen is the existing 3-pane editor.
  * ============================================================ */
 
-// Node kind → category color suffix (mirrors AutomationNode.colorCat).
-function consoleCat(kind) {
-    if (!kind) return 'cyan';
-    if (kind.startsWith('trigger.')) return 'amber';
-    if (kind === 'model') return 'mint';
-    if (kind.startsWith('gate.') || kind === 'merge' || kind === 'map') return 'violet';
-    if (kind === 'output' || kind === 'slack' || kind === 'telegram' || kind === 'telegram_get') return 'coral';
-    return 'cyan';
-}
 function nodeKindOf(n) { return (n && (n.kind || (n.data && n.data.kind) || n.type)) || ''; }
 
 const CONSOLE_RAIL = [
@@ -3208,22 +3278,16 @@ const CONSOLE_RAIL = [
     { id: 'library', label: 'Library', Icon: Boxes },
 ];
 
-function AutoIconRail({ screen, setScreen, onChat }) {
+function AutoIconRail({ screen, setScreen }) {
     return (
         <nav className="auto-iconrail">
             <div className="auto-iconrail__brand" title="Automations">A</div>
-            {onChat && (
-                <button type="button" className="auto-iconrail__btn" onClick={onChat}>
-                    <ArrowLeft size={18} strokeWidth={1.8} /><span className="auto-iconrail__lbl">Chat</span>
-                </button>
-            )}
             {CONSOLE_RAIL.map(r => (
                 <button key={r.id} type="button"
                     className={`auto-iconrail__btn${screen === r.id ? ' is-active' : ''}`}
                     title={r.label} aria-label={r.label}
                     onClick={() => setScreen(r.id)}>
                     <r.Icon size={18} strokeWidth={1.8} />
-                    <span className="auto-iconrail__lbl">{r.label}</span>
                 </button>
             ))}
             <div className="auto-iconrail__sp" />
@@ -3240,7 +3304,7 @@ function FlowChain({ nodes }) {
             {shown.map((n, i) => (
                 <React.Fragment key={i}>
                     {i > 0 && <span className="auto-chain__dash" />}
-                    <span className={`auto-chain__chip cc-${consoleCat(nodeKindOf(n))}`} />
+                    <span className={`auto-chain__chip cc-${categoryOf(nodeKindOf(n))}`} />
                 </React.Fragment>
             ))}
             {list.length > shown.length && <span className="auto-chain__more">+{list.length - shown.length}</span>}
@@ -3312,7 +3376,10 @@ function runMatchesFilter(status, f) {
     return true;
 }
 
+const secondsOf = (ms) => (ms != null ? `${(ms / 1000).toFixed(1)}s` : '—');
+
 function RunsScreen({ automations = [], onOpenBuilder, confirm, notify }) {
+    const phone = usePhone();
     const [runs, setRuns] = useState([]);
     const [loading, setLoading] = useState(true);
     const [filter, setFilter] = useState('all');
@@ -3352,7 +3419,7 @@ function RunsScreen({ automations = [], onOpenBuilder, confirm, notify }) {
         const flowIds = Array.from(new Set(runs.map(r => r._flowId)));
         if (!flowIds.length) return;
         const ok = confirm
-            ? await confirm({ title: 'Clear run history', message: `Clear all run history across ${flowIds.length} automation${flowIds.length === 1 ? '' : 's'}? This cannot be undone.`, confirmLabel: 'Clear', danger: true })
+            ? await confirm({ title: 'Clear run history', message: `Clear all run history across ${flowIds.length} automation${flowIds.length === 1 ? '' : 's'}? This cannot be undone.`, confirmText: 'Clear' })
             : window.confirm('Clear all run history? This cannot be undone.');
         if (!ok) return;
         setClearing(true);
@@ -3365,6 +3432,59 @@ function RunsScreen({ automations = [], onOpenBuilder, confirm, notify }) {
 
     const filtered = runs.filter(r => runMatchesFilter(r.status, filter));
     const wfNodes = (active && automations.find(a => a.id === active._flowId)?.nodes) || [];
+    const closeRun = () => { setActive(null); setDetail(null); };
+    const openInBuilder = () => onOpenBuilder(automations.find(a => a.id === active._flowId));
+
+    const runBody = active && (
+        <div className="auto-runmodal__body">
+            <div className="auto-detmeta">
+                {phone
+                    ? <div><div className="auto-detk">Result</div><div className="auto-detv auto-detstate"><NodeStatusDot status={active.status} /> {active.status}</div></div>
+                    : <div><div className="auto-detk">Flow</div><div className="auto-detv">{active._flow}</div></div>}
+                <div><div className="auto-detk">Trigger</div><div className="auto-detv">{active.trigger}</div></div>
+                <div><div className="auto-detk">Duration</div><div className="auto-detv">{secondsOf(active.durationMs)}</div></div>
+                <div><div className="auto-detk">Started</div><div className="auto-detv">{fmtRunTime(active.startedAt)}</div></div>
+            </div>
+            {detail && detail.error && <div className="auto-deterr">{detail.error}</div>}
+            {!detail && <div className="auto-tempty">Loading steps…</div>}
+            {detail && (
+                <div className="auto-steps">
+                    {(detail.nodes || []).map((n, i) => {
+                        const wf = (wfNodes || []).find(x => x.id === n.nodeId);
+                        const label = (wf && wf.data && (wf.data.label || wf.data.tool)) || nodeFriendlyType(n.type) || n.nodeId;
+                        const summary = n.status === 'skipped' ? 'Skipped' : summarizeNodeOutput(n.output);
+                        const arts = (n.output && typeof n.output === 'object' && Array.isArray(n.output._artifacts))
+                            ? n.output._artifacts.filter(a => a && a.url && a.name) : [];
+                        const last = i === detail.nodes.length - 1;
+                        return (
+                            <div key={i} className="auto-step">
+                                {!last && <div className="auto-step__ln" />}
+                                <span className="auto-step__sd"><NodeStatusDot status={n.status} /></span>
+                                <div className="auto-step__bd">
+                                    <div className="auto-step__nm">{label}<span className={`auto-step__tag s-${String(n.status || '').toLowerCase()}`}>{n.status}</span></div>
+                                    {n.error
+                                        ? <div className="auto-step__err">{n.error}</div>
+                                        : summary && <div className="auto-step__sum">{summary}</div>}
+                                    {arts.length > 0 && (
+                                        <div className="auto-step__arts">
+                                            {arts.map((a, j) => {
+                                                const dlUrl = withDownloadFlag(a.url);
+                                                return (
+                                                    <a key={j} href={dlUrl} download={a.name} target="_blank" rel="noopener noreferrer"
+                                                        onClick={(e) => { e.preventDefault(); saveArtifactViaBlob(dlUrl, a.name).catch(() => { window.location.href = dlUrl; }); }}
+                                                        className="auto-step__art"><Download size={11} /> {a.name}</a>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
 
     return (
         <div className="auto-screen">
@@ -3374,12 +3494,27 @@ function RunsScreen({ automations = [], onOpenBuilder, confirm, notify }) {
                     <div className="auto-psub">Executions across all automations</div>
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
-                    <button className="auto-btn auto-btn--ghost" onClick={loadAll}><RotateCcw size={14} /> <span>Refresh</span></button>
-                    <button className="auto-btn auto-btn--danger" onClick={clearAll} disabled={clearing || runs.length === 0}>
+                    <button className="auto-btn auto-btn--ghost" onClick={loadAll} aria-label="Refresh"><RotateCcw size={14} /> <span>Refresh</span></button>
+                    <button className="auto-btn auto-btn--danger" onClick={clearAll} disabled={clearing || runs.length === 0} aria-label="Clear history">
                         <Trash2 size={14} /> <span>{clearing ? 'Clearing…' : 'Clear history'}</span>
                     </button>
                 </div>
             </div>
+            {phone ? (<>
+                <div className="flow-filter"><Segments label="Show" value={filter} onChange={setFilter} options={RUN_FILTERS.map(f => ({ value: f.id, label: f.label }))} /></div>
+                {!loading && filtered.length === 0 && <div className="auto-tempty">{runs.length ? 'No runs like this.' : 'Nothing has run yet.'}</div>}
+                <ul className="page-rows">
+                    {filtered.map(r => (
+                        <li key={r.id}>
+                            <button type="button" className="page-row" onClick={() => openRun(r)}>
+                                <span className="auto-tdot" style={{ background: runStatusColor(r.status) }} />
+                                <span className="page-row-text"><b>{r._flow || 'Flow'}</b><small><i>{r.status}</i> · {fmtRunTime(r.startedAt)} · {r.trigger}</small></span>
+                                <span className="page-row-end">{secondsOf(r.durationMs)}</span>
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            </>) : (<>
             <div className="auto-filters">
                 {RUN_FILTERS.map(f => (
                     <span key={f.id} className={`auto-fchip${filter === f.id ? ' is-on' : ''}`} onClick={() => setFilter(f.id)}>{f.label}</span>
@@ -3396,69 +3531,30 @@ function RunsScreen({ automations = [], onOpenBuilder, confirm, notify }) {
                             <div className="auto-tflow"><span className="auto-tflow__nm">{r._flow || 'Flow'}</span><span className="auto-tflow__tg">{r.trigger}</span></div>
                             <div className="auto-tmut">{fmtRunTime(r.startedAt)}</div>
                             <div className="auto-tid">{String(r.id).slice(0, 10)}</div>
-                            <div className="auto-tmut">{r.durationMs != null ? `${(r.durationMs / 1000).toFixed(1)}s` : '—'}</div>
+                            <div className="auto-tmut">{secondsOf(r.durationMs)}</div>
                         </div>
                     ))}
                 </div>
             </div>
-            {active && (
-                <div className="cf-modal-backdrop" onMouseDown={() => { setActive(null); setDetail(null); }}>
-                    <PhoneLayer onClose={() => { setActive(null); setDetail(null); }} />
+            </>)}
+            {active && phone && (
+                <PhonePage className="auto-page" name={active._flow || 'Run'} meta={`Run ${String(active.id).slice(0, 12)}`} label="Run" onClose={closeRun}
+                    foot={onOpenBuilder && <button className="auto-btn" onClick={openInBuilder}>Open this automation</button>}>
+                    {runBody}
+                </PhonePage>
+            )}
+            {active && !phone && (
+                <div className="cf-modal-backdrop" onMouseDown={closeRun}>
                     <div className="auto-runmodal" onMouseDown={(e) => e.stopPropagation()}>
                         <div className="auto-runmodal__head">
                             <div className="auto-detid">{String(active.id).slice(0, 12)}</div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                                {onOpenBuilder && <button className="auto-linkbtn" onClick={() => onOpenBuilder(automations.find(a => a.id === active._flowId))}>Open in builder →</button>}
+                                {onOpenBuilder && <button className="auto-linkbtn" onClick={openInBuilder}>Open in builder →</button>}
                                 <span className="auto-pill" style={{ color: runStatusColor(active.status), borderColor: 'transparent', background: 'transparent', textTransform: 'capitalize' }}>{active.status}</span>
-                                <button className="ai-modal__close" onClick={() => { setActive(null); setDetail(null); }} title="Close"><CloseIcon size={16} /></button>
+                                <button className="ai-modal__close" onClick={closeRun} title="Close"><CloseIcon size={16} /></button>
                             </div>
                         </div>
-                        <div className="auto-runmodal__body">
-                            <div className="auto-detmeta">
-                                <div><div className="auto-detk">Flow</div><div className="auto-detv">{active._flow}</div></div>
-                                <div><div className="auto-detk">Trigger</div><div className="auto-detv">{active.trigger}</div></div>
-                                <div><div className="auto-detk">Duration</div><div className="auto-detv">{active.durationMs != null ? `${(active.durationMs / 1000).toFixed(1)}s` : '—'}</div></div>
-                                <div><div className="auto-detk">Started</div><div className="auto-detv">{fmtRunTime(active.startedAt)}</div></div>
-                            </div>
-                            {detail && detail.error && <div className="auto-deterr">{detail.error}</div>}
-                            {!detail && <div className="auto-tempty">Loading steps…</div>}
-                            {detail && (
-                                <div className="auto-steps">
-                                    {(detail.nodes || []).map((n, i) => {
-                                        const wf = (wfNodes || []).find(x => x.id === n.nodeId);
-                                        const label = (wf && wf.data && (wf.data.label || wf.data.tool)) || nodeFriendlyType(n.type) || n.nodeId;
-                                        const summary = n.status === 'skipped' ? 'Skipped' : summarizeNodeOutput(n.output);
-                                        const arts = (n.output && typeof n.output === 'object' && Array.isArray(n.output._artifacts))
-                                            ? n.output._artifacts.filter(a => a && a.url && a.name) : [];
-                                        const last = i === detail.nodes.length - 1;
-                                        return (
-                                            <div key={i} className="auto-step">
-                                                {!last && <div className="auto-step__ln" />}
-                                                <span className="auto-step__sd"><NodeStatusDot status={n.status} /></span>
-                                                <div className="auto-step__bd">
-                                                    <div className="auto-step__nm">{label}<span className={`auto-step__tag s-${String(n.status || '').toLowerCase()}`}>{n.status}</span></div>
-                                                    {n.error
-                                                        ? <div className="auto-step__err">{n.error}</div>
-                                                        : summary && <div className="auto-step__sum">{summary}</div>}
-                                                    {arts.length > 0 && (
-                                                        <div className="auto-step__arts">
-                                                            {arts.map((a, j) => {
-                                                                const dlUrl = withDownloadFlag(a.url);
-                                                                return (
-                                                                    <a key={j} href={dlUrl} download={a.name} target="_blank" rel="noopener noreferrer"
-                                                                        onClick={(e) => { e.preventDefault(); saveArtifactViaBlob(dlUrl, a.name).catch(() => { window.location.href = dlUrl; }); }}
-                                                                        className="auto-step__art"><Download size={11} /> {a.name}</a>
-                                                                );
-                                                            })}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            )}
-                        </div>
+                        {runBody}
                     </div>
                 </div>
             )}
@@ -3475,6 +3571,8 @@ function LibraryScreen({ groupedPalette = {}, categoryOrder = [], categoryLabel 
     const [pending, setPending] = useState(null); // node item awaiting an automation choice
     const [customTypes, setCustomTypes] = useState([]);
     const [builder, setBuilder] = useState(null); // { base? } when open
+    const phone = usePhone();
+    const [custom, setCustom] = useState(null); // phone: the custom block whose actions are shown
     const query = q.trim().toLowerCase();
     const match = (it) => !query || (`${it.label} ${it.description || ''}`).toLowerCase().includes(query);
     const live = automations.filter(a => !a.archived);
@@ -3487,7 +3585,7 @@ function LibraryScreen({ groupedPalette = {}, categoryOrder = [], categoryLabel 
 
     const onSaved = async () => { setBuilder(null); await loadCustom(); if (onPaletteChanged) await onPaletteChanged(); notify && notify('Custom block saved'); };
     const removeType = async (nt) => {
-        const ok = confirm ? await confirm({ title: 'Delete block', message: `Delete the custom block “${nt.name}”? Flows already using it keep working.`, confirmLabel: 'Delete', danger: true }) : window.confirm('Delete this block?');
+        const ok = confirm ? await confirm({ title: 'Delete block', message: `Delete the custom block “${nt.name}”? Flows already using it keep working.`, confirmText: 'Delete' }) : window.confirm('Delete this block?');
         if (!ok) return;
         try {
             const r = await fetch(`/api/node-types/${nt.id}`, { method: 'DELETE', credentials: 'include' });
@@ -3502,6 +3600,35 @@ function LibraryScreen({ groupedPalette = {}, categoryOrder = [], categoryLabel 
         setPending(item);
     };
     const myCustom = customTypes.filter(c => match({ label: c.name, description: c.description }));
+    const addTo = (flowId) => { onAddToFlow(pending, flowId); setPending(null); };
+
+    if (phone) return (
+        <div className="auto-screen">
+            <div className="auto-phead">
+                <div className="auto-ptitle">Library</div>
+                <button type="button" className="auto-btn" onClick={() => setBuilder({})}><Plus /> <span>New block</span></button>
+            </div>
+            <div className="flow-search">
+                <input className="page-search" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search blocks" aria-label="Search blocks" {...LITERAL} enterKeyHint="search" />
+            </div>
+            <PickRows searching={!!query} onPick={(i) => (i.block ? setCustom(i.block) : choose(i))} rows={[
+                ...myCustom.map(nt => ({ ...stepRow(customAsPaletteItem(nt), 'Your blocks'), key: `own-${nt.id}`, note: [nt._ownerName, nt.description].filter(Boolean).join(' · '), block: nt })),
+                ...categoryOrder.flatMap(cat => (groupedPalette[cat] || []).filter(match).map(item => stepRow(item, categoryLabel[cat] || cat))),
+            ]} />
+            <Sheet open={!!custom} onClose={() => setCustom(null)} title={custom ? custom.name : ''}>
+                <button type="button" className="sheet-item" onClick={() => { setCustom(null); choose(customAsPaletteItem(custom)); }}><Plus /><span>Add to an automation</span></button>
+                <button type="button" className="sheet-item" onClick={() => { setCustom(null); setBuilder({ base: custom }); }}><Wand2 /><span>Change it</span></button>
+                <button type="button" className="sheet-item is-danger" onClick={() => { setCustom(null); removeType(custom); }}><Trash2 /><span>Delete</span></button>
+            </Sheet>
+            <Sheet open={!!pending} onClose={() => setPending(null)} title={pending ? `Add “${pending.label}” to` : ''}>
+                {live.map(a => (
+                    <button key={a.id} type="button" className="sheet-item" onClick={() => addTo(a.id)}><Workflow /><span>{a.name || 'Untitled'}</span></button>
+                ))}
+                <button type="button" className="sheet-item" onClick={() => addTo(null)}><Plus /><span>A new automation</span></button>
+            </Sheet>
+            {builder && <NodeBuilderModal base={builder.base} onClose={() => setBuilder(null)} onSaved={onSaved} notify={notify} />}
+        </div>
+    );
 
     return (
         <div className="auto-screen">
@@ -3521,7 +3648,7 @@ function LibraryScreen({ groupedPalette = {}, categoryOrder = [], categoryLabel 
                         <div className="auto-libsection"><span className="auto-libsection__t">Custom blocks</span><span className="auto-libsection__c">{myCustom.length}</span><span className="auto-libsection__hr" /></div>
                         {myCustom.map(nt => (
                             <div key={nt.id} className="auto-ncard auto-ncard--custom">
-                                <span className={`auto-ncard__cat cc-${consoleCat(nt.baseType)}`} />
+                                <span className={`auto-ncard__cat cc-${categoryOf(nt.baseType)}`} />
                                 <div className="auto-ncard__nm">{nt.name}{nt._ownerName ? <span className="auto-ncard__owner">{nt._ownerName}</span> : null}</div>
                                 {nt.description && <div className="auto-ncard__des">{nt.description}</div>}
                                 <div className="auto-ncard__actions">
@@ -3541,7 +3668,7 @@ function LibraryScreen({ groupedPalette = {}, categoryOrder = [], categoryLabel 
                             <div className="auto-libsection"><span className="auto-libsection__t">{categoryLabel[cat] || cat}</span><span className="auto-libsection__c">{items.length}</span><span className="auto-libsection__hr" /></div>
                             {items.map(item => (
                                 <div key={item.key} className="auto-ncard" onClick={() => choose(item)}>
-                                    <span className={`auto-ncard__cat cc-${consoleCat(item.kind)}`} />
+                                    <span className={`auto-ncard__cat cc-${categoryOf(item.kind)}`} />
                                     <div className="auto-ncard__nm">{item.label}</div>
                                     {item.description && <div className="auto-ncard__des">{item.description}</div>}
                                     <div className="auto-ncard__add"><Plus size={13} /> Add to flow</div>
@@ -3553,19 +3680,18 @@ function LibraryScreen({ groupedPalette = {}, categoryOrder = [], categoryLabel 
             </div>
             {pending && (
                 <div className="cf-modal-backdrop" onMouseDown={() => setPending(null)}>
-                    <PhoneLayer onClose={() => setPending(null)} />
                     <div className="auto-pickflow" onMouseDown={(e) => e.stopPropagation()}>
                         <div className="auto-pickflow__head">Add “{pending.label}” to…</div>
                         <div className="auto-pickflow__list">
                             {live.map(a => (
-                                <button key={a.id} className="auto-pickflow__item" onClick={() => { onAddToFlow(pending, a.id); setPending(null); }}>
+                                <button key={a.id} className="auto-pickflow__item" onClick={() => addTo(a.id)}>
                                     <span style={{ width: 7, height: 7, borderRadius: '50%', background: a.enabled !== false ? 'var(--cat-mint)' : 'var(--ink-4)' }} />
                                     <span className="auto-pickflow__nm">{a.name || 'Untitled'}</span>
                                     <span className="auto-pickflow__meta">{Array.isArray(a.nodes) ? a.nodes.length : 0} nodes</span>
                                 </button>
                             ))}
                         </div>
-                        <button className="auto-pickflow__new" onClick={() => { onAddToFlow(pending, null); setPending(null); }}>
+                        <button className="auto-pickflow__new" onClick={() => addTo(null)}>
                             <Plus size={14} /> New automation
                         </button>
                     </div>
@@ -3580,6 +3706,7 @@ function LibraryScreen({ groupedPalette = {}, categoryOrder = [], categoryLabel 
 // one) → the loaded model drafts a node-type → preview → save. POST /build drafts;
 // POST/PUT /api/node-types persists.
 function NodeBuilderModal({ base, onClose, onSaved, notify }) {
+    const phone = usePhone();
     const isEdit = !!base;
     const [prompt, setPrompt] = useState('');
     const [building, setBuilding] = useState(false);
@@ -3617,47 +3744,53 @@ function NodeBuilderModal({ base, onClose, onSaved, notify }) {
     };
 
     const defaultsEntries = preview && preview.defaults ? Object.entries(preview.defaults) : [];
-    return (
-        <div className="cf-modal-backdrop" onMouseDown={onClose}>
-            <PhoneLayer onClose={onClose} />
-            <div className="auto-nbmodal" onMouseDown={(e) => e.stopPropagation()}>
-                <div className="auto-nbmodal__head">
-                    <span className="auto-nbmodal__title">{isEdit ? `Edit “${base.name}”` : 'Build a node'}</span>
-                    <button className="ai-modal__close" onClick={onClose} title="Close"><CloseIcon size={16} /></button>
-                </div>
-                <div className="auto-nbmodal__body">
-                    <label className="ai-modal__label">{isEdit ? 'Describe the change' : 'Describe the block you want'}</label>
-                    <textarea className="ai-modal__composer" style={{ minHeight: 96 }} value={prompt} onChange={(e) => setPrompt(e.target.value)}
-                        placeholder={isEdit ? 'e.g. also pre-fill the channel to #alerts and keep only the message field editable' : 'e.g. a connector that posts a message to my Slack #alerts channel'} />
-                    <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                        <button className="auto-btn auto-btn--accent" onClick={build} disabled={building || !prompt.trim()}>
-                            <span>{building ? 'Building…' : (preview && !isEdit ? 'Rebuild' : 'Build with AI')}</span>
-                        </button>
+    const title = isEdit ? `Edit “${base.name}”` : 'Build a node';
+    const buildButton = (
+        <button className={`auto-btn${phone && preview ? '' : ' auto-btn--accent'}`} onClick={build} disabled={building || !prompt.trim()}>
+            <span>{building ? 'Building…' : (preview && !isEdit ? 'Rebuild' : 'Build with AI')}</span>
+        </button>
+    );
+    const body = (
+        <div className="auto-nbmodal__body">
+            <label className="ai-modal__label">{isEdit ? 'Describe the change' : 'Describe the block you want'}</label>
+            <textarea className="ai-modal__composer" style={{ minHeight: 96 }} value={prompt} onChange={(e) => setPrompt(e.target.value)}
+                placeholder={isEdit ? 'e.g. also pre-fill the channel to #alerts and keep only the message field editable' : 'e.g. a connector that posts a message to my Slack #alerts channel'} />
+            {!phone && <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>{buildButton}</div>}
+            {err && <div className="auto-deterr" style={{ marginTop: 10 }}>{err}</div>}
+            {preview && preview.name && (
+                <div className="auto-nbprev">
+                    <div className="auto-nbprev__top">
+                        <input className="auto-nbprev__name" value={preview.name} onChange={(e) => setPreview(p => ({ ...p, name: e.target.value }))} />
+                        <span className={`auto-pill cc-${categoryOf(preview.baseType)}`} style={{ background: 'transparent', color: `var(--cat-${categoryOf(preview.baseType)})` }}>{preview.category}</span>
                     </div>
-                    {err && <div className="auto-deterr" style={{ marginTop: 10 }}>{err}</div>}
-                    {preview && preview.name && (
-                        <div className="auto-nbprev">
-                            <div className="auto-nbprev__top">
-                                <input className="auto-nbprev__name" value={preview.name} onChange={(e) => setPreview(p => ({ ...p, name: e.target.value }))} />
-                                <span className={`auto-pill cc-${consoleCat(preview.baseType)}`} style={{ background: 'transparent', color: `var(--cat-${consoleCat(preview.baseType)})` }}>{preview.category}</span>
-                            </div>
-                            <div className="auto-nbprev__base">specializes <code>{preview.baseType}</code></div>
-                            <textarea className="auto-nbprev__desc" value={preview.description || ''} onChange={(e) => setPreview(p => ({ ...p, description: e.target.value }))} placeholder="Description" />
-                            {defaultsEntries.length > 0 && (
-                                <div className="auto-nbprev__sec"><div className="auto-nbprev__lbl">Pre-filled</div>
-                                    {defaultsEntries.map(([k, v]) => <div key={k} className="auto-nbprev__kv"><code>{k}</code><span>{String(typeof v === 'object' ? JSON.stringify(v) : v).slice(0, 90)}</span></div>)}
-                                </div>
-                            )}
-                            {(preview.fields || []).length > 0 && (
-                                <div className="auto-nbprev__sec"><div className="auto-nbprev__lbl">Editable fields</div><div className="auto-nbprev__fields">{preview.fields.join(' · ')}</div></div>
-                            )}
+                    <div className="auto-nbprev__base">specializes <code>{preview.baseType}</code></div>
+                    <textarea className="auto-nbprev__desc" value={preview.description || ''} onChange={(e) => setPreview(p => ({ ...p, description: e.target.value }))} placeholder="Description" />
+                    {defaultsEntries.length > 0 && (
+                        <div className="auto-nbprev__sec"><div className="auto-nbprev__lbl">Pre-filled</div>
+                            {defaultsEntries.map(([k, v]) => <div key={k} className="auto-nbprev__kv"><code>{k}</code><span>{String(typeof v === 'object' ? JSON.stringify(v) : v).slice(0, 90)}</span></div>)}
                         </div>
                     )}
+                    {(preview.fields || []).length > 0 && (
+                        <div className="auto-nbprev__sec"><div className="auto-nbprev__lbl">Editable fields</div><div className="auto-nbprev__fields">{preview.fields.join(' · ')}</div></div>
+                    )}
                 </div>
-                <div className="auto-nbmodal__foot">
-                    <button className="auto-btn" onClick={onClose}>Cancel</button>
-                    <button className="auto-btn auto-btn--accent" onClick={save} disabled={!preview || !preview.name || saving}>{saving ? 'Saving…' : (isEdit ? 'Save changes' : 'Save block')}</button>
+            )}
+        </div>
+    );
+    const actions = (<>
+        {phone ? buildButton : <button className="auto-btn" onClick={onClose}>Cancel</button>}
+        {(preview || !phone) && <button className="auto-btn auto-btn--accent" onClick={save} disabled={!preview || !preview.name || saving}>{saving ? 'Saving…' : (isEdit ? 'Save changes' : 'Save block')}</button>}
+    </>);
+    if (phone) return <PhonePage className="auto-page" name={isEdit ? title : 'New block'} onClose={onClose} foot={actions}>{body}</PhonePage>;
+    return (
+        <div className="cf-modal-backdrop" onMouseDown={onClose}>
+            <div className="auto-nbmodal" onMouseDown={(e) => e.stopPropagation()}>
+                <div className="auto-nbmodal__head">
+                    <span className="auto-nbmodal__title">{title}</span>
+                    <button className="ai-modal__close" onClick={onClose} title="Close"><CloseIcon size={16} /></button>
                 </div>
+                {body}
+                <div className="auto-nbmodal__foot">{actions}</div>
             </div>
         </div>
     );
@@ -3665,34 +3798,20 @@ function NodeBuilderModal({ base, onClose, onSaved, notify }) {
 
 // Searchable "+" popup shown when the canvas is clicked — pick a node to drop
 // at that position. Fixed-positioned at the click point, clamped to viewport.
-function NodePicker({ x, y, items = [], onPick, onClose, sheet = false }) {
+function NodePicker({ x, y, items = [], onPick, onClose }) {
     const [q, setQ] = useState('');
     const inputRef = useRef(null);
     useEffect(() => {
-        if (sheet) return undefined; // the sheet handles closing, and focus would open the keyboard
         const t = setTimeout(() => { try { inputRef.current && inputRef.current.focus(); } catch (_) {} }, 0);
         const onKey = (e) => { if (e.key === 'Escape') onClose(); };
         window.addEventListener('keydown', onKey);
         return () => { clearTimeout(t); window.removeEventListener('keydown', onKey); };
-    }, [onClose, sheet]);
+    }, [onClose]);
     const query = q.trim().toLowerCase();
     const filtered = items.filter(it => !query || (`${it.label} ${it.description || ''}`).toLowerCase().includes(query));
-    const left = Math.max(8, Math.min(x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 268));
-    const top = Math.max(8, Math.min(y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 372));
-    if (sheet) {
-        return (
-            <Sheet open onClose={onClose} title="Add a step">
-                <input className="auto-stepsearch" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search steps…" aria-label="Search steps" />
-                {filtered.length === 0 && <div className="auto-addmenu__empty">No steps match.</div>}
-                {filtered.map(it => (
-                    <button key={it.key} type="button" className="sheet-item auto-stepitem" onClick={() => onPick(it)}>
-                        <i className={`auto-addmenu__dot cc-${consoleCat(it.kind)}`} />
-                        <span>{it.label}{it.description && <small>{it.description}</small>}</span>
-                    </button>
-                ))}
-            </Sheet>
-        );
-    }
+    const z = pageZoom();
+    const left = Math.max(8, Math.min(x / z, window.innerWidth / z - 268));
+    const top = Math.max(8, Math.min(y / z, window.innerHeight / z - 372));
     return (
         <>
             <div className="auto-addmenu-backdrop" onMouseDown={onClose} />
@@ -3705,7 +3824,7 @@ function NodePicker({ x, y, items = [], onPick, onClose, sheet = false }) {
                     {filtered.length === 0 && <div className="auto-addmenu__empty">No nodes match.</div>}
                     {filtered.slice(0, 50).map(it => (
                         <button key={it.key} className="auto-addmenu__item" onClick={() => onPick(it)} title={it.description || it.label}>
-                            <span className={`auto-addmenu__dot cc-${consoleCat(it.kind)}`} />
+                            <span className={`auto-addmenu__dot cc-${categoryOf(it.kind)}`} />
                             <span className="auto-addmenu__lbl">{it.label}</span>
                         </button>
                     ))}

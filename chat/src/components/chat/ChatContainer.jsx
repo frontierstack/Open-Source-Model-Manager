@@ -500,6 +500,7 @@ function LiveArtifacts({ messages, committed, open, setOpen, activeId, onSelect 
     // Code being written inside a streaming TOOL CALL (create_file etc.) —
     // the other way a deliverable gets written, and the more common one.
     const toolDrafts = useChatStore(s => s.streamingToolDrafts);
+    const phone = usePhone();
     // `committed` = artifacts of the saved messages, computed by the parent only
     // when the messages change (not per token).
     // The in-progress streaming block is extracted on its OWN (cheap) per token,
@@ -535,18 +536,19 @@ function LiveArtifacts({ messages, committed, open, setOpen, activeId, onSelect 
         }
         return list;
     }, [committed, isStreaming, streamingContent, toolDrafts, messages.length]);
-    // Auto-open the panel once when streaming code first appears. seenRef stays
+    // Auto-open the panel once when streaming code first appears, except on a
+    // phone: there it would cover the reply that is being read. seenRef stays
     // true for the rest of the stream so a user who closes it isn't fought; it
     // resets after the streaming block is gone (committed), ready for next time.
     const seenRef = useRef(false);
     useEffect(() => {
         const hasStreamingCode = artifacts.some(a => a.streaming);
         if (hasStreamingCode) {
-            if (!seenRef.current) { seenRef.current = true; setOpen(true); }
+            if (!seenRef.current) { seenRef.current = true; if (!phone) setOpen(true); }
         } else {
             seenRef.current = false;
         }
-    }, [artifacts, setOpen]);
+    }, [artifacts, setOpen, phone]);
     return (
         <ArtifactsPanel
             open={open && artifacts.length > 0}

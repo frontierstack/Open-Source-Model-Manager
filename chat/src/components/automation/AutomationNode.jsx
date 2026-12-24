@@ -86,23 +86,23 @@ export function iconFor(kind, data = {}) {
 
 // Visual category → accent color (matches the Automation Console design):
 // amber triggers · mint AI · cyan transform/fetch · violet logic · coral delivery.
-function colorCat(kind, data = {}) {
-    if (!kind) return 'c-cyan';
-    if (kind.startsWith('trigger.')) return 'c-amber';
-    if (kind === 'model') return 'c-mint';
-    if (kind.startsWith('gate.') || kind === 'merge' || kind === 'map') return 'c-violet';
-    if (kind === 'output' || kind === 'slack' || kind === 'telegram' || kind === 'telegram_get') return 'c-coral';
-    return 'c-cyan';
+export function categoryOf(kind) {
+    if (!kind) return 'cyan';
+    if (kind.startsWith('trigger.')) return 'amber';
+    if (kind === 'model') return 'mint';
+    if (kind.startsWith('gate.') || kind === 'merge' || kind === 'map') return 'violet';
+    if (kind === 'output' || kind === 'slack' || kind === 'telegram' || kind === 'telegram_get') return 'coral';
+    return 'cyan';
 }
 
-function categoryClass(kind, data = {}) {
+function categoryClass(kind) {
     // Legacy structural class (kept for trigger/gate/output specific rules) plus
     // the new color category that drives the accent bar + icon tint.
     let legacy = '';
     if (kind && kind.startsWith('trigger.')) legacy = 'auto-node--trigger';
     else if (kind && (kind.startsWith('gate.') || kind === 'merge')) legacy = 'auto-node--gate';
     else if (kind === 'output') legacy = 'auto-node--output';
-    return `${legacy} ${colorCat(kind, data)}`.trim();
+    return `${legacy} c-${categoryOf(kind)}`.trim();
 }
 
 // Short human "type" label shown under the node name (the design's .nty line).
@@ -195,7 +195,7 @@ export default function AutomationNode({ id, data, selected }) {
     const dotState = status === 'completed' ? 'ok' : status === 'failed' ? 'bad' : 'idle';
 
     return (
-        <div className={`auto-node ${categoryClass(kind, data)} ${statusClass} ${animClass} ${selected ? 'selected' : ''} ${chipOver ? 'is-chip-target' : ''} ${disabled ? 'is-disabled' : ''}`}
+        <div className={`auto-node ${categoryClass(kind)} ${statusClass} ${animClass} ${selected ? 'selected' : ''} ${chipOver ? 'is-chip-target' : ''} ${disabled ? 'is-disabled' : ''}`}
             onDragOver={onChipDragOver} onDragLeave={() => setChipOver(false)} onDrop={onChipDrop}>
             {/* category accent bar (top) */}
             <span className="auto-node__bar" />
