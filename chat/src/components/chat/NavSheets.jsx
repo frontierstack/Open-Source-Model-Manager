@@ -33,7 +33,7 @@ function NameForm({ name = '', label, action, onSave, onCancel }) {
     const [text, setText] = useState(name);
     const ref = useRef(null);
     // Typing replaces the old name; a long one shows its start.
-    useEffect(() => { ref.current.select(); ref.current.scrollLeft = 0; }, []);
+    useEffect(() => { ref.current.setSelectionRange(0, name.length, 'backward'); ref.current.scrollLeft = 0; }, []);
     const save = (e) => {
         e.preventDefault();
         if (text.trim()) onSave(text.trim());

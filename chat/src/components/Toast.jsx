@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { CheckCircle, XCircle, AlertTriangle, Info, X } from 'lucide-react';
 import { matches, PHONE_QUERY } from '../utils/overlay';
 
@@ -71,12 +71,65 @@ function ToastItem({ toast, onDismiss }) {
     );
 }
 
+/**
+ * Computers and tablets (phones: styles/dialogs.css alone): below the toolbar,
+ * at the right edge of the chat column, and only as many as fit above the chat
+ * box. That column moves with the sidebar and the Artifacts panel, so it is
+ * measured while notices are shown. Without a toolbar (automations), or with a
+ * dialog open whose buttons would be up there too, they stay at the bottom right.
+ */
+function place(stack) {
+    const bar = document.querySelector('.app-toolbar');
+    const atBar = !!bar && !matches(PHONE_QUERY) && !document.querySelector('.dlg:not(.confirm-dlg)');
+    const notices = [...stack.children].reverse(); // newest first
+    stack.classList.toggle('is-at-bar', atBar);
+    notices.forEach(n => { n.style.display = ''; });
+    if (!atBar) return;
+
+    const GAP = 16;
+    const { width, height } = stack.getBoundingClientRect();
+    const { right, bottom } = bar.getBoundingClientRect();
+    // A chat column narrower than a notice: it starts at the window's edge.
+    let left = Math.max(GAP, right - GAP - width);
+    let top = bottom + 8;
+
+    const panel = document.querySelector('.artifacts-panel');
+    const p = panel && panel.getBoundingClientRect();
+    if (p && left < p.right && left + width > p.left && top < p.bottom && top + height > p.top) {
+        // On the panel: beside it when there is room, else below its two rows of buttons.
+        const rows = [...panel.querySelectorAll('button')].map(b => b.getBoundingClientRect().bottom).filter(y => y < p.top + 130);
+        if (p.left - GAP - width >= GAP) left = p.left - GAP - width;
+        else top = Math.max(top, ...rows.map(y => y + 8));
+    }
+    stack.style.setProperty('--at-x', `${left}px`);
+    stack.style.setProperty('--at-y', `${top}px`);
+
+    const box = document.querySelector('.composer-wrapper')?.getBoundingClientRect();
+    if (!box || left >= box.right || left + width <= box.left) return;
+    notices.slice(1).filter(n => n.getBoundingClientRect().bottom > box.top).forEach(n => { n.style.display = 'none'; });
+}
+
 // Toast Container
 function ToastContainer({ toasts, onDismiss }) {
-    if (toasts.length === 0) return null;
+    const ref = useRef(null);
+    const shown = toasts.length > 0;
+    useLayoutEffect(() => {
+        if (!shown) return undefined;
+        const update = () => ref.current && place(ref.current);
+        update();
+        // The toolbar's width changes with the sidebar, the panel and the window;
+        // the interval is for a floating panel, dialogs and a growing chat box.
+        const bar = document.querySelector('.app-toolbar');
+        const watch = new ResizeObserver(update);
+        if (bar) watch.observe(bar);
+        const timer = setInterval(update, 200);
+        return () => { watch.disconnect(); clearInterval(timer); };
+    }, [shown, toasts]);
+    if (!shown) return null;
 
     return (
         <div
+            ref={ref}
             className="toast-stack fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none"
             aria-live="polite"
             aria-label="Notifications"

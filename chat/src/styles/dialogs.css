@@ -4,6 +4,13 @@
 /* A notice counts down to the moment it leaves. */
 .toast-bar > div { transform-origin: left; animation: toast-time linear forwards; }
 @keyframes toast-time { to { transform: scaleX(0); } }
+/* Computers and tablets: below the toolbar (Toast.jsx, place), newest on top and
+   three at most. They drop in instead of coming from the right, across the
+   Artifacts panel. */
+.toast-stack.is-at-bar { inset: var(--at-y) auto auto var(--at-x); width: max-content; max-width: calc(100vw - 32px); flex-direction: column-reverse; }
+.is-at-bar > :nth-last-child(n + 4) { display: none; }
+.is-at-bar .animate-toast-enter { animation: toast-down .2s ease-out; }
+.is-at-bar .animate-toast-exit { animation: toast-down .18s ease-in reverse forwards; }
 
 /* ---- Sign in (components/SignIn.jsx) ---- */
 .auth-page { background: var(--bg-primary); }
@@ -68,7 +75,7 @@
     .toast-item .toast-icon { margin-top: 1px; }
     .toast-item .toast-msg { font-size: 14px; --fs: 14px; line-height: 20px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     .toast-item.is-held .toast-msg { -webkit-line-clamp: none; }
-    .toast-item .toast-close { position: relative; inset: auto; width: 24px; height: 24px; margin: -2px 0; color: var(--ink-2); }
+    .toast-item .toast-close { position: relative; inset: auto; width: 30px; height: 30px; margin: -5px -2px -5px -4px; color: var(--ink-2); }
     .toast-item .toast-close svg { width: 16px; height: 16px; }
     .toast-item .toast-bar { display: none; }
     .toast-item.animate-toast-enter { animation: toast-down .2s ease-out; }
