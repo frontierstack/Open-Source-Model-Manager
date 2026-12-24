@@ -1984,9 +1984,9 @@ body[data-accent="rose"]    { --accent: oklch(0.6  0.17 15);  --accent-ink: oklc
     }
 
     /* Font Size preference (small/medium/large).
-       Scopes the reading size to PROSE — the message markdown, the composer
-       textarea and legacy .input-chat — plus the base body size that unsized
-       elements inherit. It used to force ONE !important size onto every
+       Scopes the reading size to PROSE — the message markdown and legacy
+       .input-chat (the chat box: styles/composer.css) — plus the base body size
+       that unsized elements inherit. It used to force ONE !important size onto every
        button/span/div/label/input in the app, so an 11px caption, a 12px chip
        label and a 15px paragraph all rendered at 15px and every control looked
        oversized (measured 2026-08-16). Chrome now keeps its authored sizes;
@@ -1998,16 +1998,13 @@ body[data-accent="rose"]    { --accent: oklch(0.6  0.17 15);  --accent-ink: oklc
 
     body.font-size-small .markdown-content,
     body.font-size-small .markdown-content :is(p, li, td, th, blockquote, span:not(.code-content *), div:not(.code-content)),
-    body.font-size-small .input-chat,
-    body.font-size-small .chat-composer-textarea { font-size: 0.8125rem !important; }
+    body.font-size-small .input-chat { font-size: 0.8125rem !important; }
     body.font-size-medium .markdown-content,
     body.font-size-medium .markdown-content :is(p, li, td, th, blockquote, span:not(.code-content *), div:not(.code-content)),
-    body.font-size-medium .input-chat,
-    body.font-size-medium .chat-composer-textarea { font-size: 0.9375rem !important; }
+    body.font-size-medium .input-chat { font-size: 0.9375rem !important; }
     body.font-size-large .markdown-content,
     body.font-size-large .markdown-content :is(p, li, td, th, blockquote, span:not(.code-content *), div:not(.code-content)),
-    body.font-size-large .input-chat,
-    body.font-size-large .chat-composer-textarea { font-size: 1.0625rem !important; }
+    body.font-size-large .input-chat { font-size: 1.0625rem !important; }
 
     body.font-size-small .markdown-content h1  { font-size: 1.5rem !important; }
     body.font-size-small .markdown-content h2  { font-size: 1.25rem !important; }
@@ -3221,10 +3218,6 @@ body[data-accent="rose"]    { --accent: oklch(0.6  0.17 15);  --accent-ink: oklc
 
 /* Safe area insets for notched devices */
 @supports (padding: env(safe-area-inset-bottom)) {
-    .input-area {
-        padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
-    }
-
     header {
         padding-top: calc(0.375rem + env(safe-area-inset-top));
     }
@@ -3242,24 +3235,7 @@ body[data-accent="rose"]    { --accent: oklch(0.6  0.17 15);  --accent-ink: oklc
 
 /* Header breadcrumb — on mobile, only show the last item (conversation title), drop "Chat /" prefix */
 
-/* Chat composer wrapper — generous gutters on desktop, tight on mobile */
-.composer-wrapper {
-    padding: 10px 28px 16px;
-}
-
-/* Very narrow phones (iPhone SE / mini): the persona + effort chips become
-   icon-only so the model name and send button always stay fully visible. */
-
-/* iPhone SE class (≤360px): the row is only ~258px of usable width, so trim the
-   chip padding as well — otherwise the fixed-size chips still total more than
-   the row and the right-hand group slides back over the persona chip. */
-
 /* User bubble — narrower on desktop, wider on mobile so short messages don't wrap awkwardly */
-
-/* Chat composer textarea — 14.5px on desktop, 16px on mobile to prevent iOS zoom-on-focus */
-.chat-composer-textarea {
-    font-size: 14.5px;
-}
 
 /* Touch tap feedback for inline-styled buttons that only have hover transforms */
 .tap-feedback {
@@ -3353,7 +3329,6 @@ body {
 .ctl:active { background: var(--ctl-active); }
 .ctl:disabled { opacity: .4; cursor: default; pointer-events: none; }
 .ctl:focus-visible,
-.composer-bottom-row button:focus-visible,
 .sb-row:focus-visible,
 .sb-search:focus-within {
     outline: 2px solid var(--ctl-ring);
@@ -3779,7 +3754,7 @@ body {
 
 /* Reduced motion — keep the state changes, drop the movement */
 @media (prefers-reduced-motion: reduce) {
-    .ctl, .sb-row, .sb-row::before, .sb-folder, .ctl-pop-item, .composer-box { transition: none !important; }
+    .ctl, .sb-row, .sb-row::before, .sb-folder, .ctl-pop-item { transition: none !important; }
 }
 
 /* ============================================
@@ -5527,7 +5502,6 @@ textarea.set-input.tpl-code { font-family: ui-monospace, SFMono-Regular, Menlo, 
 .set-pill.tpl-pill { gap: 3px; background: color-mix(in oklab, var(--ink) 9%, transparent); color: var(--ink-2); }
 .set-pill.tpl-pill svg { width: 10px; height: 10px; }
 .set-pill.tpl-pill.is-muted { color: var(--ink-4); font-weight: 500; }
-.composer-persona-tpl { flex-shrink: 0; display: inline-flex; align-items: center; height: 15px; padding: 0 5px; border-radius: 4px; font-size: 9.5px; --fs: 9.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; background: color-mix(in oklab, var(--ink) 9%, transparent); color: var(--ink-3); }
 .tpl-preview { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 24px; background: color-mix(in oklab, black 60%, transparent); }
 .tpl-preview-panel { display: flex; flex-direction: column; width: min(1180px, 100%); height: min(860px, 100%); border-radius: 12px; overflow: hidden; border: 1px solid var(--rule); background: var(--surface); box-shadow: 0 24px 60px rgba(0,0,0,.45); }
 .tpl-preview-head { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--rule); flex-shrink: 0; }

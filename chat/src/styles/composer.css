@@ -1,210 +1,350 @@
-/* Chat box: where you type, on every screen size */
+/* Chat box: where you type, on every screen size (ChatInput.jsx).
 
-/* Chat input width is intentionally fixed in ChatInput.jsx at
-   max-w-2xl mx-auto across every theme. Do not add per-theme input
-   width overrides here — the user has explicitly asked for a compact
-   centered input that never expands, and per-theme width gymnastics
-   previously made it worse. */
+     .chat-stage                  the page below the toolbar
+       .input-area                under the messages
+       .chat-empty-composer       in the middle of an empty chat
+         .composer-wrapper        one narrow width, the same in every theme and layout
+           .composer-queue        follow-ups the running reply has not read yet
+           .composer-box          the rounded container
+             .composer-files      pictures and files
+             .composer-text       the text field, grows line by line
+             .composer-bottom-row .composer-left: attach, persona
+                                  .composer-right: context, model, effort, stop, send
 
+   The pickers open in .composer-popover above the row, on phones in the shared
+   bottom sheet; the rows (.composer-opt) are the same. Chips lose their labels
+   by the width of the box, not of the window: an open Artifacts panel makes the
+   box as narrow as a phone. */
 
-/* Composer ------------------------------------------------------ */
+/* ── Where it sits ─────────────────────────────────────────────────────── */
+.chat-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.input-area { flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
+.chat-empty-stage { align-items: center; justify-content: center; padding: 0 16px 8vh; }
+.chat-empty-composer { width: 100%; max-width: 672px; }
+
+/* Never wider than this, in no theme and no layout: the user asked for a
+   compact, centred box. */
+.composer-wrapper {
+    --c-btn: 32px;                      /* attach, send, stop */
+    --c-chip: 30px;                     /* persona, model, effort */
+    --c-gap: 4px;
+    --c-pad: 8px;                       /* from the edge of the box to its buttons */
+    --c-radius: 22px;
+    --c-line: 24px;                     /* one line of text */
+    position: relative; z-index: 10;    /* the pickers cover the messages */
+    width: 100%; max-width: 720px; margin: 0 auto; padding: 8px 28px 22px;
+}
+
+/* Muted text that still has a contrast of 5:1 in every theme (--ink-3 has not).
+   Also for the pickers: the bottom sheet is not inside the box. */
+.composer-wrapper, .composer-opts, .composer-opt-note { --quiet: color-mix(in oklab, var(--ink-2) 70%, var(--ink-3)); }
+.composer-wrapper button:focus-visible { outline: 2px solid var(--ctl-ring); outline-offset: 1px; }
+.composer-wrapper :is(.composer-waiting-text, .composer-opt):focus-visible { outline-offset: -2px; }
+
+/* ── The container ─────────────────────────────────────────────────────── */
 .composer-box {
-    transition: border-color var(--ctl-ease), box-shadow var(--ctl-ease) !important;
+    container: composer / inline-size;
+    position: relative; cursor: text;
+    border: 1px solid var(--rule); border-radius: var(--c-radius); background: var(--surface);
+    box-shadow: 0 1px 2px rgb(0 0 0 / .05), 0 10px 30px -14px rgb(0 0 0 / .3);
+    transition: border-color var(--ctl-ease), box-shadow var(--ctl-ease);
 }
-.composer-box:focus-within {
-    border-color: color-mix(in oklab, var(--accent) 55%, var(--rule-2)) !important;
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 12%, transparent),
-                0 12px 32px -20px rgb(0 0 0 / .3) !important;
-}
-.composer-box .chat-composer-textarea::placeholder { color: var(--ink-3); opacity: .85; }
-.composer-bottom-row button { transition: background-color var(--ctl-ease), color var(--ctl-ease), transform var(--ctl-ease), opacity var(--ctl-ease), box-shadow var(--ctl-ease); }
-
-@media (max-width: 480px) {
-
-    /* Input area */
-    .input-chat {
-        font-size: 16px !important; /* Prevent zoom on iOS */
-    }
+.composer-box:has(.chat-composer-textarea:focus) {
+    border-color: color-mix(in oklab, var(--accent) 55%, var(--rule));
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 8%, transparent), 0 10px 30px -14px rgb(0 0 0 / .3);
 }
 
-@media (max-width: 768px) {
+/* The field and an invisible copy of its text share one grid cell. The copy
+   makes the cell as high as the text, the field fills it, and nothing has to be
+   measured while typing. The copy is a little narrower: iOS keeps a few pixels
+   free inside a text field. */
+.composer-text {
+    display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    max-height: calc(var(--c-line) * 9 + 20px); padding-top: 12px; /* scrolled text ends below the border */
+    margin-right: 6px; /* the scrollbar stays clear of the round corner */
+    font-size: 15px; line-height: var(--c-line);
+}
+.composer-text::after, .chat-composer-textarea { grid-area: 1 / 1; min-width: 0; padding: 2px 12px 6px 18px; font: inherit; letter-spacing: inherit; }
+.composer-text::after {
+    content: attr(data-text) ' '; visibility: hidden; overflow: hidden; pointer-events: none;
+    padding-right: 20px; white-space: pre-wrap; overflow-wrap: break-word;
+}
+.chat-composer-textarea {
+    display: block; width: 100%; height: 100%; margin: 0; border: 0; border-radius: 0; outline: 0; resize: none;
+    background: transparent; color: var(--ink); overflow-y: auto; overflow-wrap: break-word;
+}
+.chat-composer-textarea::placeholder { color: var(--quiet); opacity: 1; white-space: nowrap; }
+body.font-size-small .composer-text { --c-line: 22px; font-size: 14px; }
+body.font-size-large .composer-text { --c-line: 26px; font-size: 17px; }
 
-    .input-chat {
-        padding: 0.5rem 0.75rem;
-        min-height: 44px; /* Better touch target */
-        font-size: 16px !important; /* Prevent zoom on iOS */
-    }
+/* ── The row of controls ───────────────────────────────────────────────── */
+.composer-bottom-row { position: relative; display: flex; align-items: center; gap: var(--c-gap); min-width: 0; padding: 2px var(--c-pad) var(--c-pad); }
+.composer-left, .composer-right { display: flex; align-items: center; gap: var(--c-gap); min-width: 0; }
+.composer-right { margin-left: auto; }
+/* Only the two names give way when the row is full. */
+.composer-chip-anchor { display: flex; flex-shrink: 0; }
+.composer-chip-anchor:is(.is-persona, .is-model) { flex-shrink: 1; min-width: 0; }
+.composer-chip-anchor.is-context { position: relative; }
+
+.composer-attach, .composer-send, .composer-stop {
+    display: grid; place-items: center; flex-shrink: 0; width: var(--c-btn); height: var(--c-btn); padding: 0;
+    border: 0; border-radius: 50%; cursor: pointer;
+    transition: background-color var(--ctl-ease), color var(--ctl-ease), box-shadow var(--ctl-ease), transform var(--ctl-ease);
+}
+.composer-attach { background: transparent; color: var(--ink-2); }
+.composer-attach svg { width: 18px; height: 18px; }
+
+.composer-chip {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-width: 0; width: var(--width, auto); height: var(--c-chip); padding: 0 var(--side, 10px);
+    border: 0; border-radius: 999px; background: transparent; color: var(--ink-2); cursor: pointer;
+    font: inherit; font-size: 13px; font-weight: 500; line-height: 18px; white-space: nowrap;
+    transition: background-color var(--ctl-ease), color var(--ctl-ease), opacity var(--ctl-ease);
+}
+.composer-chip > svg { width: var(--icon, 15px); height: var(--icon, 15px); flex-shrink: 0; }
+.composer-chip > .composer-chip-caret { display: var(--words, block); width: 12px; height: 12px; margin-left: -2px; opacity: .7; transition: transform var(--ctl-ease); }
+.composer-chip[aria-expanded="true"] > .composer-chip-caret { transform: rotate(180deg); }
+.composer-chip-label { display: var(--words, block); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.composer-chip-badge { flex-shrink: 0; font-weight: 600; color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
+.composer-chip-persona { max-width: 190px; }
+.composer-chip-model { max-width: 250px; }
+.composer-chip.is-set { background: color-mix(in oklab, var(--accent) 13%, transparent); color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
+.composer-attach:focus-visible, .composer-chip[aria-expanded="true"] { background: var(--ctl-hover); color: var(--ink); }
+.composer-chip.is-set[aria-expanded="true"] { background: color-mix(in oklab, var(--accent) 20%, transparent); }
+.composer-attach:disabled, .composer-chip:disabled { background: transparent; color: var(--ink-2); opacity: .45; cursor: default; }
+.composer-chip.is-set:disabled { background: color-mix(in oklab, var(--accent) 13%, transparent); }
+
+.composer-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--ink-4); }
+.composer-dot.is-on { background: var(--ok); }
+.composer-dot.is-starting { background: var(--warning); }
+.composer-dot.is-bad { background: var(--danger); }
+
+.composer-send { background: var(--accent); color: var(--accent-ink); }
+@supports (color: oklch(from red l c h)) {
+    /* White on the light accents of ten themes is hardly visible: the arrow
+       turns dark there. */
+    .composer-send { color: oklch(from var(--accent) clamp(.2, (.68 - l) * 1000, 1) 0 0); }
+}
+.composer-send svg { width: 18px; height: 18px; }
+.composer-send:disabled { background: color-mix(in oklab, var(--ink) 9%, transparent); color: var(--ink-3); cursor: default; }
+.composer-stop { background: var(--ink); color: var(--bg); }
+.composer-stop::before { content: ''; width: 11px; height: 11px; border-radius: 3px; background: currentColor; }
+/* Something is typed: sending it is the main thing now. */
+.composer-stop.is-quiet { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--ink) 26%, transparent); }
+
+/* Context: a ring that fills up, the numbers in a small card */
+.composer-ctx {
+    display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; height: var(--c-chip); padding: 0 8px;
+    border: 0; border-radius: 999px; background: transparent; color: var(--quiet); cursor: default;
+    font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1;
+}
+.composer-ctx svg { width: 16px; height: 16px; transform: rotate(-90deg); }
+.composer-ctx circle { fill: none; stroke-width: 2.25; }
+.composer-ctx .is-track { stroke: color-mix(in oklab, var(--ink) 15%, transparent); }
+.composer-ctx .is-value { stroke: currentColor; }
+.composer-ctx.is-high { --level: var(--warning); background: color-mix(in oklab, var(--level) 13%, transparent); color: color-mix(in oklab, var(--level) 62%, var(--ink)); font-weight: 600; }
+.composer-ctx.is-full { --level: var(--danger); }
+.composer-tip {
+    position: absolute; right: 50%; bottom: calc(100% + 8px); z-index: 20; transform: translateX(50%);
+    display: grid; gap: 1px; width: max-content; max-width: 236px; padding: 9px 14px 10px;
+    border: 1px solid var(--rule); border-radius: 14px; background: var(--surface); box-shadow: var(--ctl-shadow-pop);
+    color: var(--quiet); font-size: 12.5px; line-height: 1.45; cursor: default;
+    opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .12s, visibility .12s;
+}
+.composer-tip strong { color: var(--ink); font-weight: 600; }
+.composer-ctx:is(:focus-visible, [aria-expanded="true"]) + .composer-tip { opacity: 1; visibility: visible; }
+
+/* ── Pictures and files ────────────────────────────────────────────────── */
+.composer-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-height: 180px; margin-right: 4px; padding: 10px 6px 0 10px; overflow-y: auto; cursor: default; }
+.composer-file { display: flex; align-items: center; min-width: 0; height: 48px; border: 1px solid var(--rule); border-radius: 13px; background: color-mix(in oklab, var(--ink) 4%, transparent); transition: border-color var(--ctl-ease); }
+.composer-file-open { display: flex; align-items: center; gap: 9px; min-width: 0; height: 100%; padding: 0 2px 0 7px; border: 0; border-radius: 12px; background: transparent; color: var(--ink); font: inherit; text-align: left; }
+button.composer-file-open { cursor: pointer; }
+.composer-file-icon { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; border-radius: 9px; background: color-mix(in oklab, var(--accent) 13%, transparent); color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
+.composer-file-icon svg { width: 17px; height: 17px; }
+.composer-file-text { display: block; min-width: 0; max-width: 172px; }
+.composer-file-name { display: flex; font-size: 13px; font-weight: 500; line-height: 18px; white-space: nowrap; }
+.composer-file-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.composer-file-meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); font-size: 12px; line-height: 16px; }
+.composer-file.is-picture .composer-file-open { padding: 0; }
+.composer-file.is-picture img { width: 46px; height: 46px; border-radius: 12px 0 0 12px; object-fit: cover; }
+.composer-file.is-busy { padding-right: 12px; }
+.composer-file.is-failed .composer-file-text { max-width: 270px; }
+.composer-file.is-failed { border-color: color-mix(in oklab, var(--danger) 45%, transparent); }
+.composer-file.is-failed .composer-file-icon { background: color-mix(in oklab, var(--danger) 13%, transparent); }
+.composer-file.is-failed :is(.composer-file-icon, .composer-file-meta) { color: color-mix(in oklab, var(--danger) 70%, var(--ink)); }
+.composer-files-clear { height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent; color: var(--quiet); font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+
+/* The small round × on files and waiting messages */
+.composer-x { display: grid; place-items: center; flex-shrink: 0; width: 20px; height: 20px; margin: 0 5px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--quiet); cursor: pointer; }
+.composer-x svg { width: 14px; height: 14px; }
+.composer-file.is-picture .composer-x, .composer-waiting-act + .composer-x { margin-left: 8px; } /* room for a finger beside it */
+
+/* ── Waiting messages: a tray that rests on the box ────────────────────── */
+.composer-queue {
+    container: waiting / inline-size;
+    max-height: 142px; margin: 0 16px -4px; padding: 3px 3px 7px; overflow-y: auto; overscroll-behavior: contain; /* three, and a bit of the next */
+    border: 1px solid var(--rule); border-bottom: 0; border-radius: 16px 16px 0 0;
+    background: color-mix(in oklab, var(--ink) 4%, var(--bg));
+}
+.composer-waiting { display: flex; align-items: center; gap: 2px; min-height: 38px; padding: 0 3px 0 11px; }
+.composer-waiting + .composer-waiting { border-top: 1px solid var(--rule); }
+.composer-waiting > svg { width: 14px; height: 14px; flex-shrink: 0; margin-right: 5px; color: var(--quiet); }
+.composer-waiting.is-steering > svg { color: var(--accent); }
+.composer-waiting-text { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 12px; padding: 6px 4px; border: 0; border-radius: 8px; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.composer-waiting-message { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13.5px; line-height: 19px; }
+.composer-waiting-state { flex-shrink: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); font-size: 12px; line-height: 17px; }
+.composer-waiting.is-full .composer-waiting-text { flex-direction: column; align-items: stretch; gap: 1px; }
+.composer-waiting.is-full .composer-waiting-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.composer-waiting-act { flex-shrink: 0; height: 26px; padding: 0 9px; border: 0; border-radius: 999px; background: transparent; color: var(--ink-2); font: inherit; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+/* Too narrow for one line: the state goes under the message. */
+@container waiting (max-width: 560px) {
+    .composer-waiting-text { flex-direction: column; align-items: stretch; gap: 0; padding: 5px 4px; }
+    .composer-waiting-message { flex: none; }
+    .composer-waiting-state { max-width: none; }
+    /* Opened: the text gets the full width, the buttons go below it. */
+    .composer-waiting.is-full { flex-wrap: wrap; justify-content: flex-end; padding-bottom: 8px; }
+    .composer-waiting.is-full > svg { align-self: flex-start; margin-top: 8px; }
+    .composer-waiting.is-full .composer-waiting-text { flex: 1 1 calc(100% - 30px); }
 }
 
-@media (max-width: 640px) {
-    .composer-wrapper {
-        padding: 8px 10px 12px;
-    }
-    /* The bottom row holds attach + persona + model + effort + send. On a phone
-       that is more content than the row is wide, and because flex items default
-       to min-width:auto they refused to shrink and OVERLAPPED each other
-       (the persona and model labels rendered on top of one another). Let every
-       chip shrink and truncate instead. */
-    .composer-bottom-row .composer-chip-anchor {
-        min-width: 0 !important;
-        flex: 0 1 auto !important;
-    }
-    .composer-chip-persona {
-        max-width: 104px !important;
-        flex: 0 1 auto !important;
-        min-width: 0 !important;
-    }
-    /* The model name is the most useful label, so it keeps the most room. */
-    .composer-chip-model {
-        max-width: 132px !important;
-        flex: 1 1 auto !important;
-        min-width: 44px !important;
-    }
-    .composer-chip-label {
-        min-width: 0 !important;
-    }
-    /* Persona / model / effort popovers.
-       They are absolutely positioned against their own chip wrapper, which is
-       only ~120px wide — so a 280px-min popover overflowed the viewport and two
-       of them could visually collide. On mobile we neutralise the per-chip
-       anchor and let them span the whole composer box (position:relative),
-       which is the only sane width on a phone. */
-    .composer-bottom-row .composer-chip-anchor {
-        position: static !important;
-    }
-    .composer-bottom-row .composer-popover {
-        left: 8px !important;
-        right: 8px !important;
-        width: auto !important;
-        min-width: 0 !important;
-        max-width: none !important;
-    }
-    /* Cap the scroll area so a long model/persona list can't run off-screen */
-    .composer-bottom-row .composer-popover > div[style*="overflow"] {
-        max-height: min(46vh, 280px) !important;
-    }
-    /* Bigger tap targets inside the popovers */
-    .composer-bottom-row .composer-popover button {
-        padding-top: 10px !important;
-        padding-bottom: 10px !important;
-    }
+/* ── The pickers ───────────────────────────────────────────────────────── */
+.composer-popover {
+    position: absolute; bottom: calc(100% + 4px); z-index: 20; cursor: default;
+    display: flex; flex-direction: column; width: 330px; max-width: calc(100% - 2 * var(--c-pad)); max-height: min(460px, var(--room, 60vh)); padding: 6px;
+    border: 1px solid var(--rule); border-radius: 16px; outline: none; background: var(--surface); box-shadow: var(--ctl-shadow-pop);
+    animation: composer-pop .14s ease-out;
+}
+.composer-popover.is-left { left: var(--c-pad); }
+.composer-popover.is-right { right: var(--c-pad); }
+.composer-popover-title { flex-shrink: 0; padding: 6px 10px 5px; color: var(--quiet); font-size: 12px; font-weight: 600; }
+.composer-opts { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.composer-opt {
+    display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 5px 10px;
+    border: 0; border-radius: 10px; background: transparent; color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+}
+.composer-opt:focus { background: var(--ctl-hover); }
+.composer-opt-text { flex: 1; min-width: 0; }
+.composer-opt-label { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; line-height: 19px; }
+.composer-opt-label > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.composer-opt-desc { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--quiet); font-size: 12px; line-height: 17px; }
+.composer-opt-tag { flex-shrink: 0; padding: 0 7px; border-radius: 999px; background: color-mix(in oklab, var(--ink) 9%, transparent); color: var(--ink-2); font-size: 11.5px; line-height: 17px; }
+.composer-opt-tick { width: 16px; height: 16px; flex-shrink: 0; color: var(--accent); }
+.composer-opt-group { margin-top: 5px; padding: 9px 10px 4px; border-top: 1px solid var(--rule); color: var(--quiet); font-size: 12px; font-weight: 600; }
+.composer-opt-empty { display: grid; gap: 2px; padding: 14px 10px 16px; color: var(--quiet); font-size: 12.5px; }
+.composer-opt-empty strong { color: var(--ink); font-size: 13.5px; font-weight: 500; }
+.composer-opt-note { flex-shrink: 0; margin-top: 5px; padding: 8px 10px 5px; border-top: 1px solid var(--rule); color: var(--quiet); font-size: 12px; line-height: 1.45; }
+@keyframes composer-pop { from { opacity: 0; transform: translateY(4px); } }
+
+/* ── Dropping files ────────────────────────────────────────────────────── */
+.composer-drop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: color-mix(in oklab, var(--bg) 82%, transparent); backdrop-filter: blur(6px); animation: composer-fade .14s ease-out; }
+.composer-drop-card { display: grid; justify-items: center; gap: 4px; width: min(420px, 100%); padding: 40px 24px 38px; border: 1.5px dashed color-mix(in oklab, var(--accent) 60%, transparent); border-radius: 22px; background: color-mix(in oklab, var(--accent) 7%, var(--surface)); pointer-events: none; }
+.composer-drop-card svg { width: 26px; height: 26px; margin-bottom: 8px; color: var(--accent); }
+.composer-drop-card strong { color: var(--ink); font-size: 16px; font-weight: 600; }
+.composer-drop-card span { color: var(--ink-2); font-size: 13.5px; text-align: center; }
+@keyframes composer-fade { from { opacity: 0; } }
+
+/* ── With a mouse ──────────────────────────────────────────────────────────
+   On a touch screen the last thing tapped keeps its hover look. */
+@media (hover: hover) {
+    .composer-attach:enabled:hover, .composer-chip:enabled:hover, .composer-stop.is-quiet:hover, .composer-files-clear:hover, .composer-waiting-act:hover { background: var(--ctl-hover); color: var(--ink); }
+    .composer-chip.is-set:enabled:hover { background: color-mix(in oklab, var(--accent) 20%, transparent); color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
+    .composer-send:enabled:hover { background: color-mix(in oklab, var(--accent) 88%, var(--ink)); }
+    .composer-stop:not(.is-quiet):hover { background: color-mix(in oklab, var(--ink) 86%, var(--bg)); }
+    .composer-file:hover { border-color: color-mix(in oklab, var(--ink) 20%, transparent); }
+    .composer-x:hover { background: color-mix(in oklab, var(--ink) 12%, transparent); color: var(--ink); }
+    .composer-ctx:hover + .composer-tip { opacity: 1; visibility: visible; }
 }
 
-@media (max-width: 430px) {
-    .composer-chip-persona .composer-chip-label { display: none !important; }
-    .composer-chip-persona { max-width: none !important; padding: 0 8px !important; }
-    .composer-bottom-row { gap: 4px !important; padding: 6px 4px 6px 6px !important; }
-    /* Leave real slack: without it the row overshoots by a few pixels and the
-       right-hand group slides back over the persona chip. */
-    .composer-chip-model { max-width: 118px !important; min-width: 38px !important; }
-    /* Attach + effort + send keep their icons but give back their side padding. */
-    .composer-chip-effort { padding: 0 6px !important; }
+/* ── A narrow box ──────────────────────────────────────────────────────────
+   Persona and effort shrink to their icon, tinted when something is chosen.
+   The model keeps its name as long as it can. */
+@container composer (max-width: 540px) {
+    .composer-chip-persona:not(.is-set), .composer-chip-effort:not(.is-set) { --width: var(--c-chip); --side: 0; --icon: 18px; --words: none; }
+    .composer-chip-persona { max-width: 130px; }
+}
+@container composer (max-width: 470px) {
+    .composer-left, .composer-chip-anchor.is-persona { flex-shrink: 0; }
+    .composer-chip-anchor.is-context { position: static; } /* its card is centred on the box */
+    .composer-chip-persona, .composer-right:has(.is-quiet) .composer-chip-effort { --width: var(--c-chip); --side: 0; --icon: 18px; --words: none; }
+}
+@container composer (max-width: 350px) {
+    .composer-ctx { width: var(--c-chip); padding: 0; justify-content: center; }
+    .composer-ctx > span { display: none; }
+}
+@container composer (max-width: 330px) {
+    .composer-chip-effort { --width: var(--c-chip); --side: 0; --icon: 18px; --words: none; }
 }
 
-@media (max-width: 360px) {
-    .composer-bottom-row { gap: 3px !important; padding: 6px 3px 6px 4px !important; }
-    .composer-chip-model { max-width: 84px !important; min-width: 30px !important; padding: 0 6px !important; }
-    .composer-chip-persona { padding: 0 6px !important; }
-    .composer-chip-effort { padding: 0 4px !important; }
+/* ── Touch screens ─────────────────────────────────────────────────────── */
+@media (hover: none) and (pointer: coarse) {
+    .composer-wrapper { --c-btn: 34px; --c-chip: 34px; --c-gap: 6px; --c-pad: 7px; }
+    .composer-text, body.font-size-small .composer-text { --c-line: 24px; font-size: 16px; } /* a field under 16px makes iOS zoom in */
 }
-
-@media (max-width: 768px) {
-    .chat-composer-textarea {
-        font-size: 16px;
-    }
-}
-
-@media (max-width: 640px) {
-
-    /* --- Composer: give the model chip the free space (the left group had
-       flex:1 and hoarded it as an empty gap) and make every control ≥36px. --- */
-    .composer-bottom-row > div:first-child { flex: 0 0 auto !important; }
-    .composer-bottom-row > div:last-child { flex: 1 1 auto !important; justify-content: flex-end; min-width: 0; }
-    /* The model anchor takes exactly the leftover width (basis 0 + grow), the
-       icon-only chips keep their natural size — deterministic, no overflow. */
-    .composer-bottom-row .composer-chip-anchor { flex: 0 0 auto !important; }
-    .composer-bottom-row .composer-chip-anchor:has(.composer-chip-model) { flex: 1 1 0 !important; display: flex; justify-content: flex-end; }
-    .composer-chip-model { max-width: 100% !important; height: 36px !important; font-size: 13.5px !important; }
-    .composer-chip-persona, .composer-chip-effort { height: 36px !important; font-size: 13.5px !important; }
-    .composer-bottom-row button[aria-label="Attach files"],
-    .composer-bottom-row button[aria-label="Send"],
-    .composer-bottom-row button[aria-label="Queue message"],
-    .composer-bottom-row button[aria-label="Stop"] { width: 38px !important; height: 38px !important; }
-    .composer-chip-persona-icon { display: none; }
-    .composer-popover button > div,
-    .composer-popover button > div > span:first-child { font-size: 14px !important; }
-    .composer-popover button > div > div,
-    .composer-popover button > div > span:last-child { font-size: 12.5px !important; }
-    .composer-popover [style*="font-size: 10"] { font-size: 12px !important; }
-
-    /* Context stats line under the composer */
-    .composer-wrapper > div:last-child > div[style*="font-size"] { font-size: 12px !important; }
-}
-
-@media (max-width: 430px) {
-    .composer-chip-persona-icon { display: inline-flex !important; }
-    .composer-chip-persona .composer-chip-label { display: none !important; }
-    .composer-chip-effort .composer-chip-persona-icon { display: none !important; }
-    .composer-chip-model { max-width: 100% !important; min-width: 60px !important; }
-}
-
-@media (max-width: 360px) {
-    .composer-chip-model { max-width: 100% !important; min-width: 48px !important; padding: 0 7px !important; }
-}
-
-@media (max-width: 640px) {
-    .chat-empty-stage {
-        justify-content: flex-end !important;
-        padding-left: 0 !important;
-        padding-right: 0 !important;
-        padding-bottom: 0 !important;
-    }
-    .chat-empty-composer { padding-bottom: env(safe-area-inset-bottom); }
-
-    /* Carets on the persona / model / effort chips cost ~20px each. */
-    .composer-chip-caret { display: none !important; }
-    .composer-chip-model { max-width: none !important; }
-    .composer-bottom-row .composer-popover > div[style*="overflow"] {
-        max-height: min(58svh, 440px) !important;
-    }
-}
-
-@media (max-width: 640px) {
-    /* iOS zooms the page when a field under 16px is focused. */
-    .chat-composer-textarea, body.font-size-small .chat-composer-textarea, body.font-size-medium .chat-composer-textarea { font-size: 16px !important; }
-    .chat-composer-textarea { padding: 10px 12px 4px !important; min-height: 40px !important; }
-}
-
-@screen phone {
-
-    /* --- Composer: compact, no status line unless the context runs full --- */
-    .composer-wrapper { padding: 6px 10px 8px; }
-    .input-area { padding-bottom: env(safe-area-inset-bottom) !important; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
-    .kb-open .input-area, .kb-open .chat-empty-composer { padding-bottom: 0 !important; }
-    .composer-ctx { display: none !important; }
-    .composer-ctx.is-high { display: flex !important; }
-    .chat-composer-textarea { font-size: 16px !important; min-height: 40px !important; padding: 10px 12px 4px !important; }
-    .composer-bottom-row { padding: 2px 2px 2px 2px !important; gap: 2px !important; }
-    .composer-bottom-row button[aria-label="Attach files"],
-    .composer-bottom-row button[aria-label="Send"],
-    .composer-bottom-row button[aria-label="Queue message"],
-    .composer-bottom-row button[aria-label="Stop"] { width: 44px !important; height: 44px !important; }
-    .composer-bottom-row button svg { width: 18px; height: 18px; }
-    .composer-bottom-row .composer-chip-model svg { width: 7px; height: 7px; }
-    .composer-chip-model, .composer-chip-persona, .composer-chip-effort { height: 44px !important; }
-    .composer-chip-persona, .composer-chip-effort { min-width: 44px !important; justify-content: center; }
-    .composer-chip-caret { display: none; }
-    .composer-x { position: relative; }
-    .composer-x::after { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
-    .chat-empty-stage { align-items: stretch !important; justify-content: flex-end !important; padding: 0 0 env(safe-area-inset-bottom) !important; }
-}
-
 @media (min-width: 768px) and (min-height: 500.02px) and (hover: none) and (pointer: coarse) {
-    .composer-chip-persona, .composer-chip-model, .composer-chip-effort { height: 40px !important; }
-    .composer-chip-caret { display: none; }
-    .composer-bottom-row button[aria-label="Attach files"],
-    .composer-bottom-row button[aria-label="Send"],
-    .composer-bottom-row button[aria-label="Queue message"],
-    .composer-bottom-row button[aria-label="Stop"] { width: 40px !important; height: 40px !important; }
-    .chat-composer-textarea, .sb-search input { font-size: 16px !important; }
+    .sb-search input { font-size: 16px; } /* the drawer's search on tablets, for the same reason */
+}
+
+/* ── Phones ────────────────────────────────────────────────────────────── */
+@screen phone {
+    .chat-empty-stage { align-items: stretch; justify-content: flex-end; padding: 0; }
+    .input-area, .chat-empty-composer { max-width: none; padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+    .animate-input-slide-down { animation: none; } /* it is at the bottom already */
+    .composer-wrapper { --c-btn: 34px; --c-chip: 34px; --c-gap: 6px; --c-pad: 7px; --c-radius: 24px; padding: 6px 10px 8px; }
+    .kb-open .input-area, .kb-open .chat-empty-composer { padding-bottom: 0; }
+    .kb-open .composer-wrapper { padding: 4px 10px 6px; }
+
+    .composer-text { max-height: calc(var(--app-h, 100vh) * .4); padding-top: 10px; }
+    .composer-text, body.font-size-small .composer-text { --c-line: 24px; font-size: 16px; }
+    body.font-size-large .composer-text { --c-line: 26px; font-size: 17.5px; }
+    .composer-text::after, .chat-composer-textarea { padding: 2px 10px 5px 16px; }
+    .composer-text::after { padding-right: 18px; }
+
+    .composer-stop::before { width: 12px; height: 12px; }
+    .composer-chip { font-size: 13.5px; }
+    .composer-chip > svg { width: 18px; height: 18px; }
+    .composer-chip > .composer-chip-caret { display: none; }
+    .composer-chip-effort.is-set { gap: 5px; }
+    .composer-chip-model { max-width: none; }
+    .composer-ctx:not(.is-high) { display: none; }
+    .composer-right { flex: 1; justify-content: flex-end; }
+
+    .composer-files { flex-wrap: nowrap; max-height: none; margin: 0; padding: 9px 9px 0; border-radius: calc(var(--c-radius) - 1px) calc(var(--c-radius) - 1px) 0 0; overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
+    .composer-files > * { flex-shrink: 0; }
+    .composer-file-text { max-width: 128px; }
+    .composer-file.is-failed .composer-file-text { max-width: 236px; }
+
+    .composer-queue { max-height: min(168px, calc(var(--app-h, 100vh) * .26)); margin: 0 14px -4px; }
+
+    /* Rows of the bottom sheet, sized like the shared ones */
+    .composer-opt { gap: 14px; min-height: 48px; padding: 5px 12px; border-radius: 12px; }
+    .composer-opt:focus { background: transparent; }
+    .composer-opt:active { background: var(--ctl-active); }
+    .composer-opt-label { font-size: 15.5px; line-height: 21px; }
+    .composer-opt-desc { font-size: 13px; line-height: 18px; }
+    .composer-opt-tag { font-size: 12px; line-height: 18px; }
+    .composer-opt-tick { width: 19px; height: 19px; }
+    .composer-opt-group { padding: 12px 12px 4px; font-size: 13px; }
+    .composer-opt-empty { padding: 4px 12px 16px; font-size: 13.5px; }
+    .composer-opt-empty strong { font-size: 15.5px; }
+    .composer-opt-note { margin: 6px 12px 0; padding: 10px 0 4px; font-size: 13px; }
+}
+
+/* ── A phone on its side: everything in one row ────────────────────────────
+   Not by the height alone: an upright phone with its keyboard open is as low. */
+@media (max-height: 500px) and (min-width: 560px) and (hover: none) and (pointer: coarse) {
+    .composer-wrapper { --c-pad: 5px; padding: 4px 10px 6px; }
+    .composer-box { display: grid; grid-template: "files files files" auto "left text right" auto / auto minmax(0, 1fr) auto; align-items: end; }
+    .composer-bottom-row { display: contents; }
+    .composer-left { grid-area: left; padding: var(--c-pad) 0 var(--c-pad) var(--c-pad); }
+    .composer-right { grid-area: right; padding: var(--c-pad) var(--c-pad) var(--c-pad) 0; }
+    .composer-text { grid-area: text; margin-right: 0; padding-top: 8px; }
+    .composer-text::after, .chat-composer-textarea { padding: 2px 8px 10px; }
+    .composer-text::after { padding-right: 16px; }
+    .composer-files { grid-area: files; }
+    .composer-chip-persona, .composer-chip-effort:not(.is-set) { --width: var(--c-chip); --side: 0; --icon: 18px; --words: none; }
+    .composer-chip-model { max-width: 190px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .composer-box, .composer-box *, .composer-popover, .composer-drop { animation: none; transition: none; }
 }

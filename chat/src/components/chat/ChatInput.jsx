@@ -1,74 +1,300 @@
-import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react';
 import {
-    Send,
-    Paperclip,
-    Square,
-    X,
-    FileText,
-    Image,
-    FileCode,
-    FileIcon,
-    Upload,
-    File,
-    ScrollText,
-    ChevronDown,
+    AlertTriangle,
+    ArrowUp,
     Check,
-    Globe,
-    Link2,
-    
-    Circle,
-    Eye,
+    ChevronDown,
     Clock,
+    CornerDownRight,
+    File as FileIcon,
+    FileArchive,
+    FileCode,
+    FileSpreadsheet,
+    FileText,
     Gauge,
+    Image as ImageIcon,
+    Loader2,
+    Paperclip,
+    Upload,
     UserRound,
+    X,
 } from 'lucide-react';
-
-const EFFORT_LEVELS = [
-    { id: 'default', label: 'Default', desc: "Use the model's own setting" },
-    { id: 'off',     label: 'Off',     desc: 'Answer directly, no thinking trace' },
-    { id: 'low',     label: 'Low',     desc: 'Brief thinking, fastest' },
-    { id: 'medium',  label: 'Medium',  desc: 'Balanced' },
-    { id: 'high',    label: 'High',    desc: 'Deep, thorough reasoning' },
-    { id: 'xhigh',   label: 'X-High',  desc: 'Maximum reasoning — slowest' },
-];
-const EFFORT_SUPPORT_NOTE = {
-    native: 'Native effort control',
-    template: 'Native effort control',
-    toggle: 'Thinking on/off + budget hint',
-    hint: 'Guided by prompt only',
-};
 import Sheet from '../Sheet';
 import { isAttachmentPreviewable } from '../../utils/attachments';
-import { usePhone, matches, TOUCH_QUERY } from '../../utils/overlay';
+import { usePhone, useOverlay, matches, TOUCH_QUERY } from '../../utils/overlay';
+import { pageZoom } from '../../utils/viewport';
 import { lazyPart } from '../../utils/lazyPart';
 const FilePreviewModal = lazyPart(() => import(/* webpackChunkName: "file-preview" */ './FilePreviewModal'));
 
-// Chip menu: a popover above its chip, or a bottom sheet on a phone.
-function ComposerMenu({ phone, open, onClose, title, style, headStyle, children }) {
-    if (phone) return <Sheet open={open} onClose={onClose} title={title}>{children}</Sheet>;
-    if (!open) return null;
+const EFFORT_LEVELS = [
+    { id: 'default', label: 'Default', desc: "The model's own setting" },
+    { id: 'off',     label: 'Off',     desc: 'Answers right away, without thinking' },
+    { id: 'low',     label: 'Low',     desc: 'Thinks briefly, quickest' },
+    { id: 'medium',  label: 'Medium',  desc: 'Between speed and care' },
+    { id: 'high',    label: 'High',    desc: 'Thinks longer, for hard questions' },
+    { id: 'xhigh',   label: 'X-High',  desc: 'Thinks the longest, slowest' },
+];
+const effortLabel = (id) => (EFFORT_LEVELS.find(l => l.id === id) || { label: id }).label;
+const EFFORT_SUPPORT_NOTE = {
+    native: 'This model has effort levels of its own.',
+    template: 'This model has effort levels of its own.',
+    toggle: 'This model can only switch thinking on or off. The level limits how long it thinks.',
+    hint: 'This model has no effort setting, so it is asked for it in words.',
+};
+const BACKENDS = { llamacpp: 'llama.cpp', sglang: 'SGLang', strata: 'Strata', vllm: 'vLLM', image: 'Makes pictures' };
+
+const FILE_ICONS = [
+    [/\.(png|jpe?g|gif|webp|svg|bmp|ico|tiff?|heic)$/i, ImageIcon],
+    [/\.(zip|tar|gz|tgz|7z|rar|bz2|xz|zst)$/i, FileArchive],
+    [/\.(csv|tsv|xlsx?|ods)$/i, FileSpreadsheet],
+    [/\.([jt]sx?|mjs|py|java|go|rs|c|cpp|h|hpp|cs|rb|php|swift|kt|scala|sh|bash|zsh|ps1|sql|json|ya?ml|xml|toml|ini|env|html?|css)$/i, FileCode],
+    [/\.(pdf|docx?|txt|md|rtf|log|eml|msg)$/i, FileText],
+];
+const fileIcon = (name) => (FILE_ICONS.find(([re]) => re.test(name)) || [null, FileIcon])[1];
+
+const fileSize = (n) => {
+    if (typeof n !== 'number') return '';
+    return n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+};
+const scrollToEnd = (el) => { if (el) el.scrollTo({ left: el.scrollWidth, top: el.scrollHeight }); };
+const inThousands = (n) => (n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 9950 ? 1 : 0)}k`);
+
+// The list above the chips. Escape closes it, Tab stays inside, the focus goes
+// back to the chip: all from useOverlay. Arrow keys move between the rows.
+function Popover({ side, title, onClose, children }) {
+    const ref = useRef(null);
+    useOverlay(true, onClose, ref);
+    useLayoutEffect(() => {
+        const bar = document.querySelector('.app-toolbar');
+        const top = bar ? bar.getBoundingClientRect().bottom : 0;
+        const room = (ref.current.offsetParent.getBoundingClientRect().top - top) / pageZoom() - 16;
+        ref.current.style.setProperty('--room', `${Math.round(room)}px`);
+    }, []);
+    const rows = () => [...ref.current.querySelectorAll('.composer-opt')];
+    useEffect(() => {
+        const at = rows().find(r => r.getAttribute('aria-checked') === 'true') || rows()[0];
+        if (!at) return;
+        at.focus({ preventScroll: true });
+        at.scrollIntoView({ block: 'nearest' });
+    }, []);
+    const onKeyDown = (e) => {
+        const list = rows();
+        const i = list.indexOf(document.activeElement);
+        const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: list.length - 1 }[e.key];
+        if (to === undefined || !list.length) return;
+        e.preventDefault();
+        list[(to + list.length) % list.length].focus();
+    };
+    // The highlight follows the mouse, but only one that really moves: a list
+    // that opens or scrolls under a resting mouse sends the same events.
+    const mouse = useRef(null);
+    const onPointerMove = (e) => {
+        const at = `${e.clientX},${e.clientY}`;
+        const moved = mouse.current !== null && mouse.current !== at;
+        mouse.current = at;
+        if (moved && e.pointerType === 'mouse') e.target.closest('.composer-opt')?.focus({ preventScroll: true });
+    };
     return (
-        <div style={style} className="composer-popover animate-slide-up">
-            <div style={headStyle}>{title}</div>
+        <div ref={ref} className={`composer-popover is-${side}`} onKeyDown={onKeyDown} onPointerMove={onPointerMove}>
+            <div className="composer-popover-title" aria-hidden="true">{title}</div>
             {children}
         </div>
     );
 }
 
+// A long list in the bottom sheet opens at the chosen row.
+const showChosen = (list) => {
+    const row = list?.querySelector('[aria-checked="true"]');
+    const body = list?.closest('.sheet-body');
+    if (!row || !body) return;
+    const below = (row.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom) / pageZoom();
+    if (below > 0) body.scrollTop = below + 60;
+};
 
+// A chip and the list it opens: a popover, on phones the bottom sheet.
+function Picker({ kind, side, icon, label, badge, isSet, title, ariaLabel, hint, disabled, open, onToggle, onClose, note, children }) {
+    const phone = usePhone();
+    const ref = useRef(null);
+    useEffect(() => {
+        if (!open || phone) return undefined; // the sheet has its own scrim
+        const away = (e) => { if (!ref.current.contains(e.target)) onClose(); };
+        document.addEventListener('pointerdown', away);
+        return () => document.removeEventListener('pointerdown', away);
+    }, [open, phone, onClose]);
+    const list = (
+        <>
+            <div className="composer-opts" role="menu" aria-label={title} ref={showChosen}>{children}</div>
+            {note}
+        </>
+    );
+    return (
+        <div className={`composer-chip-anchor is-${kind}`} ref={ref}>
+            <button
+                type="button"
+                className={`composer-chip composer-chip-${kind} tap${isSet ? ' is-set' : ''}`}
+                onClick={onToggle}
+                disabled={disabled}
+                aria-label={ariaLabel}
+                aria-haspopup={phone ? 'dialog' : 'menu'}
+                aria-expanded={open}
+                title={hint}
+            >
+                {icon}
+                <span className="composer-chip-label">{label}</span>
+                {badge}
+                <ChevronDown className="composer-chip-caret" strokeWidth={2} aria-hidden="true" />
+            </button>
+            {phone
+                ? <Sheet open={open} onClose={onClose} title={title}>{list}</Sheet>
+                : open && <Popover side={side} title={title} onClose={onClose}>{list}</Popover>}
+        </div>
+    );
+}
 
-function getFileCategory(filename) {
-    const ext = '.' + filename.split('.').pop().toLowerCase();
-    const codeExts = ['.js', '.ts', '.jsx', '.tsx', '.py', '.java', '.go', '.rs', '.c', '.cpp', '.h', '.hpp', '.cs', '.rb', '.php', '.swift', '.kt', '.scala', '.sh', '.bash', '.zsh', '.ps1', '.sql'];
-    const imageExts = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico'];
-    const docExts = ['.pdf', '.doc', '.docx', '.txt', '.md', '.rtf'];
-    const dataExts = ['.json', '.yaml', '.yml', '.xml', '.csv', '.toml', '.ini', '.env'];
+// One row of a picker: the name, quiet lines below it, a tick on the chosen one.
+function Option({ checked, onPick, label, tag, tagTitle, lines = [] }) {
+    return (
+        <button type="button" role="menuitemradio" aria-checked={checked} className="composer-opt" onClick={onPick}>
+            <span className="composer-opt-text">
+                <span className="composer-opt-label">
+                    <span>{label}</span>
+                    {tag && <span className="composer-opt-tag" title={tagTitle}>{tag}</span>}
+                </span>
+                {lines.filter(Boolean).map((line, i) => <span key={i} className="composer-opt-desc">{line}</span>)}
+            </span>
+            {checked && <Check className="composer-opt-tick" strokeWidth={2.25} aria-hidden="true" />}
+        </button>
+    );
+}
 
-    if (codeExts.includes(ext)) return 'code';
-    if (imageExts.includes(ext)) return 'image';
-    if (docExts.includes(ext)) return 'document';
-    if (dataExts.includes(ext)) return 'data';
-    return 'file';
+// How much of the model's context this chat fills: a ring in the row, the full
+// numbers on hover, focus or tap.
+const ContextMeter = React.memo(function ContextMeter({ used, max, count }) {
+    const [open, setOpen] = useState(false);
+    const ref = useRef(null);
+    useEffect(() => {
+        if (!open) return undefined;
+        const away = (e) => { if (!ref.current.contains(e.target)) setOpen(false); };
+        document.addEventListener('pointerdown', away);
+        return () => document.removeEventListener('pointerdown', away);
+    }, [open]);
+    const percent = Math.min(100, (used / max) * 100);
+    const shown = Math.round(percent);
+    const state = percent > 90 ? ' is-high is-full' : percent > 70 ? ' is-high' : '';
+    const numbers = `About ${inThousands(used)} of ${inThousands(max)} tokens`;
+    const chat = `${count} message${count === 1 ? '' : 's'}`;
+    return (
+        <div className="composer-chip-anchor is-context" ref={ref}>
+            <button
+                type="button"
+                className={`composer-ctx tap${state}`}
+                aria-label={`Context ${shown}% full. ${numbers}, ${chat}`}
+                aria-expanded={open}
+                onClick={() => setOpen(o => !o)}
+                onBlur={() => setOpen(false)}
+            >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                    <circle className="is-track" cx="8" cy="8" r="6.25" />
+                    <circle className="is-value" cx="8" cy="8" r="6.25" pathLength="100" strokeDasharray={`${percent} 100`} />
+                </svg>
+                <span>{shown}%</span>
+            </button>
+            <div className="composer-tip" aria-hidden="true">
+                <strong>Context {shown}% full</strong>
+                <span>{numbers}</span>
+                <span>{chat}</span>
+                {state && <span>When it is full, the oldest messages are left out.</span>}
+            </div>
+        </div>
+    );
+});
+
+// Typed while a reply is running. "steering": the reply reads it at its next
+// step. "queued": it goes out when the reply is finished.
+const WAITING = {
+    sending: { Icon: Loader2, text: 'Sending…' },
+    steering: { Icon: CornerDownRight, text: 'Will be read at the next step', short: 'Read at the next step' },
+    queued: { Icon: Clock, text: 'After this reply' },
+};
+function WaitingMessage({ item, phone, onNow, onLater, onRemove }) {
+    const [full, setFull] = useState(false);
+    const status = WAITING[item.status] ? item.status : 'queued';
+    const { Icon, text, short } = WAITING[status];
+    const files = item.attachments?.length || 0;
+    const state = [item.note || (phone && short) || text, files > 0 && `${files} file${files === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+    return (
+        <div role="listitem" className={`composer-waiting is-${status}${full ? ' is-full' : ''}`}>
+            <Icon className={status === 'sending' ? 'animate-spin' : undefined} strokeWidth={2} aria-hidden="true" />
+            <button type="button" className="composer-waiting-text" onClick={() => setFull(f => !f)} aria-expanded={full} title={full ? 'Show one line' : 'Show the whole message'}>
+                <span className="composer-waiting-message">{item.content || 'Files only'}</span>
+                <span className="composer-waiting-state">{state}</span>
+            </button>
+            {status !== 'sending' && onNow && (
+                <button type="button" className="composer-waiting-act tap" onClick={() => onNow(item.id)} title="Interrupt the reply and read this now">Now</button>
+            )}
+            {status === 'steering' && onLater && (
+                <button type="button" className="composer-waiting-act tap" onClick={() => onLater(item.id)} aria-label={phone ? 'Later, after this reply' : undefined} title="Wait until the reply is finished">{phone ? 'Later' : 'After this reply'}</button>
+            )}
+            {onRemove && (
+                <button type="button" className="composer-x tap" onClick={() => onRemove(item.id)} aria-label="Remove queued message" title="Remove, it is not sent"><X strokeWidth={2} /></button>
+            )}
+        </div>
+    );
+}
+
+// A picture shows itself; any other file an icon, its name and size. The name
+// is cut before the ending, which says what the file is.
+function AttachedFile({ att, onOpen, onRemove }) {
+    const dot = att.filename.lastIndexOf('.');
+    const ending = dot > 0 && att.filename.length - dot <= 6 ? att.filename.slice(dot) : '';
+    const pasted = /^pasted-text-\d{4}-/.test(att.filename);
+    const Icon = att.type === 'archive' ? FileArchive : fileIcon(att.filename);
+    const isPicture = att.type === 'image' && !!att.dataUrl;
+    const size = fileSize(att.size);
+    const tokens = att.estimatedTokens || (att.charCount ? Math.ceil(att.charCount / 4) : 0);
+    const facts = [att.filename, size, tokens && `about ${tokens.toLocaleString()} tokens`,
+        att.requiresChunking && `read in ${att.totalChunks || 'several'} parts`,
+        att.type === 'archive' && 'the model unpacks it when it needs it'].filter(Boolean).join(' · ');
+    const body = isPicture ? <img src={att.dataUrl} alt="" /> : (
+        <>
+            <span className="composer-file-icon"><Icon strokeWidth={1.75} /></span>
+            <span className="composer-file-text">
+                <span className="composer-file-name">
+                    <span>{pasted ? 'Pasted text' : att.filename.slice(0, att.filename.length - ending.length)}</span>
+                    {!pasted && ending}
+                </span>
+                <span className="composer-file-meta">
+                    {[ending.slice(1).toUpperCase(), size, att.requiresChunking && 'large'].filter(Boolean).join(' · ')}
+                </span>
+            </span>
+        </>
+    );
+    return (
+        <div className={`composer-file${isPicture ? ' is-picture' : ''}`} role="listitem">
+            {isAttachmentPreviewable(att)
+                ? <button type="button" className="composer-file-open" onClick={onOpen} title={facts} aria-label={`Preview ${att.filename}`}>{body}</button>
+                : <span className="composer-file-open" title={facts}>{body}</span>}
+            <button type="button" className="composer-x tap" onClick={onRemove} aria-label={`Remove ${att.filename}`} title="Remove"><X strokeWidth={2} /></button>
+        </div>
+    );
+}
+
+// On its way to the server, or refused by it: that stays until it is closed.
+function UploadingFile({ file, onRemove }) {
+    return (
+        <div className={`composer-file ${file.error ? 'is-failed' : 'is-busy'}`} role="listitem" title={file.error || undefined}>
+            <span className="composer-file-open">
+                <span className="composer-file-icon">
+                    {file.error ? <AlertTriangle strokeWidth={1.75} /> : <Loader2 className="animate-spin" strokeWidth={2} />}
+                </span>
+                <span className="composer-file-text">
+                    <span className="composer-file-name"><span>{file.filename}</span></span>
+                    <span className="composer-file-meta">{file.error ? `Not uploaded: ${file.error}` : `Uploading ${fileSize(file.size)}`}</span>
+                </span>
+            </span>
+            {file.error && <button type="button" className="composer-x tap" onClick={onRemove} aria-label={`Remove ${file.filename}`} title="Remove"><X strokeWidth={2} /></button>}
+        </div>
+    );
 }
 
 export default function ChatInput({
@@ -99,61 +325,66 @@ export default function ChatInput({
     modelSpeeds = {},
     reasoningEffort = 'default',
     onReasoningEffortChange,
+    // Follow-ups typed while a reply is running: {id, content, attachments,
+    // status: 'sending' | 'steering' | 'queued', note}.
     queuedMessages = [],
     onQueueMessage,
     onRemoveQueued,
+    onSteerNow,
+    onSteerLater,
 }) {
-    const [message, setMessage] = useState('');
-    const [isDragOver, setIsDragOver] = useState(false);
-    const [isWindowDrag, setIsWindowDrag] = useState(false);
-    const [uploadingFiles, setUploadingFiles] = useState([]);
-    const [promptDropdownOpen, setPromptDropdownOpen] = useState(false);
-    const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
-    const [effortDropdownOpen, setEffortDropdownOpen] = useState(false);
     const phone = usePhone();
+    const [message, setMessage] = useState('');
+    const [isWindowDrag, setIsWindowDrag] = useState(false);
+    const [uploads, setUploads] = useState([]);
+    const [menu, setMenu] = useState(null); // 'persona' | 'model' | 'effort': one at a time
     const [previewAttachment, setPreviewAttachment] = useState(null);
     const fileInputRef = useRef(null);
     const textareaRef = useRef(null);
-    const dragCounterRef = useRef(0);
-    const promptDropdownRef = useRef(null);
-    const modelDropdownRef = useRef(null);
-    const effortDropdownRef = useRef(null);
-    // Compact viewport → the effort chip drops its text label (icon only) so it
-    // never squeezes the persona/model chips or the send button.
-    const [compactChips, setCompactChips] = useState(() => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(max-width: 640px)').matches : false));
-    useEffect(() => {
-        if (typeof window === 'undefined' || !window.matchMedia) return;
-        const mq = window.matchMedia('(max-width: 640px)');
-        const onChange = (e) => setCompactChips(e.matches);
-        if (mq.addEventListener) mq.addEventListener('change', onChange); else mq.addListener(onChange);
-        return () => { if (mq.removeEventListener) mq.removeEventListener('change', onChange); else mq.removeListener(onChange); };
-    }, []);
+    const filesRef = useRef(null);
+    const waitingRef = useRef(null);
+    const closeMenu = useCallback(() => setMenu(null), []);
+    const toggleMenu = (kind) => setMenu(open => (open === kind ? null : kind));
 
-    const contextStats = useMemo(() => {
-        let totalChars = 0;
-        messages.forEach(msg => {
-            totalChars += (msg.content || '').length;
-            if (msg.reasoning) totalChars += msg.reasoning.length;
-        });
-        totalChars += message.length;
-        attachments.forEach(att => {
-            totalChars += (att.content || '').length;
-        });
-        const selectedPrompt = systemPrompts.find(p => p.id === selectedSystemPromptId);
-        if (selectedPrompt?.content) {
-            totalChars += selectedPrompt.content.length;
-        }
-        const estimatedTokens = Math.ceil(totalChars / 4);
-        const isUnlimited = !maxContextTokens || maxContextTokens === 0;
-        const usagePercent = isUnlimited ? 0 : Math.min(100, (estimatedTokens / maxContextTokens) * 100);
-        return {
-            estimatedTokens,
-            maxTokens: maxContextTokens,
-            usagePercent,
-            messageCount: messages.length,
-            isUnlimited,
-        };
-    }, [messages, message, attachments, systemPrompts, selectedSystemPromptId, maxContextTokens]);
+    const runningModels = Array.isArray(models) ? models.filter(m => m.status === 'running') : [];
+    // A pair is "selected" when the composer is on its primary — the model the
+    // request carries and the one every turn starts on.
+    const pairSelected = !!(modelPair && selectedModel === modelPair.primary);
+    // The pair's two members are NOT offered individually: picking either one
+    // would still run the pair, so listing them would be a lie.
+    const soloModels = modelPair
+        ? runningModels.filter(m => m.name !== modelPair.primary && m.name !== modelPair.secondary)
+        : runningModels;
+    const speedOf = (name) => {
+        const v = modelSpeeds && modelSpeeds[name];
+        return v ? `${Math.round(v)} tok/s` : '';
+    };
+    const pairSpeed = modelPair && [modelPair.primary, modelPair.secondary].map(speedOf).filter(Boolean).join(' and ');
+    const selectedModelData = Array.isArray(models) ? models.find(m => m.name === selectedModel) : null;
+    const modelState = { running: 'is-on', loading: 'is-starting', starting: 'is-starting', unhealthy: 'is-bad', error: 'is-bad' }[selectedModelData?.status] || '';
+    const noModel = runningModels.length === 0 && (disabled || models.length > 0);
+    const effortIsSet = EFFORT_LEVELS.some(l => l.id === reasoningEffort) && reasoningEffort !== 'default';
+    const effort = effortIsSet ? reasoningEffort : 'default';
+    // Levels the model's own chat template offers (Qwen4: xhigh/high/low/off).
+    // A level it lacks is sent as the nearest one it has.
+    const effortModelLevels = Array.isArray(selectedModelData?.effortLevels) ? selectedModelData.effortLevels : null;
+    const effortNotes = [
+        effortModelLevels
+            ? `This model knows ${effortModelLevels.map(effortLabel).join(', ')}. Any other level uses the nearest one.`
+            : EFFORT_SUPPORT_NOTE[selectedModelData?.effortSupport],
+        selectedModelData?.thinkingLoadedOff && 'Thinking is off for this model. Any level from Low up turns it on for your message.',
+    ].filter(Boolean);
+    const persona = systemPrompts.find(p => p.id === selectedSystemPromptId);
+
+    const historyChars = useMemo(
+        () => messages.reduce((sum, m) => sum + (m.content || '').length + (m.reasoning || '').length, 0),
+        [messages]
+    );
+    const usedTokens = Math.ceil((historyChars + message.length + (persona?.content || '').length
+        + attachments.reduce((sum, a) => sum + (a.content || '').length, 0)) / 4);
+    // Only a running model's context size is known; a picture model has none.
+    const showMeter = maxContextTokens > 0 && usedTokens >= maxContextTokens / 100
+        && selectedModelData?.status === 'running' && selectedModelData.backend !== 'image';
 
     useEffect(() => {
         // Drag-state tracking. A dragenter/dragleave COUNTER drifts: the
@@ -171,9 +402,7 @@ export default function ChatInput({
         let idleTimer = null;
         const clearDrag = () => {
             if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-            dragCounterRef.current = 0;
             setIsWindowDrag(false);
-            setIsDragOver(false);
         };
         const armWatchdog = () => {
             if (idleTimer) clearTimeout(idleTimer);
@@ -229,77 +458,17 @@ export default function ChatInput({
         };
     }, []);
 
-    useEffect(() => {
-        if (textareaRef.current) {
-            textareaRef.current.style.height = 'auto';
-            // A third of the screen at most when the keyboard leaves little room.
-            const cap = phone ? Math.max(92, Math.min(220, Math.round(window.innerHeight * 0.34))) : 220;
-            textareaRef.current.style.height = Math.min(textareaRef.current.scrollHeight, cap) + 'px';
-        }
-    }, [message, phone]);
-
-    useEffect(() => {
-        const handleClickOutside = (e) => {
-            if (promptDropdownRef.current && !promptDropdownRef.current.contains(e.target)) {
-                setPromptDropdownOpen(false);
-            }
-            if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target)) {
-                setModelDropdownOpen(false);
-            }
-            if (effortDropdownRef.current && !effortDropdownRef.current.contains(e.target)) {
-                setEffortDropdownOpen(false);
-            }
-        };
-        const handleEscape = (e) => {
-            if (e.key !== 'Escape') return;
-            setPromptDropdownOpen(false); setModelDropdownOpen(false); setEffortDropdownOpen(false);
-        };
-        // The phone sheet lives outside these anchors and closes itself.
-        if (!phone && (promptDropdownOpen || modelDropdownOpen || effortDropdownOpen)) {
-            document.addEventListener('mousedown', handleClickOutside);
-            document.addEventListener('keydown', handleEscape);
-            return () => {
-                document.removeEventListener('mousedown', handleClickOutside);
-                document.removeEventListener('keydown', handleEscape);
-            };
-        }
-    }, [phone, promptDropdownOpen, modelDropdownOpen, effortDropdownOpen]);
-
-    const runningModels = Array.isArray(models) ? models.filter(m => m.status === 'running') : [];
-    // A pair is "selected" when the composer is on its primary — the model the
-    // request carries and the one every turn starts on.
-    const pairSelected = !!(modelPair && selectedModel === modelPair.primary);
-    // The pair's two members are NOT offered individually: picking either one
-    // would still run the pair, so listing them would be a lie.
-    const soloModels = modelPair
-        ? runningModels.filter(m => m.name !== modelPair.primary && m.name !== modelPair.secondary)
-        : runningModels;
-    const speedOf = (name) => {
-        const v = modelSpeeds && modelSpeeds[name];
-        return v ? `${Math.round(v)} tok/s` : '';
-    };
-    const selectedModelData = Array.isArray(models) ? models.find(m => m.name === selectedModel) : null;
-    const effortLevel = EFFORT_LEVELS.find(l => l.id === reasoningEffort) || EFFORT_LEVELS[0];
-    const effortIsSet = effortLevel.id !== 'default';
-    const effortSupportNote = EFFORT_SUPPORT_NOTE[selectedModelData?.effortSupport] || null;
-    const effortLoadedOff = !!selectedModelData?.thinkingLoadedOff;
-    // Levels the model's own chat template offers (Qwen4: xhigh/high/low/off).
-    // A level it lacks is sent as the nearest one it has.
-    const effortModelLevels = Array.isArray(selectedModelData?.effortLevels) ? selectedModelData.effortLevels : null;
-    const getModelStatusColor = (status) => {
-        if (status === 'running') return 'var(--ok)';
-        if (status === 'loading' || status === 'starting') return 'var(--warning, #f59e0b)';
-        if (status === 'unhealthy' || status === 'error') return 'var(--danger)';
-        return 'var(--ink-4)';
-    };
-
-    const selectedPrompt = systemPrompts.find(p => p.id === selectedSystemPromptId);
+    // Bring the newest file, one that just failed, or the newest waiting
+    // message into view.
+    const failedUploads = uploads.filter(u => u.error).length;
+    useEffect(() => { scrollToEnd(filesRef.current); }, [attachments.length, uploads.length, failedUploads]);
+    useEffect(() => { scrollToEnd(waitingRef.current); }, [queuedMessages.length]);
 
     const handleSend = useCallback(() => {
         if (!(message.trim() || attachments.length > 0) || disabled) return;
         if (isStreaming) {
-            // Model is mid-response: queue instead of dropping the send. The
-            // container dispatches the queue when the current stream finishes.
+            // Model is mid-response: hand it over instead of dropping the send.
+            // The container gives it to the running reply or queues it.
             if (!onQueueMessage) return;
             onQueueMessage(message.trim(), attachments);
         } else {
@@ -310,11 +479,13 @@ export default function ChatInput({
             });
         }
         setMessage('');
-        if (textareaRef.current) {
-            textareaRef.current.style.height = 'auto';
-            // Put the on-screen keyboard away so the reply is visible.
-            if (matches(TOUCH_QUERY)) textareaRef.current.blur();
-        }
+        setUploads(list => list.filter(u => !u.error));
+        const field = textareaRef.current;
+        if (!field) return;
+        // Put the on-screen keyboard away so the reply is visible; with a real
+        // one the next message can be typed at once.
+        if (matches(TOUCH_QUERY)) field.blur();
+        else field.focus();
     }, [message, attachments, isStreaming, disabled, onSend, onQueueMessage]);
 
     const handleKeyDown = (e) => {
@@ -325,6 +496,15 @@ export default function ChatInput({
             e.preventDefault();
             handleSend();
         }
+    };
+
+    // A row of a picker was chosen. After a mouse click the cursor goes back to
+    // the text; with the keyboard the focus stays on the chip, and on a touch
+    // screen no keyboard pops up.
+    const pick = (e, apply) => {
+        apply();
+        closeMenu();
+        if (e.detail && !matches(TOUCH_QUERY)) setTimeout(() => textareaRef.current?.focus(), 0);
     };
 
     // Server-configured upload limit (admin-adjustable in Settings → Chat).
@@ -339,6 +519,51 @@ export default function ChatInput({
         return () => { cancelled = true; };
     }, []);
 
+    // Uploads one after the other; all of them show up in the box at once. A
+    // failed one stays there with its reason. Returns the failures.
+    const upload = useCallback(async (files) => {
+        const items = files.map(f => ({ id: crypto.randomUUID(), ...f }));
+        setUploads(list => [...list, ...items.map(({ id, filename, size }) => ({ id, filename, size }))]);
+        const failed = [];
+        for (const { id, filename, size, request } of items) {
+            const post = () => fetch('/api/chat/upload', { method: 'POST', credentials: 'include', ...request });
+            try {
+                let response = await post();
+                if (response.status === 401 || response.status >= 500) {
+                    await new Promise(r => setTimeout(r, 500));
+                    response = await post();
+                }
+                if (!response.ok) {
+                    const body = await response.json().catch(() => ({}));
+                    throw new Error(body.error || `HTTP ${response.status}`);
+                }
+                const data = await response.json();
+                onAddAttachment({
+                    id: crypto.randomUUID(),
+                    filename,
+                    size: data.size != null ? data.size : size,
+                    type: data.type,
+                    content: data.content,
+                    dataUrl: data.dataUrl,
+                    attachmentId: data.attachmentId,
+                    charCount: data.charCount,
+                    pageCount: data.pageCount,
+                    sheetCount: data.sheetCount,
+                    estimatedTokens: data.estimatedTokens,
+                    requiresChunking: data.requiresChunking,
+                    totalChunks: data.totalChunks,
+                });
+                setUploads(list => list.filter(u => u.id !== id));
+            } catch (error) {
+                console.error(`Upload failed for ${filename}:`, error);
+                const reason = error instanceof TypeError ? 'no connection' : error.message;
+                failed.push(`${filename} (${reason})`);
+                setUploads(list => list.map(u => (u.id === id ? { ...u, error: reason } : u)));
+            }
+        }
+        return failed;
+    }, [onAddAttachment]);
+
     const handleFileSelect = useCallback(async (files) => {
         const maxUploadBytes = uploadMaxMb * 1024 * 1024;
         const fileArray = Array.from(files);
@@ -349,80 +574,28 @@ export default function ChatInput({
         const validFiles = fileArray.filter(f => f.size <= maxUploadBytes);
         if (validFiles.length === 0) return;
 
-        const uploadingIds = validFiles.map(file => ({
-            id: crypto.randomUUID(),
-            filename: file.name,
-            size: file.size,
-        }));
-        setUploadingFiles(prev => [...prev, ...uploadingIds]);
-
         // Stream the raw bytes (the browser reads the File lazily) instead of
         // base64-in-JSON: a base64 string of a large file blows past the JS
         // maximum string length long before the 1 GB limit, so FileReader +
         // JSON.stringify could never upload big files. Metadata rides in headers.
-        const uploadFile = async (file) => {
-            const doFetch = () => fetch('/api/chat/upload', {
-                method: 'POST',
+        const failed = await upload(validFiles.map(file => ({
+            filename: file.name,
+            size: file.size,
+            request: {
                 headers: {
                     'Content-Type': 'application/octet-stream',
                     'X-Upload-Filename': encodeURIComponent(file.name),
                     'X-Upload-Mime': file.type || 'application/octet-stream',
                 },
-                credentials: 'include',
                 body: file,
-            });
-            let response = await doFetch();
-            if (response.status === 401 || response.status >= 500) {
-                await new Promise(r => setTimeout(r, 500));
-                response = await doFetch();
-            }
-            return response;
-        };
-
-        let failedFiles = [];
-        for (let i = 0; i < validFiles.length; i++) {
-            const file = validFiles[i];
-            const uploadId = uploadingIds[i].id;
-            try {
-                const response = await uploadFile(file);
-                if (response.ok) {
-                    const data = await response.json();
-                    onAddAttachment({
-                        id: crypto.randomUUID(),
-                        filename: file.name,
-                        size: data.size != null ? data.size : file.size,
-                        type: data.type,
-                        content: data.content,
-                        dataUrl: data.dataUrl,
-                        attachmentId: data.attachmentId,
-                        charCount: data.charCount,
-                        pageCount: data.pageCount,
-                        sheetCount: data.sheetCount,
-                        estimatedTokens: data.estimatedTokens,
-                        requiresChunking: data.requiresChunking,
-                        totalChunks: data.totalChunks,
-                    });
-                } else {
-                    const errBody = await response.json().catch(() => ({}));
-                    const reason = errBody.error || `HTTP ${response.status}`;
-                    console.error(`Upload failed for ${file.name}: ${reason}`);
-                    failedFiles.push(`${file.name} (${reason})`);
-                }
-            } catch (error) {
-                console.error(`File upload error for ${file.name}:`, error);
-                failedFiles.push(file.name);
-            } finally {
-                setUploadingFiles(prev => prev.filter(f => f.id !== uploadId));
-            }
+            },
+        })));
+        if (failed.length > 0 && onUploadError) {
+            onUploadError(failed.length === 1
+                ? `Could not upload ${failed[0]}`
+                : `Could not upload ${failed.length} files: ${failed.join(', ')}`);
         }
-
-        if (failedFiles.length > 0 && onUploadError) {
-            const msg = failedFiles.length === 1
-                ? `Failed to upload: ${failedFiles[0]}`
-                : `Failed to upload ${failedFiles.length} files: ${failedFiles.join(', ')}`;
-            onUploadError(msg);
-        }
-    }, [onAddAttachment, onUploadError, uploadMaxMb]);
+    }, [upload, onUploadError, uploadMaxMb]);
 
     const PASTE_AS_FILE_THRESHOLD = 500;
     const handlePaste = useCallback(async (e) => {
@@ -461,423 +634,63 @@ export default function ChatInput({
         const timestamp = `${iso.slice(0, 10)}-${iso.slice(11, 19).replace(/:/g, '')}`;
         const filename = `pasted-text-${timestamp}.txt`;
         const base64 = btoa(unescape(encodeURIComponent(pastedText)));
-        const uploadId = crypto.randomUUID();
-        setUploadingFiles(prev => [...prev, { id: uploadId, filename, size: pastedText.length }]);
-        try {
-            const doFetch = () => fetch('/api/chat/upload', {
-                method: 'POST',
+        const failed = await upload([{
+            filename,
+            size: pastedText.length,
+            request: {
                 headers: { 'Content-Type': 'application/json' },
-                credentials: 'include',
                 body: JSON.stringify({ filename, content: base64, mimeType: 'text/plain' }),
-            });
-            let response = await doFetch();
-            if (response.status === 401 || response.status >= 500) {
-                await new Promise(r => setTimeout(r, 500));
-                response = await doFetch();
-            }
-            if (response.ok) {
-                const data = await response.json();
-                onAddAttachment({
-                    id: crypto.randomUUID(),
-                    filename,
-                    size: data.size != null ? data.size : pastedText.length,
-                    type: data.type,
-                    content: data.content,
-                    attachmentId: data.attachmentId,
-                    charCount: data.charCount,
-                    estimatedTokens: data.estimatedTokens,
-                    requiresChunking: data.requiresChunking,
-                    totalChunks: data.totalChunks,
-                });
-            } else if (onUploadError) {
-                const errBody = await response.json().catch(() => ({}));
-                onUploadError(`Failed to upload pasted text: ${errBody.error || `HTTP ${response.status}`}`);
-            }
-        } catch (error) {
-            console.error('Paste-as-file upload error:', error);
-            if (onUploadError) onUploadError('Failed to upload pasted text');
-        } finally {
-            setUploadingFiles(prev => prev.filter(f => f.id !== uploadId));
-        }
-    }, [onAddAttachment, onUploadError, handleFileSelect]);
+            },
+        }]);
+        if (failed.length > 0 && onUploadError) onUploadError(`Could not upload the pasted text: ${failed[0]}`);
+    }, [upload, onUploadError, handleFileSelect]);
 
     const handleDrop = useCallback((e) => {
         e.preventDefault();
         e.stopPropagation();
-        setIsDragOver(false);
         setIsWindowDrag(false);
-        dragCounterRef.current = 0;
         if (e.dataTransfer?.files?.length > 0) {
             handleFileSelect(e.dataTransfer.files);
         }
     }, [handleFileSelect]);
 
-    const handleDragOver = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setIsDragOver(true);
-    };
+    const hasContent = !!message.trim() || attachments.length > 0;
+    const canSteer = hasContent && isStreaming && !disabled && !!onQueueMessage;
+    // The pickers and the paper clip rest while a reply is written.
+    const locked = disabled || isStreaming;
 
-    const handleDragLeave = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        // dragleave fires on every CHILD boundary the cursor crosses inside
-        // the composer; only a leave to something outside it ends the hover.
-        const to = e.relatedTarget;
-        if (to && e.currentTarget && e.currentTarget.contains(to)) return;
-        setIsDragOver(false);
-    };
-
-    const getFileIcon = (filename, type) => {
-        const category = type || getFileCategory(filename);
-        const iconClass = "w-[13px] h-[13px]";
-        switch (category) {
-            case 'image': return <Image className={iconClass} />;
-            case 'code':
-            case 'data': return <FileCode className={iconClass} />;
-            case 'document':
-            case 'pdf': return <FileText className={iconClass} />;
-            default: return <File className={iconClass} />;
-        }
-    };
-
-    const hasContent = message.trim() || attachments.length > 0;
-    const canSend = hasContent && !isStreaming && !disabled;
-    const canQueue = hasContent && isStreaming && !disabled && !!onQueueMessage;
-
-    // Style objects — use CSS variables so they respect the active theme.
-    // Sizes follow the shell-wide control system (index.css "Console
-    // control system"): icon buttons 32px, chips 28px, send/stop 32px.
-    const iconChip = {
-        width: 'var(--ctl-h-md, 32px)', height: 'var(--ctl-h-md, 32px)',
-        borderRadius: 'var(--ctl-r-md, 8px)',
-        display: 'grid', placeItems: 'center',
-        color: 'var(--ink-3)',
-        transition: 'background-color var(--ctl-ease, .16s), color var(--ctl-ease, .16s), opacity var(--ctl-ease, .16s)',
-        cursor: 'pointer',
-        border: 0,
-        background: 'transparent',
-        flexShrink: 0,
-    };
-    const iconChipActive = (activeColor) => ({
-        ...iconChip,
-        color: activeColor,
-        background: 'var(--accent-soft)',
-    });
-    const chip = {
-        display: 'inline-flex', alignItems: 'center', gap: 6,
-        height: 'var(--ctl-h-sm, 28px)',
-        padding: '0 10px', borderRadius: 'var(--ctl-r-md, 8px)',
-        color: 'var(--ink-2)', fontSize: 12.5, fontWeight: 500,
-        lineHeight: 1,
-        transition: 'background-color var(--ctl-ease, .16s), color var(--ctl-ease, .16s), opacity var(--ctl-ease, .16s)',
-        cursor: 'pointer',
-        border: 0,
-        background: 'transparent',
-        whiteSpace: 'nowrap',
-    };
-    const chipActive = {
-        ...chip,
-        color: 'var(--accent)',
-        background: 'var(--accent-soft)',
-    };
-    const sendBtn = {
-        width: 'var(--ctl-h-md, 32px)', height: 'var(--ctl-h-md, 32px)',
-        borderRadius: 'var(--ctl-r-lg, 10px)',
-        background: 'var(--accent)',
-        color: 'var(--accent-ink)',
-        display: 'grid', placeItems: 'center',
-        transition: 'transform var(--ctl-ease, .16s), opacity var(--ctl-ease, .16s), background-color var(--ctl-ease, .16s)',
-        boxShadow: '0 1px 2px color-mix(in oklab, var(--accent) 35%, transparent), inset 0 1px 0 color-mix(in oklab, white 14%, transparent)',
-        border: 0,
-        flexShrink: 0,
-    };
-    const stopBtn = {
-        width: 'var(--ctl-h-md, 32px)', height: 'var(--ctl-h-md, 32px)',
-        borderRadius: 'var(--ctl-r-lg, 10px)',
-        background: 'color-mix(in oklab, var(--danger) 16%, transparent)',
-        color: 'var(--danger)',
-        display: 'grid', placeItems: 'center',
-        border: '1px solid color-mix(in oklab, var(--danger) 40%, transparent)',
-        transition: 'transform var(--ctl-ease, .16s), background-color var(--ctl-ease, .16s)',
-        cursor: 'pointer',
-        flexShrink: 0,
-    };
-    const kbdStyle = {
-        border: '1px solid var(--rule)', borderRadius: 3,
-        padding: '0 4px',
-        fontFamily: 'var(--font-mono)',
-        fontSize: 9.5,
-        color: 'var(--ink-3)',
-    };
-    const popover = {
-        position: 'absolute',
-        bottom: 'calc(100% + 8px)',
-        left: 0,
-        minWidth: 280,
-        maxWidth: 360,
-        background: 'var(--surface)',
-        border: '1px solid var(--rule)',
-        borderRadius: 12,
-        boxShadow: 'var(--ctl-shadow-pop, 0 10px 30px -10px rgba(0,0,0,.35), 0 2px 8px rgba(0,0,0,.15))',
-        padding: 6,
-        zIndex: 20,
-    };
-    const popHeader = {
-        fontSize: 10.5, letterSpacing: '.08em', textTransform: 'uppercase',
-        color: 'var(--ink-4)', fontWeight: 600,
-        padding: '6px 10px 4px',
-    };
-    const popItem = {
-        display: 'block', width: '100%', textAlign: 'left',
-        padding: '8px 10px', borderRadius: 8,
-        transition: 'background-color var(--ctl-ease, .16s)',
-        cursor: 'pointer',
-        border: 0,
-        background: 'transparent',
-        color: 'var(--ink)',
-    };
-    const popItemActive = {
-        ...popItem,
-        background: 'var(--accent-soft)',
-    };
+    const placeholder = noModel ? (phone ? 'No model is running' : 'No model is running. Load one in the main app.')
+        : isStreaming ? (phone ? 'Add or change something…' : 'Add something or change direction…')
+        : phone ? 'Ask anything…' : 'Ask anything, attach a file, or paste a paper…';
 
     return (
         <>
-            {/* Full-screen drop zone overlay — unchanged behavior, themed via variables */}
             {isWindowDrag && (
-                <div
-                    className="fixed inset-0 z-50 backdrop-blur-sm flex items-center justify-center transition-all duration-300 animate-fade-in"
-                    style={{ background: 'color-mix(in oklab, var(--bg) 85%, transparent)' }}
-                    onDrop={handleDrop}
-                    onDragOver={handleDragOver}
-                    onDragLeave={handleDragLeave}
-                    role="region"
-                    aria-label="File drop zone"
-                >
-                    <div
-                        className="flex flex-col items-center justify-center p-12 rounded-3xl border-2 border-dashed transition-all duration-300 transform"
-                        style={{
-                            borderColor: isDragOver ? 'var(--accent)' : 'var(--rule-2)',
-                            background: isDragOver ? 'var(--accent-soft)' : 'var(--bg-2)',
-                            transform: isDragOver ? 'scale(1.05)' : 'scale(1)',
-                        }}
-                    >
-                        <div
-                            className="w-20 h-20 rounded-2xl flex items-center justify-center mb-6 transition-transform duration-300"
-                            style={{
-                                background: 'var(--accent-soft)',
-                                color: 'var(--accent)',
-                                transform: isDragOver ? 'scale(1.1)' : 'scale(1)',
-                            }}
-                        >
-                            <Upload className="w-10 h-10" />
-                        </div>
-                        <h3 className="text-xl font-semibold mb-2" style={{ color: 'var(--ink)' }}>
-                            Drop files to upload
-                        </h3>
-                        <p className="text-sm text-center max-w-xs" style={{ color: 'var(--ink-3)' }}>
-                            Images, PDFs, code, data, and text documents all work.
-                        </p>
+                <div className="composer-drop" onDrop={handleDrop} role="region" aria-label="File drop zone">
+                    <div className="composer-drop-card">
+                        <Upload strokeWidth={1.75} aria-hidden="true" />
+                        <strong>Drop files to attach them</strong>
+                        <span>Pictures, PDFs, code, data and text files</span>
                     </div>
                 </div>
             )}
 
-            {/* Composer wrapper — centered at 720px with generous padding
-                (matches the design's `padding: 10px 28px 16px` and keeps
-                the input compact per the chat-input-compact memory). */}
-            <div className="mx-auto w-full composer-wrapper" style={{ maxWidth: 720 }}>
-                {/* Queued messages — typed while the model was still responding;
-                    dispatched automatically when the current stream finishes. */}
+            <div className="composer-wrapper">
                 {queuedMessages.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }} role="list" aria-label="Queued messages">
+                    <div className="composer-queue" role="list" aria-label="Queued messages" ref={waitingRef}>
                         {queuedMessages.map((q) => (
-                            <div
-                                key={q.id}
-                                role="listitem"
-                                className="animate-fade-in"
-                                style={{
-                                    display: 'flex', alignItems: 'center', gap: 8,
-                                    padding: '6px 10px', borderRadius: 10,
-                                    background: 'var(--bg-2)',
-                                    border: '1px dashed var(--rule-2)',
-                                    fontSize: 12.5, color: 'var(--ink-2)',
-                                }}
-                            >
-                                <Clock className={`w-3.5 h-3.5${q.status === 'working' || q.status === 'starting' ? ' animate-pulse' : ''}`} style={{ flexShrink: 0, color: q.status === 'working' || q.status === 'done' ? 'var(--accent)' : 'var(--ink-4)' }} />
-                                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {q.content || '(attachments only)'}
-                                    {q.status === 'working' && q.progress ? (
-                                        <span style={{ color: 'var(--ink-4)' }}>{` · ${q.progress}`}</span>
-                                    ) : null}
-                                    {q.attachments?.length ? (
-                                        <span style={{ color: 'var(--ink-4)' }}>
-                                            {` · ${q.attachments.length} file${q.attachments.length !== 1 ? 's' : ''}`}
-                                        </span>
-                                    ) : null}
-                                </span>
-                                <span style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 500, color: q.status === 'working' || q.status === 'done' ? 'var(--accent)' : 'var(--ink-4)' }}>
-                                    {q.status === 'working' ? 'working in parallel'
-                                        : q.status === 'starting' ? 'starting'
-                                        : q.status === 'done' ? 'ready · waiting for the current reply'
-                                        : q.status === 'failed' ? 'failed'
-                                        : (q.note ? `queued · ${q.note}` : 'queued')}
-                                </span>
-                                {onRemoveQueued && (
-                                    <button
-                                        onClick={() => onRemoveQueued(q.id)}
-                                        className="composer-x"
-                                        aria-label="Remove queued message"
-                                        title="Remove — won't be sent"
-                                        style={{
-                                            flexShrink: 0, display: 'grid', placeItems: 'center',
-                                            width: 18, height: 18, borderRadius: 5,
-                                            border: 0, background: 'transparent',
-                                            color: 'var(--ink-4)', cursor: 'pointer',
-                                        }}
-                                        onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--danger)'; e.currentTarget.style.background = 'var(--bg-3, var(--bg-2))'; }}
-                                        onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--ink-4)'; e.currentTarget.style.background = 'transparent'; }}
-                                    >
-                                        <X className="w-3 h-3" />
-                                    </button>
-                                )}
-                            </div>
+                            <WaitingMessage key={q.id} item={q} phone={phone} onNow={onSteerNow} onLater={onSteerLater} onRemove={onRemoveQueued} />
                         ))}
                     </div>
                 )}
-                {/* Attachment chips above the box */}
-                {(attachments.length > 0 || uploadingFiles.length > 0) && (
-                    <div style={{ marginBottom: 8 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                            <span style={{ fontSize: 10.5, color: 'var(--ink-4)', fontWeight: 500 }}>
-                                {attachments.length} file{attachments.length !== 1 ? 's' : ''}
-                                {attachments.length > 0 && (
-                                    <span style={{ marginLeft: 4, color: 'var(--ink-4)' }}>
-                                        ({(attachments.reduce((sum, a) => sum + (a.charCount || 0), 0) / 1000).toFixed(1)}k chars)
-                                    </span>
-                                )}
-                            </span>
-                            {attachments.length > 1 && onClearAllAttachments && (
-                                <button
-                                    onClick={onClearAllAttachments}
-                                    style={{ fontSize: 10.5, color: 'var(--danger)', opacity: 0.8, background: 'transparent', border: 0, cursor: 'pointer' }}
-                                    onMouseEnter={(e) => e.currentTarget.style.opacity = 1}
-                                    onMouseLeave={(e) => e.currentTarget.style.opacity = 0.8}
-                                >
-                                    Clear all
-                                </button>
-                            )}
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }} role="list">
-                            {uploadingFiles.map((file) => (
-                                <div
-                                    key={file.id}
-                                    className="animate-pulse"
-                                    style={{
-                                        display: 'inline-flex', alignItems: 'center', gap: 6,
-                                        padding: '4px 8px', borderRadius: 6,
-                                        background: 'var(--bg-2)', border: '1px solid var(--rule)',
-                                        fontSize: 11, color: 'var(--ink-3)',
-                                    }}
-                                    role="listitem"
-                                >
-                                    <FileIcon className="w-3 h-3 animate-spin" />
-                                    <span style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {file.filename}
-                                    </span>
-                                </div>
-                            ))}
-                            {attachments.map((att, index) => {
-                                const previewable = isAttachmentPreviewable(att);
-                                const baseStyle = {
-                                    display: 'inline-flex', alignItems: 'center', gap: 6,
-                                    padding: '4px 8px', borderRadius: 6,
-                                    background: att.requiresChunking ? 'var(--accent-soft)' : 'var(--bg-2)',
-                                    border: `1px solid ${att.requiresChunking ? 'var(--accent)' : 'var(--rule)'}`,
-                                    fontSize: 11, color: 'var(--ink-2)',
-                                };
-                                const byteHint = typeof att.size === 'number'
-                                    ? ` · ${att.size < 1024 * 1024
-                                        ? `${(att.size / 1024).toFixed(1)} KB`
-                                        : `${(att.size / 1024 / 1024).toFixed(2)} MB`}`
-                                    : '';
-                                const sizeHint = att.charCount
-                                    ? `${byteHint} · ${att.charCount.toLocaleString()} chars (~${att.estimatedTokens?.toLocaleString() || Math.ceil(att.charCount/4).toLocaleString()} tokens)`
-                                    : byteHint;
-                                const title = previewable
-                                    ? (att.requiresChunking
-                                        ? `Click to preview · Large file: ~${att.estimatedTokens?.toLocaleString()} tokens (${att.totalChunks} chunks).`
-                                        : `Click to preview${sizeHint}`)
-                                    : (att.type === 'archive'
-                                        ? `Archive — extracted by the model on demand${sizeHint}`
-                                        : `No inline preview${sizeHint}`);
-                                const removeButton = (
-                                    <span
-                                        onClick={(e) => { e.stopPropagation(); onRemoveAttachment(index); }}
-                                        onMouseDown={(e) => e.stopPropagation()}
-                                        role="button"
-                                        className="composer-x"
-                                        tabIndex={0}
-                                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); onRemoveAttachment(index); } }}
-                                        style={{ padding: 6, marginLeft: 2, borderRadius: 4, opacity: 0.6, background: 'transparent', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 24, minHeight: 24, cursor: 'pointer' }}
-                                        onMouseEnter={(e) => e.currentTarget.style.opacity = 1}
-                                        onMouseLeave={(e) => e.currentTarget.style.opacity = 0.6}
-                                        aria-label={`Remove ${att.filename}`}
-                                    >
-                                        <X className="w-3.5 h-3.5" />
-                                    </span>
-                                );
-                                if (!previewable) {
-                                    return (
-                                        <div key={att.id || index} style={baseStyle} role="listitem" title={title}>
-                                            {getFileIcon(att.filename, att.type)}
-                                            <span style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                {att.filename}
-                                            </span>
-                                            {removeButton}
-                                        </div>
-                                    );
-                                }
-                                return (
-                                    <button
-                                        key={att.id || index}
-                                        type="button"
-                                        onClick={() => setPreviewAttachment(att)}
-                                        style={{ ...baseStyle, cursor: 'pointer', transition: 'border-color .1s, background .1s' }}
-                                        role="listitem"
-                                        onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--accent)'; }}
-                                        onMouseLeave={(e) => { e.currentTarget.style.borderColor = att.requiresChunking ? 'var(--accent)' : 'var(--rule)'; }}
-                                        title={title}
-                                    >
-                                        {getFileIcon(att.filename, att.type)}
-                                        <span style={{ maxWidth: 120, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                            {att.filename}
-                                        </span>
-                                        <Eye style={{ width: 12, height: 12, opacity: 0.55, flexShrink: 0 }} strokeWidth={1.75} />
-                                        {removeButton}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    </div>
-                )}
 
-                {/* Main composer box */}
                 <div
                     className="composer-box"
-                    style={{
-                        position: 'relative',
-                        border: `1px solid ${isDragOver ? 'var(--accent)' : 'var(--rule-2)'}`,
-                        borderRadius: 14,
-                        background: 'var(--surface)',
-                        padding: '4px 4px 4px',
-                        boxShadow: '0 1px 0 rgba(0,0,0,.02), 0 10px 30px -20px rgba(0,0,0,.25)',
-                        transition: 'border-color .12s',
-                        minWidth: 0,
-                    }}
                     onDrop={handleDrop}
-                    onDragOver={handleDragOver}
-                    onDragLeave={handleDragLeave}
+                    onClick={(e) => {
+                        // The empty parts of the box belong to the text field.
+                        if (!e.target.closest('button, textarea, .composer-popover, .composer-files')) textareaRef.current?.focus();
+                    }}
                 >
                     <input
                         ref={fileInputRef}
@@ -891,414 +704,178 @@ export default function ChatInput({
                         aria-hidden="true"
                     />
 
-                    {/* Textarea */}
-                    <textarea
-                        ref={textareaRef}
-                        value={message}
-                        onChange={(e) => setMessage(e.target.value)}
-                        onKeyDown={handleKeyDown}
-                        onPaste={handlePaste}
-                        placeholder={isDragOver ? 'Drop files…'
-                            : (isStreaming && onQueueMessage)
-                                ? (phone ? 'Type a follow-up…' : 'Type a follow-up — Enter starts it now if a slot is free, otherwise queues it…')
-                                : (phone ? 'Ask anything…' : 'Ask anything, attach a file, or paste a paper…')}
-                        disabled={disabled}
-                        rows={1}
-                        className="chat-composer-textarea"
-                        style={{
-                            width: '100%',
-                            minHeight: 44,
-                            maxHeight: 220,
-                            border: 0,
-                            outline: 0,
-                            resize: 'none',
-                            padding: '12px 14px 6px',
-                            background: 'transparent',
-                            lineHeight: 1.55,
-                            color: 'var(--ink)',
-                            fontFamily: 'inherit',
-                        }}
-                        aria-label="Message input"
-                    />
+                    {(attachments.length > 0 || uploads.length > 0) && (
+                        <div className="composer-files" role="list" aria-label="Attached files" ref={filesRef}>
+                            {attachments.map((att, index) => (
+                                <AttachedFile
+                                    key={att.id || index}
+                                    att={att}
+                                    onOpen={() => setPreviewAttachment(att)}
+                                    onRemove={() => onRemoveAttachment(index)}
+                                />
+                            ))}
+                            {uploads.map((file) => (
+                                <UploadingFile key={file.id} file={file} onRemove={() => setUploads(list => list.filter(u => u.id !== file.id))} />
+                            ))}
+                            {attachments.length > 1 && onClearAllAttachments && (
+                                <button type="button" className="composer-files-clear tap" onClick={onClearAllAttachments}>Clear all</button>
+                            )}
+                        </div>
+                    )}
 
-                    {/* Bottom control row */}
-                    <div className="composer-bottom-row" style={{ display: 'flex', alignItems: 'center', padding: '6px 6px 6px 8px', gap: 6, minWidth: 0 }}>
-                        {/* Left controls */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 0 }}>
-                            <button
-                                onClick={() => fileInputRef.current?.click()}
-                                disabled={disabled || isStreaming}
-                                style={{ ...iconChip, opacity: (disabled || isStreaming) ? 0.3 : 1 }}
-                                aria-label="Attach files"
-                                title="Attach files"
-                                onMouseEnter={(e) => { if (!disabled && !isStreaming) e.currentTarget.style.background = 'var(--bg-2)'; }}
-                                onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
-                            >
-                                <Paperclip className="w-[15px] h-[15px]" strokeWidth={1.75} />
+                    {/* The copy of the text in data-text gives the field its
+                        height (composer.css). */}
+                    <div className="composer-text" data-text={message}>
+                        <textarea
+                            ref={textareaRef}
+                            value={message}
+                            onChange={(e) => setMessage(e.target.value)}
+                            onKeyDown={handleKeyDown}
+                            onPaste={handlePaste}
+                            placeholder={placeholder}
+                            disabled={disabled}
+                            rows={1}
+                            className="chat-composer-textarea"
+                            aria-label="Message input"
+                        />
+                    </div>
+
+                    <div className="composer-bottom-row">
+                        <div className="composer-left">
+                            <button type="button" className="composer-attach tap" onClick={() => fileInputRef.current?.click()} disabled={locked} aria-label="Attach files" title="Attach files">
+                                <Paperclip strokeWidth={1.75} />
                             </button>
-
-                            {/* Persona (system prompt) chip */}
                             {systemPrompts.length > 0 && (
-                                <div className="composer-chip-anchor" style={{ position: 'relative', minWidth: 0 }} ref={promptDropdownRef}>
-                                    <button
-                                        onClick={() => { setPromptDropdownOpen(o => !o); setModelDropdownOpen(false); setEffortDropdownOpen(false); }}
-                                        disabled={disabled || isStreaming}
-                                        className="composer-chip-persona"
-                                        style={{ ...(selectedPrompt ? chipActive : chip), opacity: (disabled || isStreaming) ? 0.3 : 1, maxWidth: 180, minWidth: 0 }}
-                                        aria-label={selectedPrompt ? `Choose persona, currently ${selectedPrompt.name}` : 'Choose persona'}
-                                        aria-haspopup="true"
-                                        aria-expanded={promptDropdownOpen}
-                                        title={selectedPrompt ? `Persona: ${selectedPrompt.name}` : 'Choose persona'}
-                                    >
-                                        {/* Icon stands in for the label on narrow phones (CSS shows it ≤430px) */}
-                                        <UserRound className="composer-chip-persona-icon w-[13px] h-[13px] shrink-0" strokeWidth={1.75} aria-hidden="true" />
-                                        <span className="composer-chip-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                                            {selectedPrompt ? selectedPrompt.name : 'Persona'}
-                                        </span>
-                                        <ChevronDown className={`composer-chip-caret w-[11px] h-[11px] transition-transform duration-150 ${promptDropdownOpen ? 'rotate-180' : ''}`} strokeWidth={1.75} />
-                                    </button>
-                                    <ComposerMenu phone={phone} open={promptDropdownOpen} onClose={() => setPromptDropdownOpen(false)} title="Persona" style={popover} headStyle={popHeader}>
-                                            <div style={phone ? undefined : { maxHeight: 280, overflowY: 'auto' }}>
-                                                <button
-                                                    onClick={() => { onSystemPromptSelect?.(null); setPromptDropdownOpen(false); }}
-                                                    style={!selectedSystemPromptId ? popItemActive : popItem}
-                                                    onMouseEnter={(e) => { if (selectedSystemPromptId) e.currentTarget.style.background = 'var(--bg-2)'; }}
-                                                    onMouseLeave={(e) => { if (selectedSystemPromptId) e.currentTarget.style.background = 'transparent'; }}
-                                                >
-                                                    <div style={{ fontSize: 12.5, fontWeight: 500 }}>Default</div>
-                                                    <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>No persona instructions.</div>
-                                                </button>
-                                                {systemPrompts.map((prompt) => (
-                                                    <button
-                                                        key={prompt.id}
-                                                        onClick={() => { onSystemPromptSelect?.(prompt.id); setPromptDropdownOpen(false); }}
-                                                        style={selectedSystemPromptId === prompt.id ? popItemActive : popItem}
-                                                        onMouseEnter={(e) => { if (selectedSystemPromptId !== prompt.id) e.currentTarget.style.background = 'var(--bg-2)'; }}
-                                                        onMouseLeave={(e) => { if (selectedSystemPromptId !== prompt.id) e.currentTarget.style.background = 'transparent'; }}
-                                                    >
-                                                        <div style={{ fontSize: 12.5, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
-                                                            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{prompt.name}</span>
-                                                            {prompt.template && prompt.template.code && (
-                                                                <span className="composer-persona-tpl" title={prompt.template.summary || 'A template is attached to this persona'}>template</span>
-                                                            )}
-                                                        </div>
-                                                        {prompt.content && (
-                                                            <div style={{ fontSize: 11, color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                                {prompt.content.slice(0, 60)}{prompt.content.length > 60 ? '…' : ''}
-                                                            </div>
-                                                        )}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                    </ComposerMenu>
-                                </div>
+                                <Picker
+                                    kind="persona"
+                                    side="left"
+                                    title="Persona"
+                                    icon={<UserRound strokeWidth={1.75} aria-hidden="true" />}
+                                    label={persona ? persona.name : 'Persona'}
+                                    isSet={!!persona}
+                                    ariaLabel={persona ? `Choose persona, currently ${persona.name}` : 'Choose persona'}
+                                    hint={persona ? `Persona: ${persona.name}` : 'Choose persona'}
+                                    disabled={locked}
+                                    open={menu === 'persona'}
+                                    onToggle={() => toggleMenu('persona')}
+                                    onClose={closeMenu}
+                                >
+                                    <Option
+                                        checked={!persona}
+                                        onPick={(e) => pick(e, () => onSystemPromptSelect?.(null))}
+                                        label="Default"
+                                        lines={['No persona instructions']}
+                                    />
+                                    {systemPrompts.map((p) => (
+                                        <Option
+                                            key={p.id}
+                                            checked={selectedSystemPromptId === p.id}
+                                            onPick={(e) => pick(e, () => onSystemPromptSelect?.(p.id))}
+                                            label={p.name}
+                                            tag={p.template && p.template.code ? 'Template' : null}
+                                            tagTitle={p.template?.summary || 'A template is attached to this persona'}
+                                            lines={[(p.content || '').slice(0, 120)]}
+                                        />
+                                    ))}
+                                </Picker>
                             )}
                         </div>
 
-                        {/* Right controls */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1 }}>
-                            {/* Model chip */}
+                        <div className="composer-right">
+                            {showMeter && <ContextMeter used={usedTokens} max={maxContextTokens} count={messages.length} />}
                             {onModelChange && (
-                                <div className="composer-chip-anchor" style={{ position: 'relative', minWidth: 0 }} ref={modelDropdownRef}>
-                                    <button
-                                        onClick={() => { setModelDropdownOpen(o => !o); setPromptDropdownOpen(false); setEffortDropdownOpen(false); }}
-                                        disabled={disabled || isStreaming}
-                                        className="composer-chip-model"
-                                        style={{ ...chip, opacity: (disabled || isStreaming) ? 0.3 : 1, maxWidth: 220, minWidth: 0 }}
-                                        aria-label={pairSelected ? `Choose model — currently the pair ${modelPair.primary} plus ${modelPair.secondary}` : (selectedModel ? `Choose model, currently ${selectedModel}` : 'Choose model')}
-                                        aria-haspopup="true"
-                                        aria-expanded={modelDropdownOpen}
-                                        title={pairSelected
-                                            ? `Pair: ${modelPair.primary} + ${modelPair.secondary}`
-                                            : (selectedModel ? `Model: ${selectedModel}` : 'Select model')}
-                                    >
-                                        <Circle
-                                            className="shrink-0"
-                                            style={{
-                                                width: 6, height: 6,
-                                                fill: getModelStatusColor(selectedModelData?.status),
-                                                color: getModelStatusColor(selectedModelData?.status),
-                                            }}
-                                        />
-                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                                            {selectedModel || 'Select model'}
-                                        </span>
-                                        {/* The "+1" rides OUTSIDE the ellipsizing span and never
-                                            shrinks, so the pair stays legible as a pair even when
-                                            the name is truncated to a few characters on a phone. */}
-                                        {pairSelected && (
-                                            <span style={{ flexShrink: 0, color: 'var(--accent)', fontWeight: 600 }}>+1</span>
-                                        )}
-                                        <ChevronDown
-                                            className={`composer-chip-caret w-[11px] h-[11px] transition-transform duration-150 ${modelDropdownOpen ? 'rotate-180' : ''}`}
-                                            strokeWidth={1.75}
-                                        />
-                                    </button>
-                                    <ComposerMenu phone={phone} open={modelDropdownOpen} onClose={() => setModelDropdownOpen(false)} title="Model" style={{ ...popover, left: 'auto', right: 0 }} headStyle={popHeader}>
-                                            <div style={phone ? undefined : { maxHeight: 280, overflowY: 'auto' }}>
-                                                {/* The configured pair, as ONE entry. Choosing it sets
-                                                    the composer to the PRIMARY — the model every turn
-                                                    starts on, before the server decides whether to
-                                                    hand over to the secondary. */}
-                                                {modelPair && (
-                                                    <button
-                                                        key="__pair__"
-                                                        onClick={() => { onModelChange(modelPair.primary); setModelDropdownOpen(false); }}
-                                                        style={pairSelected ? popItemActive : popItem}
-                                                        onMouseEnter={(e) => { if (!pairSelected) e.currentTarget.style.background = 'var(--bg-2)'; }}
-                                                        onMouseLeave={(e) => { if (!pairSelected) e.currentTarget.style.background = 'transparent'; }}
-                                                    >
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                                                            <Circle
-                                                                style={{
-                                                                    width: 6, height: 6,
-                                                                    fill: getModelStatusColor('running'),
-                                                                    color: getModelStatusColor('running'),
-                                                                    flexShrink: 0,
-                                                                }}
-                                                            />
-                                                            <span style={{ fontSize: 12.5, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                                                                {modelPair.primary} + {modelPair.secondary}
-                                                            </span>
-                                                            <span style={{
-                                                                fontSize: 9, padding: '1px 5px', borderRadius: 3,
-                                                                background: 'var(--accent-soft)', color: 'var(--accent)',
-                                                                fontWeight: 600, letterSpacing: '.03em', textTransform: 'uppercase',
-                                                                flexShrink: 0,
-                                                            }}>pair</span>
-                                                        </div>
-                                                        <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
-                                                            primary + secondary — the primary answers, the secondary takes over on real work
-                                                        </div>
-                                                        {(speedOf(modelPair.primary) || speedOf(modelPair.secondary)) && (
-                                                            <div style={{ fontSize: 10.5, color: 'var(--ink-4)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                                {`${modelPair.primary}${speedOf(modelPair.primary) ? ` ${speedOf(modelPair.primary)}` : ''} · ${modelPair.secondary}${speedOf(modelPair.secondary) ? ` ${speedOf(modelPair.secondary)}` : ''}`}
-                                                            </div>
-                                                        )}
-                                                    </button>
-                                                )}
-                                                {modelPair && soloModels.length > 0 && (
-                                                    <div style={{ ...popHeader, borderTop: '1px solid var(--rule)', marginTop: 4, paddingTop: 8 }}>
-                                                        Or a single model
-                                                    </div>
-                                                )}
-                                                {runningModels.length === 0 ? (
-                                                    <div style={{ padding: '10px 12px', textAlign: 'center' }}>
-                                                        <div style={{ fontSize: 11.5, color: 'var(--ink-3)' }}>No models running</div>
-                                                        <div style={{ fontSize: 10.5, color: 'var(--ink-4)', marginTop: 2 }}>Load a model from the main app</div>
-                                                    </div>
-                                                ) : soloModels.map(m => (
-                                                    <button
-                                                        key={m.name}
-                                                        onClick={() => { onModelChange(m.name); setModelDropdownOpen(false); }}
-                                                        style={selectedModel === m.name ? popItemActive : popItem}
-                                                        onMouseEnter={(e) => { if (selectedModel !== m.name) e.currentTarget.style.background = 'var(--bg-2)'; }}
-                                                        onMouseLeave={(e) => { if (selectedModel !== m.name) e.currentTarget.style.background = 'transparent'; }}
-                                                    >
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                                            <Circle
-                                                                style={{
-                                                                    width: 6, height: 6,
-                                                                    fill: getModelStatusColor(m.status),
-                                                                    color: getModelStatusColor(m.status),
-                                                                    flexShrink: 0,
-                                                                }}
-                                                            />
-                                                            <span style={{ fontSize: 12.5, fontWeight: 500 }}>{m.name}</span>
-                                                            {m.backend && (
-                                                                <span style={{
-                                                                    fontSize: 9, padding: '1px 5px', borderRadius: 3,
-                                                                    background: 'var(--accent-soft)', color: 'var(--accent)',
-                                                                    fontWeight: 600, letterSpacing: '.03em', textTransform: 'uppercase',
-                                                                }}>
-                                                                    {m.backend === 'sglang' ? 'sglang' : m.backend === 'llamacpp' ? 'llama.cpp' : m.backend}
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                        {(m.contextSize || speedOf(m.name)) && (
-                                                            <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
-                                                                {[m.contextSize ? `${Math.round(m.contextSize / 1000)}k context` : '', speedOf(m.name)].filter(Boolean).join(' · ')}
-                                                            </div>
-                                                        )}
-                                                    </button>
-                                                ))}
-                                                {modelPair && soloModels.length === 0 && (
-                                                    <div style={{ padding: '8px 10px', fontSize: 10.5, color: 'var(--ink-4)' }}>
-                                                        No other models loaded
-                                                    </div>
-                                                )}
-                                            </div>
-                                    </ComposerMenu>
-                                </div>
-                            )}
-
-                            {/* Reasoning effort chip */}
-                            {onReasoningEffortChange && (
-                                <div className="composer-chip-anchor" style={{ position: 'relative', minWidth: 0 }} ref={effortDropdownRef}>
-                                    <button
-                                        onClick={() => { setEffortDropdownOpen(o => !o); setModelDropdownOpen(false); setPromptDropdownOpen(false); }}
-                                        disabled={disabled || isStreaming}
-                                        className="composer-chip-persona composer-chip-effort"
-                                        style={{ ...(effortIsSet ? chipActive : chip), opacity: (disabled || isStreaming) ? 0.3 : 1, maxWidth: 120, minWidth: 0 }}
-                                        aria-label={`Reasoning effort, currently ${effortLevel.label}`}
-                                        aria-haspopup="true"
-                                        aria-expanded={effortDropdownOpen}
-                                        title={effortIsSet ? `Reasoning effort: ${effortLevel.label}` : 'Reasoning effort'}
-                                    >
-                                        <Gauge className="w-[13px] h-[13px] shrink-0" strokeWidth={1.75} />
-                                        {!compactChips && (
-                                            <span className="composer-chip-label" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
-                                                {effortIsSet ? effortLevel.label : 'Effort'}
-                                            </span>
-                                        )}
-                                        <ChevronDown className={`composer-chip-caret w-[11px] h-[11px] transition-transform duration-150 ${effortDropdownOpen ? 'rotate-180' : ''}`} strokeWidth={1.75} />
-                                    </button>
-                                    <ComposerMenu phone={phone} open={effortDropdownOpen} onClose={() => setEffortDropdownOpen(false)} title="Reasoning effort" style={{ ...popover, left: 'auto', right: 0 }} headStyle={popHeader}>
-                                            <div>
-                                                {EFFORT_LEVELS.map((lvl) => (
-                                                    <button
-                                                        key={lvl.id}
-                                                        onClick={() => { onReasoningEffortChange(lvl.id); setEffortDropdownOpen(false); }}
-                                                        style={effortLevel.id === lvl.id ? popItemActive : popItem}
-                                                        onMouseEnter={(e) => { if (effortLevel.id !== lvl.id) e.currentTarget.style.background = 'var(--bg-2)'; }}
-                                                        onMouseLeave={(e) => { if (effortLevel.id !== lvl.id) e.currentTarget.style.background = 'transparent'; }}
-                                                    >
-                                                        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
-                                                            <span style={{ fontSize: 12.5, fontWeight: 500, flexShrink: 0, minWidth: 52 }}>{lvl.label}</span>
-                                                            <span style={{ fontSize: 11, color: 'var(--ink-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{lvl.desc}</span>
-                                                        </div>
-                                                    </button>
-                                                ))}
-                                            </div>
-                                            {(effortSupportNote || effortLoadedOff || effortModelLevels) && (
-                                                <div style={{ borderTop: '1px solid var(--rule)', marginTop: 4, padding: '6px 10px 4px', fontSize: 10.5, color: 'var(--ink-3)', lineHeight: 1.4 }}>
-                                                    {effortSupportNote && <div>{effortSupportNote}</div>}
-                                                    {effortModelLevels && <div>This model offers: {effortModelLevels.map(l => (EFFORT_LEVELS.find(x => x.id === l) || { label: l }).label).join(', ')} — other levels use the nearest one</div>}
-                                                    {effortLoadedOff && <div>Model was loaded with thinking off — Low/Medium/High/X-High turn it on per request</div>}
-                                                </div>
-                                            )}
-                                    </ComposerMenu>
-                                </div>
-                            )}
-
-                            {isStreaming ? (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                    {canQueue && (
-                                        <button
-                                            onClick={handleSend}
-                                            className="tap-feedback"
-                                            style={{
-                                                ...sendBtn,
-                                                background: 'var(--accent-soft)',
-                                                color: 'var(--accent)',
-                                            }}
-                                            onMouseEnter={(e) => e.currentTarget.style.transform = 'scale(1.05)'}
-                                            onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
-                                            aria-label="Queue message"
-                                            title="Queue — sends when the current response finishes"
-                                        >
-                                            <Send className="w-[15px] h-[15px]" strokeWidth={2} />
-                                        </button>
-                                    )}
-                                    <button
-                                        onClick={onStop}
-                                        style={stopBtn}
-                                        className="tap-feedback"
-                                        onMouseEnter={(e) => e.currentTarget.style.transform = 'scale(1.05)'}
-                                        onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
-                                        aria-label="Stop"
-                                        title="Stop"
-                                    >
-                                        <Square className="w-3 h-3 fill-current" />
-                                    </button>
-                                </div>
-                            ) : (
-                                <button
-                                    onClick={handleSend}
-                                    disabled={!canSend}
-                                    className="tap-feedback"
-                                    style={{
-                                        ...sendBtn,
-                                        opacity: canSend ? 1 : 0.4,
-                                        cursor: canSend ? 'pointer' : 'default',
-                                    }}
-                                    onMouseEnter={(e) => { if (canSend) e.currentTarget.style.transform = 'scale(1.05)'; }}
-                                    onMouseLeave={(e) => { e.currentTarget.style.transform = 'scale(1)'; }}
-                                    aria-label="Send"
-                                    title="Send"
+                                <Picker
+                                    kind="model"
+                                    side="right"
+                                    title="Model"
+                                    icon={<span className={`composer-dot ${modelState}`} />}
+                                    label={selectedModel || 'Choose a model'}
+                                    // Outside the label, so it survives a shortened name.
+                                    badge={pairSelected && <span className="composer-chip-badge">+1</span>}
+                                    ariaLabel={pairSelected ? `Choose model — currently the pair ${modelPair.primary} plus ${modelPair.secondary}` : (selectedModel ? `Choose model, currently ${selectedModel}` : 'Choose model')}
+                                    hint={pairSelected ? `Pair: ${modelPair.primary} + ${modelPair.secondary}` : (selectedModel ? `Model: ${selectedModel}` : 'Choose a model')}
+                                    // Also usable without a model: this list says why.
+                                    disabled={isStreaming}
+                                    open={menu === 'model'}
+                                    onToggle={() => toggleMenu('model')}
+                                    onClose={closeMenu}
                                 >
-                                    <Send className="w-[15px] h-[15px]" strokeWidth={2} />
+                                    {/* Choosing the pair sets the composer to the PRIMARY, the
+                                        model every turn starts on before the server decides
+                                        whether to hand over. */}
+                                    {modelPair && (
+                                        <Option
+                                            checked={pairSelected}
+                                            onPick={(e) => pick(e, () => onModelChange(modelPair.primary))}
+                                            label={`${modelPair.primary} + ${modelPair.secondary}`}
+                                            tag="Pair"
+                                            lines={['The second one takes over harder work', pairSpeed]}
+                                        />
+                                    )}
+                                    {modelPair && soloModels.length > 0 && <div className="composer-opt-group">Or a single model</div>}
+                                    {soloModels.map(m => (
+                                        <Option
+                                            key={m.name}
+                                            checked={selectedModel === m.name}
+                                            onPick={(e) => pick(e, () => onModelChange(m.name))}
+                                            label={m.name}
+                                            lines={[[BACKENDS[m.backend] || m.backend, m.contextSize && `${Math.round(m.contextSize / 1000)}k context`, speedOf(m.name)].filter(Boolean).join(' · ')]}
+                                        />
+                                    ))}
+                                    {runningModels.length === 0 && (
+                                        <div className="composer-opt-empty">
+                                            <strong>No model is running</strong>
+                                            <span>Load one in the main app, then it shows up here.</span>
+                                        </div>
+                                    )}
+                                </Picker>
+                            )}
+                            {onReasoningEffortChange && (
+                                <Picker
+                                    kind="effort"
+                                    side="right"
+                                    title="Reasoning effort"
+                                    icon={<Gauge strokeWidth={1.75} aria-hidden="true" />}
+                                    label={effortIsSet ? effortLabel(effort) : 'Effort'}
+                                    isSet={effortIsSet}
+                                    ariaLabel={`Reasoning effort, currently ${effortLabel(effort)}`}
+                                    hint={effortIsSet ? `Reasoning effort: ${effortLabel(effort)}` : 'Reasoning effort'}
+                                    disabled={locked}
+                                    open={menu === 'effort'}
+                                    onToggle={() => toggleMenu('effort')}
+                                    onClose={closeMenu}
+                                    note={effortNotes.length > 0 && <div className="composer-opt-note">{effortNotes.map(n => <p key={n}>{n}</p>)}</div>}
+                                >
+                                    {EFFORT_LEVELS.map((l) => (
+                                        <Option
+                                            key={l.id}
+                                            checked={effort === l.id}
+                                            onPick={(e) => pick(e, () => onReasoningEffortChange(l.id))}
+                                            label={l.label}
+                                            lines={[l.desc]}
+                                        />
+                                    ))}
+                                </Picker>
+                            )}
+                            {isStreaming && (
+                                <button type="button" className={`composer-stop tap tap-feedback${canSteer ? ' is-quiet' : ''}`} onClick={onStop} aria-label="Stop" title="Stop" />
+                            )}
+                            {(!isStreaming || canSteer) && (
+                                <button
+                                    type="button"
+                                    className="composer-send tap tap-feedback"
+                                    onClick={handleSend}
+                                    disabled={!hasContent || disabled}
+                                    aria-label={isStreaming ? 'Send to the running reply' : 'Send'}
+                                    title={isStreaming ? 'Send now: the running reply takes it into account' : 'Send'}
+                                >
+                                    <ArrowUp strokeWidth={2.25} />
                                 </button>
                             )}
                         </div>
                     </div>
-
-                    {/* Inline drag indicator */}
-                    {isDragOver && (
-                        <div
-                            style={{
-                                position: 'absolute', inset: 0,
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                background: 'color-mix(in oklab, var(--surface) 90%, transparent)',
-                                borderRadius: 14, backdropFilter: 'blur(4px)',
-                                pointerEvents: 'none',
-                            }}
-                            className="animate-fade-in"
-                            aria-hidden="true"
-                        >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--accent)' }}>
-                                <Upload className="w-5 h-5 animate-bounce" />
-                                <span style={{ fontWeight: 500 }}>Drop to attach</span>
-                            </div>
-                        </div>
-                    )}
-                </div>
-
-                {/* Context usage row */}
-                <div className={`composer-ctx${contextStats.usagePercent > 70 ? ' is-high' : ''}`} style={{
-                    display: 'flex', alignItems: 'center', gap: 12,
-                    padding: '6px 8px 0',
-                    fontSize: 10.5, color: 'var(--ink-4)',
-                }}>
-                    <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <span>{contextStats.messageCount} msgs</span>
-                        <span>·</span>
-                        <div style={{ width: 56, height: 4, borderRadius: 2, background: 'var(--rule)', overflow: 'hidden' }}>
-                            <div
-                                style={{
-                                    height: '100%',
-                                    width: `${contextStats.usagePercent}%`,
-                                    background: contextStats.usagePercent > 90
-                                        ? 'var(--danger)'
-                                        : contextStats.usagePercent > 70
-                                            ? 'var(--warning, #f59e0b)'
-                                            : 'var(--ok)',
-                                    transition: 'width .3s',
-                                }}
-                            />
-                        </div>
-                        <span style={{
-                            fontFamily: 'var(--font-mono)',
-                            color: contextStats.isUnlimited ? 'var(--ink-4)'
-                                : contextStats.usagePercent > 90 ? 'var(--danger)'
-                                : contextStats.usagePercent > 70 ? 'var(--warning, #f59e0b)'
-                                : 'var(--ink-4)',
-                        }}>
-                            ~{(contextStats.estimatedTokens / 1000).toFixed(1)}k / {contextStats.isUnlimited ? '∞' : `${(contextStats.maxTokens / 1000).toFixed(0)}k`}
-                        </span>
-                    </span>
                 </div>
             </div>
-
-            <style>{`
-                @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
-                @keyframes slide-up {
-                    from { opacity: 0; transform: translateY(8px); }
-                    to { opacity: 1; transform: translateY(0); }
-                }
-                .animate-fade-in { animation: fade-in 0.2s ease-out; }
-                .animate-slide-up { animation: slide-up 0.2s ease-out; }
-            `}</style>
 
             {previewAttachment && (
                 <FilePreviewModal
