@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
     MessageSquare,
-    Plus,
     Trash2,
     Edit3,
     Check,
@@ -18,13 +17,20 @@ import {
     Workflow,
     MoreHorizontal,
 } from 'lucide-react';
-import Sheet from '../Sheet';
+import ChatDrawer from './ChatDrawer';
+import { ChatSheet, FolderSheet } from './NavSheets';
 import { useConfirm } from '../ConfirmDialog';
 import { useChatStore } from '../../stores/useChatStore';
-import { usePhone, useMediaQuery, useOverlay, TOUCH_QUERY } from '../../utils/overlay';
+import { usePhone, useMediaQuery, TOUCH_QUERY } from '../../utils/overlay';
+import { AGES, groupChats, inOrder } from '../../utils/chatList';
+
+/** The list of chats: a drawer on phones, else the column on the left. */
+export default function ChatSidebar(props) {
+    return usePhone() ? <ChatDrawer {...props} /> : <Sidebar {...props} />;
+}
 
 /**
- * ChatSidebar — workspace-style sidebar with user-defined folders.
+ * Sidebar — workspace-style sidebar with user-defined folders.
  *
  * Layout:
  *   - Workspace header (logo + name + collapse)
@@ -39,7 +45,7 @@ import { usePhone, useMediaQuery, useOverlay, TOUCH_QUERY } from '../../utils/ov
  * Folders and conversation→folder mapping live in useChatStore and persist to
  * localStorage via saveToStorage (no backend).
  */
-export default function ChatSidebar({
+function Sidebar({
     conversations,
     activeConversationId,
     onSelectConversation,
@@ -47,8 +53,6 @@ export default function ChatSidebar({
     onDeleteConversation,
     onRenameConversation,
     onToggleFavorite,
-    isMobileOpen,
-    onMobileClose,
     collapsed,
     onToggleCollapsed,
 }) {
@@ -59,51 +63,16 @@ export default function ChatSidebar({
     const [editingFolderId, setEditingFolderId] = useState(null);
     const [editingFolderName, setEditingFolderName] = useState('');
     const [moveMenuConvId, setMoveMenuConvId] = useState(null);
-    // Phones: one "more" button per row opens a sheet with the row's actions
+    // Tablets: one "more" button per row opens a sheet with the row's actions
     // (four icons squeezed every title to ~14 characters).
-    const phone = usePhone();
-    const touchRows = useMediaQuery(TOUCH_QUERY) || phone;
-    const [rowSheet, setRowSheet] = useState(null); // { kind: 'chat'|'folder', id, moving? }
-    const drawerRef = useRef(null);
-    const drawerOpen = phone && !!isMobileOpen;
-    useOverlay(drawerOpen, onMobileClose, drawerRef);
-    // The drawer's content mounts on its first opening and then stays, so the
-    // search text and the scroll position survive closing it.
-    const [drawerUsed, setDrawerUsed] = useState(false);
-    useEffect(() => { if (drawerOpen) setDrawerUsed(true); }, [drawerOpen]);
-    const swipeRef = useRef(null);
-    const drawerSwipe = {
-        onTouchStart: (e) => { swipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, on: false }; },
-        onTouchMove: (e) => {
-            const g = swipeRef.current;
-            if (!g || !drawerRef.current) return;
-            const dx = e.touches[0].clientX - g.x, dy = e.touches[0].clientY - g.y;
-            if (!g.on) {
-                if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) { swipeRef.current = null; return; }
-                if (dx > -14) return;
-                g.on = true;
-                drawerRef.current.style.transition = 'none';
-            }
-            g.dx = Math.min(0, dx);
-            drawerRef.current.style.transform = `translateX(${g.dx}px)`;
-        },
-        onTouchEnd: () => {
-            const g = swipeRef.current;
-            swipeRef.current = null;
-            if (!g || !g.on || !drawerRef.current) return;
-            drawerRef.current.style.transition = 'transform 0.25s ease-out, visibility 0s';
-            if (g.dx < -70) { drawerRef.current.style.transform = 'translateX(-100%)'; onMobileClose?.(); }
-            else drawerRef.current.style.transform = 'translateX(0)';
-        },
-    };
+    const touchRows = useMediaQuery(TOUCH_QUERY);
+    const [rowSheet, setRowSheet] = useState(null); // { kind: 'chat'|'folder', id }
     // Drag & drop: which drop target is currently being hovered.
     // `null` = none, a folder id = that folder, `'unassigned'` = unassigned bucket.
     const [dragOverTarget, setDragOverTarget] = useState(null);
     const [draggingConvId, setDraggingConvId] = useState(null);
     const moveMenuRef = useRef(null);
     const confirm = useConfirm();
-
-    const collapsedDesktop = collapsed && !isMobileOpen;
 
     const user = useChatStore(s => s.user);
     const folders = useChatStore(s => s.folders);
@@ -158,16 +127,6 @@ export default function ChatSidebar({
     const handleToggleFavorite = (id, e) => {
         e?.stopPropagation();
         onToggleFavorite?.(id);
-    };
-
-    const handleSelectConversation = (id) => {
-        onSelectConversation(id);
-        if (onMobileClose) onMobileClose();
-    };
-
-    const handleNewConversation = () => {
-        onNewConversation();
-        if (onMobileClose) onMobileClose();
     };
 
     // Click "New folder" → creates immediately with a default name and
@@ -282,83 +241,13 @@ export default function ChatSidebar({
         },
     });
 
-    const categorizeDate = (dateString) => {
-        const date = new Date(dateString);
-        const now = new Date();
-        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-        const startOfYesterday = new Date(startOfToday);
-        startOfYesterday.setDate(startOfYesterday.getDate() - 1);
-        const startOfWeek = new Date(startOfToday);
-        startOfWeek.setDate(startOfWeek.getDate() - 7);
-        const startOfMonth = new Date(startOfToday);
-        startOfMonth.setDate(startOfMonth.getDate() - 30);
-        if (date >= startOfToday) return 'Today';
-        if (date >= startOfYesterday) return 'Yesterday';
-        if (date >= startOfWeek) return 'This week';
-        if (date >= startOfMonth) return 'This month';
-        return 'Older';
-    };
-
-    const {
-        favorites,
-        folderBuckets,
-        unassignedDateGroups,
-    } = useMemo(() => {
-        const convArray = Array.isArray(conversations) ? conversations : [];
-        const filtered = searchQuery.trim()
-            ? convArray.filter(conv => {
-                const title = (conv.title || '').toLowerCase();
-                const query = searchQuery.toLowerCase();
-                const messageMatch = conv.messages?.some(m =>
-                    (m.content || '').toLowerCase().includes(query)
-                );
-                return title.includes(query) || messageMatch;
-            })
-            : convArray;
-
-        const sorted = [...filtered].sort(
-            (a, b) => new Date(b.updatedAt || b.createdAt) - new Date(a.updatedAt || a.createdAt)
-        );
-
-        const favs = sorted.filter(c => c.favorite);
-        const rest = sorted.filter(c => !c.favorite);
-
-        // Bucket by folder id
-        const folderIdSet = new Set((folders || []).map(f => f.id));
-        const buckets = {};
-        (folders || []).forEach(f => { buckets[f.id] = []; });
-
-        const unassigned = [];
-        rest.forEach(conv => {
-            const fid = conversationFolderMap?.[conv.id];
-            if (fid && folderIdSet.has(fid)) {
-                buckets[fid].push(conv);
-            } else {
-                unassigned.push(conv);
-            }
-        });
-
-        // Date-group unassigned
-        const dateGroups = {};
-        unassigned.forEach(conv => {
-            const cat = categorizeDate(conv.updatedAt || conv.createdAt);
-            if (!dateGroups[cat]) dateGroups[cat] = [];
-            dateGroups[cat].push(conv);
-        });
-
-        return {
-            favorites: favs,
-            folderBuckets: buckets,
-            unassignedDateGroups: dateGroups,
-        };
-    }, [conversations, searchQuery, folders, conversationFolderMap]);
+    const { favorites, byFolder: folderBuckets, byAge: unassignedDateGroups } = useMemo(
+        () => groupChats(conversations, searchQuery, folders, conversationFolderMap),
+        [conversations, searchQuery, folders, conversationFolderMap]
+    );
 
     const searching = !!searchQuery.trim();
-    const dateGroupOrder = ['Today', 'Yesterday', 'This week', 'This month', 'Older'];
-    const sortedFolders = useMemo(
-        () => [...(folders || [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
-        [folders]
-    );
+    const sortedFolders = useMemo(() => inOrder(folders), [folders]);
     const unassignedTotal = Object.values(unassignedDateGroups).reduce((n, arr) => n + arr.length, 0);
 
     const displayName = user?.username || user?.name || 'User';
@@ -417,10 +306,10 @@ export default function ChatSidebar({
         return (
             <div
                 key={conv.id}
-                onClick={() => !isEditing && handleSelectConversation(conv.id)}
+                onClick={() => !isEditing && onSelectConversation(conv.id)}
                 onKeyDown={(e) => {
                     if (isEditing) return;
-                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectConversation(conv.id); }
+                    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectConversation(conv.id); }
                 }}
                 role="button"
                 tabIndex={isEditing ? -1 : 0}
@@ -844,15 +733,12 @@ export default function ChatSidebar({
                 </div>
                 <button
                     type="button"
-                    onClick={() => {
-                        if (isMobileOpen && onMobileClose) onMobileClose();
-                        else if (onToggleCollapsed) onToggleCollapsed();
-                    }}
+                    onClick={onToggleCollapsed}
                     className="ctl ctl-icon-md"
-                    title={phone ? 'Close' : 'Collapse sidebar'}
-                    aria-label={phone ? 'Close menu' : 'Collapse sidebar'}
+                    title="Collapse sidebar"
+                    aria-label="Collapse sidebar"
                 >
-                    {phone ? <X strokeWidth={1.75} /> : <PanelLeftClose strokeWidth={1.75} />}
+                    <PanelLeftClose strokeWidth={1.75} />
                 </button>
             </div>
 
@@ -886,7 +772,7 @@ export default function ChatSidebar({
             <div style={navRow}>
                 <button
                     type="button"
-                    onClick={handleNewConversation}
+                    onClick={onNewConversation}
                     className="ctl ctl-primary"
                     style={{ width: '100%' }}
                 >
@@ -898,7 +784,7 @@ export default function ChatSidebar({
             <div style={navRow}>
                 <button
                     type="button"
-                    onClick={() => { setView('automation'); if (onMobileClose) onMobileClose(); }}
+                    onClick={() => setView('automation')}
                     className="ctl ctl-secondary ctl-row"
                     title="Build & manage automations"
                 >
@@ -986,7 +872,7 @@ export default function ChatSidebar({
                         }}
                         {...dropTargetProps('unassigned')}
                     >
-                        {dateGroupOrder.map(name => {
+                        {AGES.map(name => {
                             const items = unassignedDateGroups[name] || [];
                             if (!items.length) return null;
                             return (
@@ -1021,92 +907,9 @@ export default function ChatSidebar({
         </>
     );
 
-    const sheetChat = rowSheet?.kind === 'chat' ? (conversations || []).find(c => c.id === rowSheet.id) : null;
-    const sheetFolder = rowSheet?.kind === 'folder' ? (folders || []).find(f => f.id === rowSheet.id) : null;
+    const sheetChat = rowSheet?.kind === 'chat' && (conversations || []).find(c => c.id === rowSheet.id);
+    const sheetFolder = rowSheet?.kind === 'folder' && (folders || []).find(f => f.id === rowSheet.id);
     const closeSheet = () => setRowSheet(null);
-    const sheetItem = (Icon, label, onClick, { danger, active, keep } = {}) => (
-        <button
-            type="button"
-            className={`sheet-item${danger ? ' is-danger' : ''}${active ? ' is-active' : ''}`}
-            onClick={() => { if (!keep) closeSheet(); onClick(); }}
-        >
-            <Icon strokeWidth={1.75} style={active === 'star' ? { fill: 'currentColor' } : undefined} />
-            <span>{label}</span>
-            {active === true && <Check strokeWidth={2.25} />}
-        </button>
-    );
-    const rowSheetEl = (
-        <Sheet
-            open={!!(sheetChat || sheetFolder)}
-            onClose={closeSheet}
-            title={sheetChat
-                ? (rowSheet.moving ? 'Move to folder' : (sheetChat.title || 'New Conversation'))
-                : (sheetFolder?.name || '')}
-        >
-            {sheetChat && !rowSheet.moving && (
-                <>
-                    {sheetItem(Star, sheetChat.favorite ? 'Remove from favorites' : 'Add to favorites', () => handleToggleFavorite(sheetChat.id), { active: sheetChat.favorite && 'star' })}
-                    {sheetItem(FolderInput, 'Move to folder', () => setRowSheet({ ...rowSheet, moving: true }), { keep: true })}
-                    {sheetItem(Edit3, 'Rename', () => handleStartEdit(sheetChat))}
-                    {sheetItem(Trash2, 'Delete', () => handleDelete(sheetChat.id), { danger: true })}
-                </>
-            )}
-            {sheetChat && rowSheet.moving && (
-                <>
-                    {sortedFolders.map(f => (
-                        <React.Fragment key={f.id}>
-                            {sheetItem(Folder, f.name, () => handleMoveToFolder(sheetChat.id, f.id), { active: conversationFolderMap?.[sheetChat.id] === f.id })}
-                        </React.Fragment>
-                    ))}
-                    {sheetItem(X, 'No folder', () => handleMoveToFolder(sheetChat.id, null), { active: !conversationFolderMap?.[sheetChat.id] })}
-                </>
-            )}
-            {sheetFolder && (
-                <>
-                    {sheetItem(Edit3, 'Rename', () => handleStartFolderRename(sheetFolder))}
-                    {sheetItem(Trash2, 'Delete', () => handleDeleteFolder(sheetFolder), { danger: true })}
-                </>
-            )}
-        </Sheet>
-    );
-
-    if (phone) {
-        return (
-            <>
-                <div className={`sb-scrim${drawerOpen ? ' is-open' : ''}`} onClick={onMobileClose} />
-                <aside
-                    ref={drawerRef}
-                    className="sb-drawer"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-label="Chats and folders"
-                    aria-hidden={!drawerOpen}
-                    style={{
-                        ...aside,
-                        width: 'min(86vw, 340px)',
-                        position: 'fixed', inset: '0 auto 0 0',
-                        zIndex: 50,
-                        borderRight: '1px solid var(--rule)',
-                        transform: drawerOpen ? 'translateX(0)' : 'translateX(-100%)',
-                        // Hidden once it has slid out: out of the tab order and
-                        // away from screen readers.
-                        visibility: drawerOpen ? 'visible' : 'hidden',
-                        transition: drawerOpen ? 'transform 0.25s ease-out, visibility 0s' : 'transform 0.25s ease-out, visibility 0s 0.25s',
-                        paddingTop: 'env(safe-area-inset-top)',
-                        paddingLeft: 'env(safe-area-inset-left)',
-                        paddingBottom: 'env(safe-area-inset-bottom)',
-                        boxShadow: drawerOpen ? '0 12px 40px rgba(0,0,0,0.35)' : 'none',
-                    }}
-                    {...drawerSwipe}
-                >
-                    <div style={{ ...asideInner, width: '100%', minWidth: 0 }}>
-                        {(drawerOpen || drawerUsed) && sidebarContent}
-                    </div>
-                </aside>
-                {rowSheetEl}
-            </>
-        );
-    }
 
     return (
         /* Desktop sidebar — width animates for smooth collapse */
@@ -1114,18 +917,21 @@ export default function ChatSidebar({
             className="flex"
             style={{
                 ...aside,
-                width: collapsedDesktop ? 0 : 268,
-                borderRight: collapsedDesktop
+                width: collapsed ? 0 : 268,
+                borderRight: collapsed
                     ? '1px solid transparent'
                     : '1px solid var(--rule)',
             }}
-            aria-hidden={collapsedDesktop}
-            {...(collapsedDesktop ? { inert: '' } : {})}
+            aria-hidden={collapsed}
+            {...(collapsed ? { inert: '' } : {})}
         >
             <div style={asideInner}>
                 {sidebarContent}
             </div>
-            {rowSheetEl}
+            {sheetChat && (
+                <ChatSheet chat={sheetChat} onClose={closeSheet} onToggleFavorite={onToggleFavorite} onRename={onRenameConversation} onDelete={onDeleteConversation} />
+            )}
+            {sheetFolder && <FolderSheet folder={sheetFolder} onClose={closeSheet} />}
         </aside>
     );
 }

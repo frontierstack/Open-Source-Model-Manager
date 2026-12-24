@@ -12,6 +12,8 @@ import { warmPreview } from '../../utils/linkPreview';
 import { withFiles, userMessage, filesForServer, modelReads, joinSteered } from '../../utils/outgoing';
 import { steerReply, steerNow, takeSteerBack, steerNote } from '../../utils/steering';
 import { usePhone } from '../../utils/overlay';
+import { pageZoom } from '../../utils/viewport';
+import { isUnnamed } from '../../utils/chatList';
 import { lazyPart } from '../../utils/lazyPart';
 const ChatSettings = lazyPart(() => import(/* webpackChunkName: "settings" */ './ChatSettings'));
 
@@ -571,6 +573,7 @@ export default function ChatContainer({
     const [runningInstances, setRunningInstances] = useState([]);
     const instancesKeyRef = useRef('[]');
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+    const [chatsState, setChatsState] = useState('loading'); // loading | ready | failed
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [artifactsOpen, setArtifactsOpen] = useState(false);
     const [activeArtifactId, setActiveArtifactId] = useState(null);
@@ -901,8 +904,10 @@ export default function ChatContainer({
     }, [activeConversationId]);
 
     const loadConversations = async () => {
+        setChatsState('loading');
         try {
             const response = await fetch('/api/conversations', { credentials: 'include' });
+            setChatsState(response.ok ? 'ready' : 'failed');
             if (response.ok) {
                 const data = await response.json();
                 setConversations(data);
@@ -917,6 +922,7 @@ export default function ChatContainer({
             }
         } catch (error) {
             console.error('Failed to load conversations:', error);
+            setChatsState('failed');
         }
     };
 
@@ -3734,19 +3740,30 @@ export default function ChatContainer({
     // every render re-rendered every message of a long chat.
     const toggleFavoriteRef = useRef(null);
     toggleFavoriteRef.current = handleToggleFavorite;
-    const convoHeader = useMemo(() => (activeConversation ? (
-        <ConvoHeader
-            title={activeConversation.title}
-            createdAt={activeConversation.createdAt}
-            messageCount={messages.length}
-            estimatedTokens={Math.ceil(
-                messages.reduce((sum, m) => sum + (m.content?.length || 0) + (m.reasoning?.length || 0), 0) / 4
-            )}
-            maxContextTokens={selectedModelContextSize || 0}
-            favorite={activeConversation.favorite}
-            onToggleFavorite={() => toggleFavoriteRef.current(activeConversation.id)}
-        />
-    ) : null), [activeConversation, messages, selectedModelContextSize]);
+    const phone = usePhone();
+    const getChatStats = () => ({
+        messages: messages.length,
+        tokens: Math.ceil(
+            messages.reduce((sum, m) => sum + (m.content?.length || 0) + (m.reasoning?.length || 0), 0) / 4
+        ),
+        maxTokens: selectedModelContextSize || 0,
+    });
+    // Phones show this in the sheet behind the title instead (ChatHeader).
+    const convoHeader = useMemo(() => {
+        if (!activeConversation || phone) return null;
+        const stats = getChatStats();
+        return (
+            <ConvoHeader
+                title={activeConversation.title}
+                createdAt={activeConversation.createdAt}
+                messageCount={stats.messages}
+                estimatedTokens={stats.tokens}
+                maxContextTokens={stats.maxTokens}
+                favorite={activeConversation.favorite}
+                onToggleFavorite={() => toggleFavoriteRef.current(activeConversation.id)}
+            />
+        );
+    }, [activeConversation, messages, selectedModelContextSize, phone]);
     const parallelTurns = useMemo(
         () => queuedMessages.filter(q => q.conversationId === activeConversationId && (q.status === 'starting' || q.status === 'working' || q.status === 'done')),
         [queuedMessages, activeConversationId]
@@ -3758,12 +3775,12 @@ export default function ChatContainer({
 
     // Phones: a swipe to the right anywhere in the chat opens the drawer,
     // unless the finger is on something that scrolls or slides sideways.
-    const phone = usePhone();
     const swipeRef = useRef(null);
     const chatSwipe = phone ? {
         onTouchStart: (e) => {
             swipeRef.current = null;
-            if (e.touches.length !== 1 || e.target.closest('input, textarea, iframe, video, [role="dialog"]')) return;
+            // Touches on an open sheet arrive here too (it is drawn elsewhere on the page).
+            if (e.touches.length !== 1 || !e.currentTarget.contains(e.target) || e.target.closest('input, textarea, iframe, video, [role="dialog"]')) return;
             for (let el = e.target; el && el !== e.currentTarget; el = el.parentElement) {
                 if (el.scrollWidth > el.clientWidth + 2 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return;
             }
@@ -3773,7 +3790,7 @@ export default function ChatContainer({
             const g = swipeRef.current;
             swipeRef.current = null;
             if (!g || !e.changedTouches.length) return;
-            const dx = e.changedTouches[0].clientX - g.x, dy = Math.abs(e.changedTouches[0].clientY - g.y);
+            const dx = (e.changedTouches[0].clientX - g.x) / pageZoom(), dy = Math.abs(e.changedTouches[0].clientY - g.y) / pageZoom();
             const selecting = window.getSelection && String(window.getSelection()).length > 0;
             if (dx > 70 && dy < dx * 0.5 && Date.now() - g.t < 600 && !selecting) setMobileSidebarOpen(true);
         },
@@ -3784,6 +3801,8 @@ export default function ChatContainer({
             {/* Sidebar */}
             <ChatSidebar
                 conversations={conversations}
+                loadState={chatsState}
+                onReload={loadConversations}
                 activeConversationId={activeConversationId}
                 onSelectConversation={handleSelectConversation}
                 onNewConversation={handleNewConversation}
@@ -3792,6 +3811,8 @@ export default function ChatContainer({
                 onToggleFavorite={handleToggleFavorite}
                 isMobileOpen={mobileSidebarOpen}
                 onMobileClose={() => setMobileSidebarOpen(false)}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onLogout={onLogout}
                 collapsed={sidebarCollapsed}
                 onToggleCollapsed={() => setSidebarCollapsed(c => !c)}
             />
@@ -3807,6 +3828,15 @@ export default function ChatContainer({
                     onOpenSidebar={() => setSidebarCollapsed(false)}
                     onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
                     breadcrumb={breadcrumb}
+                    // undefined = the restored chat is not in the list yet
+                    chat={activeConversation || (activeConversationId ? undefined : null)}
+                    isEmpty={chatIsEmpty && isUnnamed(activeConversation)}
+                    getChatStats={getChatStats}
+                    onNewConversation={handleNewConversation}
+                    onToggleFavorite={handleToggleFavorite}
+                    onRenameConversation={handleRenameConversation}
+                    onDeleteConversation={handleDeleteConversation}
+                    artifactCount={artifacts.length}
                     artifactsOpen={artifactsOpen}
                     onToggleArtifacts={artifacts.length > 0 ? () => setArtifactsOpen(o => !o) : null}
                 />

@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { CheckCircle, XCircle, AlertTriangle, Info, X } from 'lucide-react';
+import { matches, PHONE_QUERY } from '../utils/overlay';
 
 // Toast Context
 const ToastContext = createContext(null);
@@ -16,36 +17,18 @@ const toastConfig = {
 // Individual Toast component
 function ToastItem({ toast, onDismiss }) {
     const [isExiting, setIsExiting] = useState(false);
-    const [progress, setProgress] = useState(100);
+    // Phones cut a long notice to two lines. A tap shows all of it and keeps it
+    // until it is closed.
+    const [held, setHeld] = useState(false);
     const config = toastConfig[toast.severity] || toastConfig.info;
     const Icon = config.icon;
     const duration = toast.duration || 3000;
 
     useEffect(() => {
-        // Progress bar animation
-        const startTime = Date.now();
-        let animationFrame = 0;
-        const animateProgress = () => {
-            const elapsed = Date.now() - startTime;
-            const remaining = Math.max(0, 100 - (elapsed / duration) * 100);
-            setProgress(remaining);
-
-            if (remaining > 0) {
-                animationFrame = requestAnimationFrame(animateProgress);
-            }
-        };
-        animationFrame = requestAnimationFrame(animateProgress);
-
-        // Auto-dismiss timer
-        const timer = setTimeout(() => {
-            handleDismiss();
-        }, duration);
-
-        return () => {
-            clearTimeout(timer);
-            cancelAnimationFrame(animationFrame);
-        };
-    }, [duration]);
+        if (held) return undefined;
+        const timer = setTimeout(() => handleDismiss(), duration);
+        return () => clearTimeout(timer);
+    }, [duration, held]);
 
     const handleDismiss = () => {
         setIsExiting(true);
@@ -56,9 +39,10 @@ function ToastItem({ toast, onDismiss }) {
 
     return (
         <div
-            className={`toast-item ${config.cls} ${isExiting ? 'animate-toast-exit' : 'animate-toast-enter'}`}
+            className={`toast-item ${config.cls} ${isExiting ? 'animate-toast-exit' : 'animate-toast-enter'}${held ? ' is-held' : ''}`}
             role="alert"
             aria-live="polite"
+            onClick={() => { if (matches(PHONE_QUERY)) setHeld(true); }}
         >
             {/* Icon */}
             <div className="toast-icon">
@@ -79,20 +63,73 @@ function ToastItem({ toast, onDismiss }) {
                 <X strokeWidth={2} />
             </button>
 
-            {/* Progress bar */}
+            {/* Time left */}
             <div className="toast-bar">
-                <div style={{ width: `${progress}%` }} />
+                <div style={{ animationDuration: `${duration}ms` }} />
             </div>
         </div>
     );
 }
 
+/**
+ * Computers and tablets (phones: styles/dialogs.css alone): below the toolbar,
+ * at the right edge of the chat column, and only as many as fit above the chat
+ * box. That column moves with the sidebar and the Artifacts panel, so it is
+ * measured while notices are shown. Without a toolbar (automations), or with a
+ * dialog open whose buttons would be up there too, they stay at the bottom right.
+ */
+function place(stack) {
+    const bar = document.querySelector('.app-toolbar');
+    const atBar = !!bar && !matches(PHONE_QUERY) && !document.querySelector('.dlg:not(.confirm-dlg)');
+    const notices = [...stack.children].reverse(); // newest first
+    stack.classList.toggle('is-at-bar', atBar);
+    notices.forEach(n => { n.style.display = ''; });
+    if (!atBar) return;
+
+    const GAP = 16;
+    const { width, height } = stack.getBoundingClientRect();
+    const { right, bottom } = bar.getBoundingClientRect();
+    // A chat column narrower than a notice: it starts at the window's edge.
+    let left = Math.max(GAP, right - GAP - width);
+    let top = bottom + 8;
+
+    const panel = document.querySelector('.artifacts-panel');
+    const p = panel && panel.getBoundingClientRect();
+    if (p && left < p.right && left + width > p.left && top < p.bottom && top + height > p.top) {
+        // On the panel: beside it when there is room, else below its two rows of buttons.
+        const rows = [...panel.querySelectorAll('button')].map(b => b.getBoundingClientRect().bottom).filter(y => y < p.top + 130);
+        if (p.left - GAP - width >= GAP) left = p.left - GAP - width;
+        else top = Math.max(top, ...rows.map(y => y + 8));
+    }
+    stack.style.setProperty('--at-x', `${left}px`);
+    stack.style.setProperty('--at-y', `${top}px`);
+
+    const box = document.querySelector('.composer-wrapper')?.getBoundingClientRect();
+    if (!box || left >= box.right || left + width <= box.left) return;
+    notices.slice(1).filter(n => n.getBoundingClientRect().bottom > box.top).forEach(n => { n.style.display = 'none'; });
+}
+
 // Toast Container
 function ToastContainer({ toasts, onDismiss }) {
-    if (toasts.length === 0) return null;
+    const ref = useRef(null);
+    const shown = toasts.length > 0;
+    useLayoutEffect(() => {
+        if (!shown) return undefined;
+        const update = () => ref.current && place(ref.current);
+        update();
+        // The toolbar's width changes with the sidebar, the panel and the window;
+        // the interval is for a floating panel, dialogs and a growing chat box.
+        const bar = document.querySelector('.app-toolbar');
+        const watch = new ResizeObserver(update);
+        if (bar) watch.observe(bar);
+        const timer = setInterval(update, 200);
+        return () => { watch.disconnect(); clearInterval(timer); };
+    }, [shown, toasts]);
+    if (!shown) return null;
 
     return (
         <div
+            ref={ref}
             className="toast-stack fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none"
             aria-live="polite"
             aria-label="Notifications"
