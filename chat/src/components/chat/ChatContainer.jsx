@@ -899,10 +899,15 @@ export default function ChatContainer({
         }
     };
 
-    const loadConversationMessages = async (conversationId) => {
-        try {
-            const response = await fetch(`/api/conversations/${conversationId}`, { credentials: 'include' });
-            if (response.ok) {
+    // The chat the messages in the store belong to, or are being fetched for.
+    // Switching keeps the old messages on screen until the new ones arrive, so
+    // the active id alone does not say whose messages they are.
+    const historyRef = useRef({ id: null, ready: null });
+    const loadConversationMessages = (conversationId) => {
+        const ready = (async () => {
+            try {
+                const response = await fetch(`/api/conversations/${conversationId}`, { credentials: 'include' });
+                if (!response.ok) return false;
                 const data = await response.json();
                 // Guard against race condition: only update messages if we're still
                 // viewing the same conversation (user may have switched while loading)
@@ -917,10 +922,21 @@ export default function ChatContainer({
                     // Check if there's active streaming for this conversation
                     checkActiveStreaming(conversationId);
                 }
+                return true;
+            } catch (error) {
+                console.error('Failed to load messages:', error);
+                return false;
             }
-        } catch (error) {
-            console.error('Failed to load messages:', error);
-        }
+        })();
+        historyRef.current = { id: conversationId, ready };
+        return ready;
+    };
+    // True once this chat's own messages are in the store. A failed load gets
+    // one more try.
+    const historyReady = async (conversationId) => {
+        const h = historyRef.current;
+        const ok = (h.id === conversationId && await h.ready) || await loadConversationMessages(conversationId);
+        return ok && useChatStore.getState().activeConversationId === conversationId;
     };
 
     // Clean up any active background polling timeout
@@ -1692,6 +1708,13 @@ export default function ChatContainer({
                 showSnackbar(message, 'error');
                 return;
             }
+        }
+
+        // A chat opened a moment ago may still be loading. Sending now would
+        // answer without its history and save the new message over it.
+        if (!isNewConversation && !(await historyReady(conversationId))) {
+            showSnackbar('This chat could not be loaded, so your message was not sent. Please try again.', 'error');
+            return false;
         }
 
         // Build message with attachments

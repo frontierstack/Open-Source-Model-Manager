@@ -303,7 +303,11 @@ export default function ChatInput({
             if (!onQueueMessage) return;
             onQueueMessage(message.trim(), attachments);
         } else {
-            onSend(message.trim(), attachments);
+            const text = message.trim();
+            // `false`: it could not be sent. Give the text back.
+            Promise.resolve(onSend(text, attachments)).then((sent) => {
+                if (sent === false) setMessage((now) => now || text);
+            });
         }
         setMessage('');
         if (textareaRef.current) {
