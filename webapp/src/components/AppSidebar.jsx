@@ -30,7 +30,7 @@ export default function AppSidebar({
 
     return (
         <aside
-            className="hidden min-[900px]:flex w-56 shrink-0 flex-col border-r"
+            className="hidden desk:flex w-56 shrink-0 flex-col border-r"
             style={{
                 backgroundColor: 'var(--bg-secondary)',
                 borderColor: 'var(--border-primary)',

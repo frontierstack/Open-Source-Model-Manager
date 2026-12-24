@@ -47,21 +47,22 @@ export function LoginForm({ onRegisterClick }) {
 
     return (
         <Box
+            className="auth"
             sx={{
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                minHeight: { xs: '100dvh', md: '100vh' },
+                minHeight: '100vh',
                 backgroundColor: 'background.default'
             }}
         >
             <Paper
                 elevation={3}
+                className="auth__card"
                 sx={{
-                    p: { xs: 3, md: 4 },
-                    mx: { xs: 2, md: 0 },
-                    width: { xs: 'calc(100% - 32px)', md: '100%' },
+                    p: 4,
+                    width: '100%',
                     maxWidth: 400,
                     display: 'flex',
                     flexDirection: 'column',

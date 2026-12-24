@@ -1,4 +1,5 @@
 import { createTheme, alpha } from '@mui/material/styles';
+import { phoneBreakpoints } from './components/shared/phone';
 
 // Theme color palettes
 const themes = {
@@ -273,7 +274,7 @@ export const createAppTheme = (themeName = 'dark', fontFamily = 'default', fontS
     const baseFontSize = typeof fontSize === 'number' ? fontSize : 14;
     const isDark = themeName !== 'light';
 
-    return createTheme({
+    return phoneBreakpoints(createTheme({
         palette: {
             mode: isDark ? 'dark' : 'light',
             background: colors.background,
@@ -644,7 +645,7 @@ export const createAppTheme = (themeName = 'dark', fontFamily = 'default', fontS
                 },
             },
         },
-    });
+    }));
 };
 
 // Font size is now a numeric input (10-24px) instead of preset options

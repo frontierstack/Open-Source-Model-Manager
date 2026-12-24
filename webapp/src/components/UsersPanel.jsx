@@ -119,10 +119,10 @@ export default function UsersPanel({
     const picked = sheet.item;
     if (isMobile && isAdmin) {
         return (
-            <div className="mpage">
-                <div className="mpage__bar">
+            <>
+                <div className="mbar">
                     <p>{users.length} account{users.length === 1 ? '' : 's'}</p>
-                    <Button variant="contained" startIcon={<EmailIcon size={16} strokeWidth={2} />} onClick={onInvite}>Invite</Button>
+                    <Button variant="contained" size="small" startIcon={<EmailIcon size={15} strokeWidth={2} />} onClick={onInvite}>Invite</Button>
                 </div>
                 {usersLoading && !users.length
                     ? <div className="flex justify-center py-8"><CircularProgress size={28} /></div>
@@ -135,9 +135,9 @@ export default function UsersPanel({
                                             <span className="mlist__name">{u.username || 'Invited, not signed up yet'}{u.id === user?.id ? ' (you)' : ''}</span>
                                             <span className="mlist__facts"><span>{u.email}</span></span>
                                             <span className="mlist__facts">
-                                                <span data-tone={u.disabled ? 'bad' : 'ok'}>{u.disabled ? 'Disabled' : 'Active'}</span>
+                                                {u.disabled && <span data-tone="bad">Disabled</span>}
                                                 <span>{u.role === 'admin' ? 'Admin' : 'User'}</span>
-                                                <span>{u.lastLoginAt ? `last login ${new Date(u.lastLoginAt).toLocaleDateString()}` : 'never signed in'}</span>
+                                                <span>{u.lastLoginAt ? `Last login ${new Date(u.lastLoginAt).toLocaleDateString()}` : 'Never signed in'}</span>
                                             </span>
                                         </span>
                                         <ChevronRight size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -151,13 +151,13 @@ export default function UsersPanel({
                     onClose={sheet.close}
                     title={picked?.username || picked?.email || ''}
                     actions={picked ? [
-                        { icon: EditIcon, label: 'Edit email and role', onClick: () => onEdit(picked) },
+                        { icon: EditIcon, label: 'Edit', note: 'Email and role', onClick: () => onEdit(picked) },
                         { icon: VpnKeyIcon, label: 'Reset password', onClick: () => onResetPassword(picked) },
                         picked.id !== user?.id && { icon: picked.disabled ? UserCheck : UserX, label: picked.disabled ? 'Enable account' : 'Disable account', onClick: () => onToggleStatus(picked.id, !picked.disabled) },
                         picked.id !== user?.id && { icon: DeleteIcon, label: 'Delete account', danger: true, onClick: () => onDelete(picked.id) },
                     ] : []}
                 />
-            </div>
+            </>
         );
     }
     return (

@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { usePreferencesStore, PREFERENCES_OPTIONS } from '../stores/usePreferencesStore';
-import Drawer from '@mui/material/Drawer';
-import useMediaQuery from '@mui/material/useMediaQuery';
-import useBackClose, { PHONE_QUERY, isPhoneWidth } from './shared/useBackClose';
+import { usePhone } from './shared/phone';
+import Sheet from './shared/Sheet';
 
 // Theme display order + label.
 const THEME_META = [
@@ -50,13 +49,13 @@ export default function ThemePicker() {
     const setAccent = usePreferencesStore((s) => s.setAccent);
 
     const [open, setOpen] = useState(false);
-    const phone = useMediaQuery(PHONE_QUERY);
+    const phone = usePhone();
     const popRef = useRef(null);
     const btnRef = useRef(null);
 
     // Close on outside click
     useEffect(() => {
-        if (!open || isPhoneWidth()) return;
+        if (!open || phone) return;
         function onDoc(e) {
             if (!popRef.current || !btnRef.current) return;
             if (popRef.current.contains(e.target) || btnRef.current.contains(e.target)) return;
@@ -64,11 +63,32 @@ export default function ThemePicker() {
         }
         document.addEventListener('mousedown', onDoc);
         return () => document.removeEventListener('mousedown', onDoc);
-    }, [open]);
-
-    useBackClose(open, () => setOpen(false));
+    }, [open, phone]);
 
     const currentMeta = THEME_META.find((t) => t.id === theme) || THEME_META[0];
+
+    if (phone) {
+        return (
+            <>
+                <button type="button" className="app-icon" aria-label={`Theme: ${currentMeta.label}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+                    <i className="app-dot" style={{ background: currentMeta.dot }} />
+                </button>
+                <Sheet open={open} onClose={() => setOpen(false)} title="Theme">
+                    <div className="mtheme" role="radiogroup" aria-label="Theme">
+                        {THEME_META.map((t) => (
+                            <button key={t.id} type="button" role="radio" aria-checked={theme === t.id} onClick={() => setTheme(t.id)}><i style={{ background: t.dot }} /><span>{t.label}</span></button>
+                        ))}
+                    </div>
+                    <h3 className="msheet__label">Accent</h3>
+                    <div className="maccent" role="radiogroup" aria-label="Accent">
+                        {ACCENT_META.map((a) => (
+                            <button key={a.id} type="button" role="radio" aria-checked={accent === a.id} aria-label={`accent ${a.id}`} onClick={() => setAccent(a.id)}><i style={{ background: a.swatch }} /></button>
+                        ))}
+                    </div>
+                </Sheet>
+            </>
+        );
+    }
 
     return (
         <div className="relative inline-block">
@@ -80,7 +100,7 @@ export default function ThemePicker() {
                 // 1px border, ~14px horizontal padding, 0.75rem font. Keeps the
                 // header row consistent with the Connected / Active / username
                 // chips that sit beside this picker.
-                className="inline-flex h-8 items-center gap-2 rounded-2xl border px-2.5 sm:px-3 text-xs font-medium transition"
+                className="inline-flex h-8 items-center gap-2 rounded-2xl border px-3 text-xs font-medium transition"
                 aria-label={`Theme: ${currentMeta.label}`}
                 style={{
                     borderColor: 'var(--border-primary)',
@@ -96,32 +116,11 @@ export default function ThemePicker() {
                     className="inline-block h-3 w-3 rounded-full ring-1 ring-black/30"
                     style={{ background: currentMeta.dot }}
                 />
-                <span className="hidden sm:inline">{currentMeta.label}</span>
-                <svg className="hidden sm:block h-3 w-3 opacity-60" viewBox="0 0 20 20" fill="currentColor"><path d="M5.516 7.548a.75.75 0 011.06 0L10 10.972l3.424-3.424a.75.75 0 111.06 1.06l-3.954 3.954a.75.75 0 01-1.06 0L5.516 8.608a.75.75 0 010-1.06z"/></svg>
+                <span>{currentMeta.label}</span>
+                <svg className="block h-3 w-3 opacity-60" viewBox="0 0 20 20" fill="currentColor"><path d="M5.516 7.548a.75.75 0 011.06 0L10 10.972l3.424-3.424a.75.75 0 111.06 1.06l-3.954 3.954a.75.75 0 01-1.06 0L5.516 8.608a.75.75 0 010-1.06z"/></svg>
             </button>
 
-            {phone && (
-                <Drawer anchor="bottom" open={open} onClose={() => setOpen(false)} PaperProps={{ className: 'msheet', role: 'dialog', 'aria-label': 'Theme and accent' }}>
-                    <div className="msheet__grip" aria-hidden="true" />
-                    <h2 className="msheet__title">Theme</h2>
-                    <div className="msheet__body">
-                        <div className="mtheme" role="radiogroup" aria-label="Theme">
-                            {THEME_META.map((t) => (
-                                <button key={t.id} type="button" role="radio" aria-checked={theme === t.id} onClick={() => setTheme(t.id)}><i style={{ background: t.dot }} />{t.label}</button>
-                            ))}
-                        </div>
-                        <h3 className="mtheme__label">Accent</h3>
-                        <div className="maccent" role="radiogroup" aria-label="Accent">
-                            {ACCENT_META.map((a) => (
-                                <button key={a.id} type="button" role="radio" aria-checked={accent === a.id} aria-label={`accent ${a.id}`} onClick={() => setAccent(a.id)}><i style={{ background: a.swatch }} /></button>
-                            ))}
-                        </div>
-                        <p className="msheet__facts">Synced with the chat app through your account.</p>
-                    </div>
-                </Drawer>
-            )}
-
-            {open && !phone && (
+            {open && (
                 <div
                     ref={popRef}
                     role="menu"

@@ -5,16 +5,15 @@ import Card from '@mui/material/Card';
 import CardContent from '@mui/material/CardContent';
 import Chip from '@mui/material/Chip';
 import CircularProgress from '@mui/material/CircularProgress';
-import Drawer from '@mui/material/Drawer';
 import Grid from '@mui/material/Grid';
 import InputAdornment from '@mui/material/InputAdornment';
 import TextField from '@mui/material/TextField';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
-import { Search as LucideSearch, SlidersHorizontal, X } from 'lucide-react';
+import { ArrowRight, ChevronDown, Search as LucideSearch, SlidersHorizontal, X } from 'lucide-react';
 import { SearchIcon } from './Icons';
 import SectionHeader from './shared/SectionHeader';
-import useBackClose from './shared/useBackClose';
+import Sheet from './shared/Sheet';
 import useEvent from './shared/useEvent';
 import { useKept } from './shared/useKept';
 import { openHfLoadDialog, setGpuInventory, setHfLoadConfig } from './shared/loadState';
@@ -52,16 +51,14 @@ const FilterChip = React.forwardRef(function FilterChip({ active, dim, ...props 
     );
 });
 
-const FilterDivider = () => (
-    <><Box sx={{ width: 1, height: 16, borderLeft: '1px solid', borderColor: 'divider', mx: 0.5, display: { xs: 'none', sm: 'block' } }} /><Box sx={{ flexBasis: '100%', height: 4, display: { xs: 'block', sm: 'none' } }} /></>
-);
+const FilterDivider = () => <Box sx={{ width: 1, height: 16, borderLeft: '1px solid', borderColor: 'divider', mx: 0.5 }} />;
 
 const SheetGroup = ({ title, options, value, onPick, isOff, note }) => (
-    <fieldset className="msheet-group">
+    <fieldset className="mgroup">
         <legend>{title}</legend>
-        <div className="msheet-chips">
+        <div className="mchips">
             {options.map((o) => (
-                <button key={o.value} type="button" className="msheet-chip" aria-pressed={value === o.value} disabled={isOff?.(o.value)} onClick={() => onPick(o.value)}>
+                <button key={o.value} type="button" className="mchip" aria-pressed={value === o.value} disabled={isOff?.(o.value)} onClick={() => onPick(o.value)}>
                     {o.label}{note ? note(o.value) : ''}
                 </button>
             ))}
@@ -74,22 +71,23 @@ const SheetGroup = ({ title, options, value, onPick, isOff, note }) => (
 function FilterSheet({ open, onClose, value, engines, onApply }) {
     const [draft, setDraft] = useState(value);
     useEffect(() => { if (open) setDraft(value); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-    useBackClose(open, onClose);
     const pickEngine = (engine) => setDraft((d) => ({ ...d, engine, format: formatForEngine(engine, d.format) }));
     return (
-        <Drawer anchor="bottom" open={open} onClose={onClose} PaperProps={{ className: 'msheet', role: 'dialog', 'aria-label': 'Search filters' }}>
-            <div className="msheet__grip" aria-hidden="true" />
-            <h2 className="msheet__title">Filters</h2>
-            <div className="msheet__body">
-                <SheetGroup title="Size (parameters)" options={SIZE_OPTIONS} value={draft.size} onPick={(size) => setDraft((d) => ({ ...d, size }))} />
-                <SheetGroup title="Runs on" options={ENGINE_OPTIONS} value={draft.engine} onPick={pickEngine} note={(id) => engineNote(engines, id)} />
-                <SheetGroup title="Format" options={FORMAT_OPTIONS} value={draft.format} onPick={(format) => setDraft((d) => ({ ...d, format }))} isOff={(f) => !engineRunsFormat(draft.engine, f)} />
-            </div>
-            <div className="msheet__foot">
-                <Button variant="outlined" onClick={() => setDraft({ size: 'all', format: 'gguf', engine: 'any' })}>Reset</Button>
-                <Button variant="contained" onClick={() => onApply(draft)}>Show results</Button>
-            </div>
-        </Drawer>
+        <Sheet
+            open={open}
+            onClose={onClose}
+            title="Filters"
+            foot={(
+                <>
+                    <Button variant="outlined" onClick={() => setDraft({ size: 'all', format: 'gguf', engine: 'any' })}>Reset</Button>
+                    <Button variant="contained" onClick={() => onApply(draft)}>Show results</Button>
+                </>
+            )}
+        >
+            <SheetGroup title="Size (parameters)" options={SIZE_OPTIONS} value={draft.size} onPick={(size) => setDraft((d) => ({ ...d, size }))} />
+            <SheetGroup title="Runs on" options={ENGINE_OPTIONS} value={draft.engine} onPick={pickEngine} note={(id) => engineNote(engines, id)} />
+            <SheetGroup title="Format" options={FORMAT_OPTIONS} value={draft.format} onPick={(format) => setDraft((d) => ({ ...d, format }))} isOff={(f) => !engineRunsFormat(draft.engine, f)} />
+        </Sheet>
     );
 }
 
@@ -348,7 +346,7 @@ function DiscoverPanel({ showSnackbar, partialDownloads, resumingModel, handleRe
         };
         return (
             <div className="disc">
-                <form className="disc-search" role="search" onSubmit={(e) => { e.preventDefault(); document.activeElement?.blur(); handleSearch(); }}>
+                <form className="mfind" role="search" onSubmit={(e) => { e.preventDefault(); document.activeElement?.blur(); handleSearch(); }}>
                     <LucideSearch size={18} strokeWidth={1.75} aria-hidden="true" />
                     <input
                         type="text"
@@ -363,20 +361,21 @@ function DiscoverPanel({ showSnackbar, partialDownloads, resumingModel, handleRe
                         onChange={(e) => setSearchQuery(e.target.value)}
                     />
                     {searchQuery && (
-                        <button type="button" className="disc-search__clear" aria-label="Clear search" onClick={() => setSearchQuery('')}><X size={18} strokeWidth={1.75} /></button>
+                        <button type="button" aria-label="Clear search" onClick={() => setSearchQuery('')}><X size={16} strokeWidth={2} /></button>
                     )}
-                    <button type="submit" className="disc-search__go" disabled={searching}>{searching ? <CircularProgress size={18} color="inherit" /> : 'Search'}</button>
+                    <button type="submit" className="mfind__go" aria-label="Search" disabled={searching}>{searching ? <CircularProgress size={16} color="inherit" /> : <ArrowRight size={18} strokeWidth={2} />}</button>
                 </form>
-                <div className="disc-tools">
-                    <label className="disc-tool">
-                        <span>Sort</span>
-                        <select value={searchSortBy} onChange={(e) => { setSearchSortBy(e.target.value); if (searched) handleSearch({ sort: e.target.value }); }}>
+                <div className="mchips">
+                    <label className="mchip mchip--select">
+                        <span>Sort: {SORT_OPTIONS.find((o) => o.value === searchSortBy)?.label}</span>
+                        <ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />
+                        <select aria-label="Sort" value={searchSortBy} onChange={(e) => { setSearchSortBy(e.target.value); if (searched) handleSearch({ sort: e.target.value }); }}>
                             {SORT_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                         </select>
                     </label>
-                    <button type="button" className="disc-tool" data-active={filterCount > 0} aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
+                    <button type="button" className="mchip" aria-pressed={filterCount > 0} aria-haspopup="dialog" onClick={() => setFiltersOpen(true)}>
                         <SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
-                        Filters{filterCount ? ` · ${filterCount}` : ''}
+                        Filters{filterCount ? ` (${filterCount})` : ''}
                     </button>
                 </div>
 
@@ -396,10 +395,10 @@ function DiscoverPanel({ showSnackbar, partialDownloads, resumingModel, handleRe
                 {!results && !searched && (
                     <section className="disc-start" aria-label="Quick searches">
                         <h2>Start with</h2>
-                        <div className="msheet-chips">
-                            <button type="button" className="msheet-chip" disabled={searching} onClick={() => runQuery('')}>Most downloaded</button>
+                        <div className="mchips">
+                            <button type="button" className="mchip" disabled={searching} onClick={() => runQuery('')}>Most downloaded</button>
                             {QUICK_SEARCHES.map((q) => (
-                                <button key={q} type="button" className="msheet-chip" disabled={searching} onClick={() => runQuery(q)}>{q}</button>
+                                <button key={q} type="button" className="mchip" disabled={searching} onClick={() => runQuery(q)}>{q}</button>
                             ))}
                         </div>
                     </section>

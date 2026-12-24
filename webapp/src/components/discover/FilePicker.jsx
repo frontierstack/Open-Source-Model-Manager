@@ -1,4 +1,4 @@
-import React, { memo } from 'react';
+import React, { memo, useRef } from 'react';
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
@@ -8,46 +8,134 @@ import IconButton from '@mui/material/IconButton';
 import Typography from '@mui/material/Typography';
 import { RestartAltIcon, CloudDownloadIcon, ClearIcon, CheckCircleIcon } from '../Icons';
 import { classifyGgufFile, isSplitFile, getSplitInfo, formatFileSize } from '../shared/modelFiles';
-import useBackClose from '../shared/useBackClose';
+import Sheet from '../shared/Sheet';
+
+const FIT_LABEL = { gpu: 'Fits one GPU', partial: 'Partly in RAM', no: 'Too large here' };
+const ROLE_LABEL = { pack: 'Model weights', ple: 'N-gram table', mtp: 'Draft layer', vision: 'Picture reader', loop: 'Loop adapter', tokenizer: 'Tokenizer' };
+
+// What the phone's sheet and the desktop's side panel both show. Main quants,
+// vision projectors (mmproj) and speculative draft heads (MTP) are grouped.
+function describe({ files, ggufRepo, ggufFile, fileFilter, partialDownloads }) {
+    const activeQuantFilter = fileFilter.startsWith('q:') ? fileFilter.slice(2) : null;
+    const classified = files.map(f => ({ file: f, ...classifyGgufFile(f.rfilename) }));
+
+    const passesFilter = (c) => {
+        if (fileFilter === 'single' && isSplitFile(c.file.rfilename)) return false;
+        if (fileFilter === 'split' && !isSplitFile(c.file.rfilename)) return false;
+        if (activeQuantFilter && c.quant !== activeQuantFilter) return false;
+        return true;
+    };
+    const bySize = (a, b) => (a.file.size || 0) - (b.file.size || 0);
+    const groups = [
+        { key: 'strata', title: 'Strata builds', hint: 'Each download includes everything Strata needs: weights, n-gram table, draft layer and tokenizer', items: fileFilter === 'split' || activeQuantFilter ? [] : classified.filter(c => c.kind === 'strata').map(c => ({ ...c, label: c.file.strata?.label || c.label })).sort(bySize) },
+        { key: 'main', title: 'Model quants', hint: '', items: classified.filter(c => c.kind === 'main' && passesFilter(c)).sort(bySize) },
+        { key: 'mmproj', title: 'Vision projector (mmproj)', hint: 'Download alongside a main quant — not a standalone model', items: classified.filter(c => c.kind === 'mmproj' && passesFilter(c)).sort(bySize) },
+        { key: 'draft', title: 'Draft / speculative (MTP)', hint: 'Speculative-decoding draft head — not loadable on its own', items: classified.filter(c => c.kind === 'draft' && passesFilter(c)).sort(bySize) },
+    ].filter(g => g.items.length > 0);
+    const selectedBuild = files.find(f => f.rfilename === ggufFile)?.strata || null;
+    return {
+        activeQuantFilter,
+        classified,
+        groups,
+        totalShown: groups.reduce((n, g) => n + g.items.length, 0),
+        // Quant chips come from MAIN quants only (drafts/projectors shouldn't pollute the filter)
+        allQuants: [...new Set(classified.filter(c => c.kind === 'main').map(c => c.quant).filter(Boolean))],
+        selectedClass: ggufFile ? classifyGgufFile(ggufFile) : null,
+        selectedBuild,
+        buildParts: selectedBuild ? Object.entries(selectedBuild.files.reduce((m, f) => ({ ...m, [f.role]: (m[f.role] || 0) + f.size }), {})) : [],
+        // An interrupted download of this repo can go on instead.
+        partial: partialDownloads.find(
+            pp => (pp.repo || '').toLowerCase() === (ggufRepo || '').toLowerCase() && pp.resumable !== false
+        ),
+    };
+}
+
+const fileBytes = (file) => (file.strata ? file.strata.totalBytes : file.size) || 0;
+
+// Phone: one row per file in a sheet, the download button always in view.
+function FileSheet(props) {
+    // The content stays while the sheet slides out.
+    const last = useRef(props);
+    if (props.files.length > 0) last.current = props;
+    const { files, ggufRepo, ggufFile, setGgufFile, resumingModel, loading, onResume, onDownload } = last.current;
+    const { groups, selectedClass, selectedBuild, buildParts, partial } = describe(last.current);
+    const [owner, repo] = ggufRepo.split('/');
+    const selected = files.find(f => f.rfilename === ggufFile);
+    const warning = files.some(f => f.partOfPackage)
+        ? 'This is a prepared Strata package, a folder of files that cannot be loaded from here. Choose a repo that publishes .strata files instead.'
+        : selectedClass?.kind === 'draft'
+            ? 'This is a draft head for speculative decoding. It does not load on its own: download a model quant too.'
+            : selectedClass?.kind === 'mmproj'
+                ? 'This is a vision projector. It does not load on its own: download a model quant too.'
+                : null;
+    return (
+        <Sheet
+            open={props.files.length > 0}
+            onClose={props.onClose}
+            title={repo || 'Choose a file'}
+            tall
+            foot={(
+                <>
+                    {partial && (
+                        <Button variant="outlined" disabled={resumingModel === partial.modelName} onClick={() => onResume(partial.modelName)}>
+                            {partial.missingFiles ? 'Get missing files' : `Resume (${Math.round(partial.percent || 0)}%)`}
+                        </Button>
+                    )}
+                    <Button variant="contained" disabled={loading || !selected} onClick={onDownload}>
+                        {!selected ? 'Choose a file' : loading ? 'Starting…' : `Download${fileBytes(selected) ? ` · ${formatFileSize(fileBytes(selected))}` : ''}`}
+                    </Button>
+                </>
+            )}
+        >
+            <p className="msheet__note">{owner}</p>
+            {warning && <p className="mnote" data-tone="warn">{warning}</p>}
+            <div role="radiogroup" aria-label="Files">
+                {groups.map((group) => (
+                    <React.Fragment key={group.key}>
+                        {(groups.length > 1 || group.key === 'strata') && <h3 className="msheet__label">{group.title}</h3>}
+                        {group.items.map(({ file, label }) => {
+                            const chosen = file.rfilename === ggufFile;
+                            const split = isSplitFile(file.rfilename) ? getSplitInfo(file.rfilename) : null;
+                            const note = file.strata
+                                ? (file.strata.recommended ? 'Recommended for this server' : FIT_LABEL[file.strata.fit])
+                                : split && `Part ${split.part} of ${split.total}`;
+                            return (
+                                <React.Fragment key={file.rfilename}>
+                                    <button type="button" role="radio" aria-checked={chosen} data-active={chosen || undefined} className="msheet__row" onClick={() => setGgufFile(file.rfilename)}>
+                                        <span>{label}{note && <small>{note}</small>}</span>
+                                        {fileBytes(file) > 0 && <em>{formatFileSize(fileBytes(file))}</em>}
+                                    </button>
+                                    {chosen && selectedBuild && (
+                                        <dl className="mparts">
+                                            {buildParts.map(([role, size]) => <div key={role}><dt>{ROLE_LABEL[role] || role}</dt><dd>{formatFileSize(size)}</dd></div>)}
+                                            {selectedBuild.fit === 'partial' && <p>Larger than one GPU here: part of it runs from RAM and is slower.</p>}
+                                            {selectedBuild.missing.length > 0 && <p data-tone="warn">Not published in this repo: {selectedBuild.missing.map(m => (ROLE_LABEL[m] || m).toLowerCase()).join(', ')}. The model may not load.</p>}
+                                            <p>Files another model here already has are reused.</p>
+                                        </dl>
+                                    )}
+                                </React.Fragment>
+                            );
+                        })}
+                    </React.Fragment>
+                ))}
+            </div>
+        </Sheet>
+    );
+}
 
 // Files of one repo: pick a quantization (or a Strata build) and download it.
-function FilePicker({ files, ggufRepo, ggufFile, setGgufFile, fileFilter, setFileFilter, partialDownloads, resumingModel, loading, onResume, onDownload, onClose, isMobile }) {
-    useBackClose(files.length > 0, onClose);
+function FilePicker(props) {
+    const { files, ggufRepo, ggufFile, setGgufFile, fileFilter, setFileFilter, resumingModel, loading, onResume, onDownload, onClose, isMobile } = props;
+    if (isMobile) return <FileSheet {...props} />;
     return (
         <Drawer
-            anchor={isMobile ? 'bottom' : 'right'}
+            anchor="right"
             open={files.length > 0}
             onClose={onClose}
-            PaperProps={{ className: isMobile ? 'msheet msheet--tall' : undefined, 'aria-label': 'Choose a file', sx: { width: { xs: '100%', sm: 380 }, maxWidth: '100vw', bgcolor: 'background.paper', backgroundImage: 'none' } }}
+            PaperProps={{ 'aria-label': 'Choose a file', sx: { width: 380, maxWidth: '100vw', bgcolor: 'background.paper', backgroundImage: 'none' } }}
         >
             {files.length > 0 && (() => {
-                // Classify every sibling so main quants, vision projectors
-                // (mmproj) and speculative draft heads (MTP) are grouped, not mixed.
-                const activeQuantFilter = fileFilter.startsWith('q:') ? fileFilter.slice(2) : null;
-                const classified = files.map(f => ({ file: f, ...classifyGgufFile(f.rfilename) }));
-
-                const passesFilter = (c) => {
-                    if (fileFilter === 'single' && isSplitFile(c.file.rfilename)) return false;
-                    if (fileFilter === 'split' && !isSplitFile(c.file.rfilename)) return false;
-                    if (activeQuantFilter && c.quant !== activeQuantFilter) return false;
-                    return true;
-                };
-                const bySize = (a, b) => (a.file.size || 0) - (b.file.size || 0);
-                const groups = [
-                    { key: 'strata', title: 'Strata builds', hint: 'Each download includes everything Strata needs: weights, n-gram table, draft layer and tokenizer', items: fileFilter === 'split' || activeQuantFilter ? [] : classified.filter(c => c.kind === 'strata').map(c => ({ ...c, label: c.file.strata?.label || c.label })).sort(bySize) },
-                    { key: 'main', title: 'Model quants', hint: '', items: classified.filter(c => c.kind === 'main' && passesFilter(c)).sort(bySize) },
-                    { key: 'mmproj', title: 'Vision projector (mmproj)', hint: 'Download alongside a main quant — not a standalone model', items: classified.filter(c => c.kind === 'mmproj' && passesFilter(c)).sort(bySize) },
-                    { key: 'draft', title: 'Draft / speculative (MTP)', hint: 'Speculative-decoding draft head — not loadable on its own', items: classified.filter(c => c.kind === 'draft' && passesFilter(c)).sort(bySize) },
-                ].filter(g => g.items.length > 0);
-                const totalShown = groups.reduce((n, g) => n + g.items.length, 0);
-                // Quant chips come from MAIN quants only (drafts/projectors shouldn't pollute the filter)
-                const allQuants = [...new Set(classified.filter(c => c.kind === 'main').map(c => c.quant).filter(Boolean))];
-                const selectedClass = ggufFile ? classifyGgufFile(ggufFile) : null;
-                const selectedBuild = files.find(f => f.rfilename === ggufFile)?.strata || null;
-                const FIT_LABEL = { gpu: 'Fits one GPU', partial: 'Partly in RAM', no: 'Too large here' };
-                const ROLE_LABEL = { pack: 'Model weights', ple: 'N-gram table', mtp: 'Draft layer', vision: 'Picture reader', loop: 'Loop adapter', tokenizer: 'Tokenizer' };
-                const buildParts = selectedBuild ? Object.entries(selectedBuild.files.reduce((m, f) => ({ ...m, [f.role]: (m[f.role] || 0) + f.size }), {})) : [];
-
+                const { activeQuantFilter, classified, groups, totalShown, allQuants, selectedClass, selectedBuild, buildParts, partial: drawerPartial } = describe(props);
                 return (
                 <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
                     {/* Header */}
@@ -63,7 +151,7 @@ function FilePicker({ files, ggufRepo, ggufFile, setGgufFile, fileFilter, setFil
                         </Typography>
 
                         {/* Type filters */}
-                        <Box sx={{ display: isMobile || classified.every(c => c.kind === 'strata') ? 'none' : 'flex', gap: 0.75, mt: 2, flexWrap: 'wrap' }}>
+                        <Box sx={{ display: classified.every(c => c.kind === 'strata') ? 'none' : 'flex', gap: 0.75, mt: 2, flexWrap: 'wrap' }}>
                             {[
                                 { value: 'all', label: 'All' },
                                 { value: 'single', label: 'Single' },
@@ -84,7 +172,7 @@ function FilePicker({ files, ggufRepo, ggufFile, setGgufFile, fileFilter, setFil
                         </Box>
 
                         {/* Quantization type filters */}
-                        {!isMobile && allQuants.length > 1 && (
+                        {allQuants.length > 1 && (
                             <Box sx={{ display: 'flex', gap: 0.5, mt: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
                                 <Typography sx={{ color: 'text.secondary', fontSize: '0.75rem', mr: 0.5, textTransform: 'uppercase', letterSpacing: 0.5, fontWeight: 600 }}>Quant</Typography>
                                 {allQuants.sort().map(q => (
@@ -134,7 +222,7 @@ function FilePicker({ files, ggufRepo, ggufFile, setGgufFile, fileFilter, setFil
                                             onClick={() => setGgufFile(file.rfilename)}
                                             sx={{
                                                 display: 'flex', alignItems: 'center', gap: 1.5,
-                                                px: 1.5, py: 1.25, mx: 0.5, my: 0.25, minHeight: { xs: 48, md: 0 },
+                                                px: 1.5, py: 1.25, mx: 0.5, my: 0.25,
                                                 borderRadius: 1.5, cursor: 'pointer',
                                                 borderLeft: '3px solid',
                                                 borderLeftColor: isSelected ? 'primary.main' : 'transparent',
@@ -236,28 +324,21 @@ function FilePicker({ files, ggufRepo, ggufFile, setGgufFile, fileFilter, setFil
 
                     {/* Download button — pinned at bottom */}
                     <Box sx={{ p: 2.5, pt: 2, borderTop: '1px solid', borderColor: 'divider' }}>
-                        {(() => {
-                            const drawerPartial = partialDownloads.find(
-                                pp => (pp.repo || '').toLowerCase() === (ggufRepo || '').toLowerCase()
-                                    && pp.resumable !== false
-                            );
-                            if (!drawerPartial) return null;
-                            return (
-                                <Button
-                                    variant="outlined"
-                                    color="warning"
-                                    fullWidth
-                                    startIcon={resumingModel === drawerPartial.modelName
-                                        ? <CircularProgress size={16} />
-                                        : <RestartAltIcon />}
-                                    disabled={resumingModel === drawerPartial.modelName}
-                                    onClick={() => onResume(drawerPartial.modelName)}
-                                    sx={{ mb: 1.5, borderRadius: 2, textTransform: 'none', fontWeight: 600, py: 1 }}
-                                >
-                                    {drawerPartial.missingFiles ? 'Get missing files' : `Resume (${Math.round(drawerPartial.percent || 0)}%)`}
-                                </Button>
-                            );
-                        })()}
+                        {drawerPartial && (
+                            <Button
+                                variant="outlined"
+                                color="warning"
+                                fullWidth
+                                startIcon={resumingModel === drawerPartial.modelName
+                                    ? <CircularProgress size={16} />
+                                    : <RestartAltIcon />}
+                                disabled={resumingModel === drawerPartial.modelName}
+                                onClick={() => onResume(drawerPartial.modelName)}
+                                sx={{ mb: 1.5, borderRadius: 2, textTransform: 'none', fontWeight: 600, py: 1 }}
+                            >
+                                {drawerPartial.missingFiles ? 'Get missing files' : `Resume (${Math.round(drawerPartial.percent || 0)}%)`}
+                            </Button>
+                        )}
                         {ggufFile ? (
                             <>
                                 <Typography sx={{ color: 'text.secondary', fontSize: '0.8rem', display: 'block', mb: 1.5, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>

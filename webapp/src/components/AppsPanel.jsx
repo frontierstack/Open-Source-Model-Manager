@@ -13,6 +13,8 @@ import {
     ChevronDown as ChevronDownIcon,
     ArrowRight as ArrowRightIcon,
 } from 'lucide-react';
+import Button from '@mui/material/Button';
+import { usePhone } from './shared/phone';
 import pollVisible from './shared/pollVisible';
 
 // Phase 5: Tailwind chrome for the Apps tab.
@@ -32,7 +34,7 @@ function StatusPill({ status }) {
     else                            color = '#ef4444';
     return (
         <span
-            className="inline-flex h-6 items-center rounded-full border px-2 text-[0.7rem] font-medium capitalize"
+            className="inline-flex h-6 items-center rounded-full border px-2 text-[0.7rem] font-medium capitalize phone:text-[color:var(--text-primary)]"
             style={{
                 color,
                 backgroundColor: `${color}1A`,
@@ -49,9 +51,9 @@ function ActionPill({ icon: Icon, label, color, onClick, disabled }) {
     // theme-accent (restart, neutral). Hover and disabled states tint
     // accordingly. Heights match the new pill standard (h-8).
     const base = {
-        green: { ring: '#22c55e', text: '#22c55e' },
-        red:   { ring: '#ef4444', text: '#f87171' },
-        accent:{ ring: 'var(--border-focus)', text: 'var(--accent-primary)' },
+        green: { ring: '#22c55e', text: 'var(--t-ok, #22c55e)' },
+        red:   { ring: '#ef4444', text: 'var(--t-bad, #f87171)' },
+        accent:{ ring: 'var(--border-focus)', text: 'var(--t-accent, var(--accent-primary))' },
     }[color];
     return (
         <button
@@ -81,7 +83,7 @@ function AppCard({ app, onStart, onStop, onRestart }) {
     const status = app.status?.status;
     return (
         <div
-            className="flex flex-col rounded-xl border p-4"
+            className="flex flex-col rounded-xl border p-4 phone:rounded-[14px] phone:p-3.5"
             style={{
                 backgroundColor: 'var(--surface-primary)',
                 borderColor: 'var(--border-primary)',
@@ -169,6 +171,9 @@ function AppCard({ app, onStart, onStop, onRestart }) {
     );
 }
 
+const LINE = 'var(--border-color, rgba(255,255,255,0.1))';
+const CARD = 'rounded-lg border p-4 phone:rounded-[14px] phone:p-3.5';
+
 // Admin toggle for internal/private network access. Default OFF (the SSRF
 // guard on web tools + the sandbox egress proxy both block private/internal
 // addresses). Turning it ON relaxes both — except the cloud-metadata IP
@@ -212,48 +217,43 @@ function NetworkAccessCard() {
     };
 
     return (
-        <div
-            className="rounded-lg border p-4"
-            style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.1))', background: 'var(--bg-secondary, rgba(255,255,255,0.02))' }}
-        >
-            <div className="flex items-start justify-between gap-4">
-                <div className="flex items-start gap-3">
-                    <ShieldAlertIcon size={18} className="mt-0.5 shrink-0" style={{ color: allow ? '#f59e0b' : 'var(--text-secondary)' }} />
-                    <div>
-                        <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                            Internal network access
-                        </div>
-                        <div className="mt-0.5 text-[0.78rem] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                            When <strong>off</strong> (default, recommended), web tools and sandbox skills cannot reach
-                            private/internal addresses (localhost, 10.x, 172.16–31.x, 192.168.x, Docker hosts) — an SSRF
-                            safeguard. Turn <strong>on</strong> only if you need the server to reach your LAN/internal
-                            services. The cloud-metadata IP (169.254.x) stays blocked either way.
-                        </div>
-                    </div>
+        <div className={CARD} style={{ borderColor: LINE, background: 'var(--bg-secondary, rgba(255,255,255,0.02))' }}>
+            {/* On phones the text runs under the title and the switch, over the whole width */}
+            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 phone:items-center phone:gap-y-2">
+                <ShieldAlertIcon size={18} className="mt-0.5 shrink-0 phone:mt-0" style={{ color: allow ? '#f59e0b' : 'var(--text-secondary)' }} />
+                <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    Internal network access
                 </div>
                 <button
                     type="button"
                     role="switch"
                     aria-checked={allow}
+                    aria-label="Internal network access"
                     disabled={loading || saving}
                     onClick={toggle}
                     title={allow ? 'Disable internal network access' : 'Enable internal network access'}
-                    className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
-                    style={{ background: allow ? '#f59e0b' : 'var(--border-color, rgba(255,255,255,0.2))' }}
+                    className="mswitch relative row-span-2 ml-1 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 phone:row-span-1"
+                    style={{ background: allow ? '#f59e0b' : undefined }}
                 >
                     <span
                         className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${allow ? 'translate-x-[22px]' : 'translate-x-[2px]'}`}
                     />
                 </button>
+                <div className="col-start-2 mt-0.5 text-[0.78rem] leading-relaxed phone:col-span-3 phone:col-start-1 phone:mt-0" style={{ color: 'var(--text-secondary)' }}>
+                    When <strong>off</strong> (default, recommended), web tools and sandbox skills cannot reach
+                    private/internal addresses (localhost, 10.x, 172.16–31.x, 192.168.x, Docker hosts) — an SSRF
+                    safeguard. Turn <strong>on</strong> only if you need the server to reach your LAN/internal
+                    services. The cloud-metadata IP (169.254.x) stays blocked either way.
+                </div>
             </div>
             {(saving || error) && (
-                <div className="mt-2 flex items-center gap-1.5 text-[0.72rem]" style={{ color: error ? '#ef4444' : 'var(--text-secondary)' }}>
+                <div className="mt-2 flex items-center gap-1.5 text-[0.72rem]" style={{ color: error ? 'var(--t-bad, #ef4444)' : 'var(--text-secondary)' }}>
                     {saving && <SpinnerIcon size={12} className="animate-spin" />}
                     {error ? `Couldn't save: ${error}` : 'Saving…'}
                 </div>
             )}
             {allow && !saving && !error && (
-                <div className="mt-2 text-[0.72rem]" style={{ color: '#f59e0b' }}>
+                <div className="mt-2 text-[0.72rem]" style={{ color: 'var(--t-warn, #f59e0b)' }}>
                     ⚠ Internal/private network access is currently ALLOWED.
                 </div>
             )}
@@ -265,9 +265,10 @@ const TOR_COLOR = '#8b5cf6';
 const PROTON_GREEN = '#22c55e';
 const IP_COLOR = '#f59e0b';
 const MUTED = 'var(--text-secondary)';
-const LINE = 'var(--border-color, rgba(255,255,255,0.1))';
+const TEXT_COLOR = { [PROTON_GREEN]: `var(--t-ok, ${PROTON_GREEN})`, [IP_COLOR]: `var(--t-warn, ${IP_COLOR})` };
 const routeName = (r) => (r === 'tor' ? 'Tor' : r === 'proton' ? 'Proton VPN' : 'server IP');
 const inputStyle = { borderColor: 'var(--border-color, rgba(255,255,255,0.15))', background: 'var(--bg-primary, transparent)', color: 'var(--text-primary)' };
+const INPUT = 'rounded border phone:min-h-[42px] phone:rounded-xl phone:px-3';
 const tint = (color, pct) => `color-mix(in oklab, ${color} ${pct}%, transparent)`;
 
 function RouteSwitch({ on, color, disabled, onClick, label, title }) {
@@ -280,8 +281,8 @@ function RouteSwitch({ on, color, disabled, onClick, label, title }) {
             title={title}
             disabled={disabled}
             onClick={(e) => { e.stopPropagation(); onClick(); }}
-            className="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
-            style={{ background: on ? color : 'var(--border-color, rgba(255,255,255,0.2))' }}
+            className="mswitch relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50"
+            style={{ background: on ? color : undefined }}
         >
             <span className={`inline-block h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-[22px]' : 'translate-x-[2px]'}`} />
         </button>
@@ -293,31 +294,31 @@ function RouteSwitch({ on, color, disabled, onClick, label, title }) {
 // My Models sections). Closed by default; the open/closed choice is remembered.
 function RouteSection({ icon: Icon, color, active, title, step, status, statusColor, control, open, onToggle, children }) {
     return (
-        <div className="rounded-lg border" style={{ borderColor: LINE, background: 'var(--bg-primary, transparent)' }}>
+        <div className="mroute rounded-lg border phone:rounded-none phone:border-x-0 phone:border-b-0" style={{ borderColor: LINE }}>
             <div
                 role="button"
                 tabIndex={0}
                 aria-expanded={open}
                 onClick={onToggle}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggle(); } }}
-                className="flex cursor-pointer select-none items-center gap-3 px-3 py-2.5"
+                className="flex cursor-pointer select-none items-center gap-3 px-3 py-2.5 phone:px-3.5"
             >
                 <span
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg phone:hidden"
                     style={{ background: tint(active ? color : '#94a3b8', 14), color: active ? color : MUTED }}
                 >
                     <Icon size={16} />
                 </span>
                 <span className="min-w-0 flex-1">
                     <span className="flex items-center gap-2">
-                        <span className="truncate text-[0.84rem] font-semibold" style={{ color: 'var(--text-primary)' }}>{title}</span>
+                        <span className="truncate text-[0.84rem] font-semibold phone:whitespace-normal" style={{ color: 'var(--text-primary)' }}>{title}</span>
                         {step && (
-                            <span className="shrink-0 rounded-full px-1.5 py-px text-[0.62rem] font-medium uppercase tracking-wide" style={{ background: tint('#94a3b8', 14), color: MUTED }}>{step}</span>
+                            <span className="shrink-0 rounded-full phone:hidden px-1.5 py-px text-[0.62rem] font-medium uppercase tracking-wide" style={{ background: tint('#94a3b8', 14), color: MUTED }}>{step}</span>
                         )}
                     </span>
-                    <span className="mt-0.5 flex items-center gap-1.5 text-[0.72rem]" style={{ color: statusColor || MUTED }}>
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: statusColor || '#94a3b8' }} />
-                        <span className="truncate">{status}</span>
+                    <span className="mt-0.5 flex items-center gap-1.5 text-[0.72rem] phone:items-baseline" style={{ color: TEXT_COLOR[statusColor] || MUTED }}>
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full phone:-translate-y-0.5" style={{ background: statusColor || '#94a3b8' }} />
+                        <span className="truncate phone:whitespace-normal">{status}</span>
                     </span>
                 </span>
                 {control}
@@ -325,7 +326,7 @@ function RouteSection({ icon: Icon, color, active, title, step, status, statusCo
             </div>
             <div className={`mm-collapse ${open ? 'is-open' : ''}`} aria-hidden={!open}>
                 <div className="mm-collapse-inner">
-                    <div className="border-t px-3 py-3 text-[0.75rem] leading-relaxed" style={{ borderColor: LINE, color: MUTED }}>
+                    <div className="border-t px-3 py-3 text-[0.75rem] leading-relaxed phone:border-t-0 phone:px-3.5 phone:pb-4 phone:pt-0.5" style={{ borderColor: LINE, color: MUTED }}>
                         {children}
                     </div>
                 </div>
@@ -341,6 +342,7 @@ function RouteSection({ icon: Icon, color, active, title, step, status, statusCo
 // a component defined inside the card would remount its inputs on every poll.
 function ProtonVpnBody({ st, saving, saveRoute, reload, onNeedsAttention }) {
     const p = (st && st.proton) || {};
+    const phone = usePhone();
     const [tab, setTab] = useState('account');
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
@@ -446,16 +448,16 @@ function ProtonVpnBody({ st, saving, saveRoute, reload, onNeedsAttention }) {
                         <Fact label="Plan">{p.source === 'account' ? (p.plan || '—') : '—'}</Fact>
                     </div>
                     {p.needsSignIn && <div>The Proton session has ended. The connection keeps working; sign in again to change servers.</div>}
-                    {on && !p.ready && p.lastError && <div style={{ color: IP_COLOR }}>{p.lastError}</div>}
+                    {on && !p.ready && p.lastError && <div style={{ color: TEXT_COLOR[IP_COLOR] }}>{p.lastError}</div>}
                     <div className="flex flex-wrap items-center gap-2">
                         {p.source === 'account' && (p.countries || []).length > 0 && (
-                            <label className="flex items-center gap-1.5">
+                            <label className="flex items-center gap-1.5 phone:w-full phone:justify-between">
                                 Country
                                 <select
                                     value={p.country || ''}
                                     disabled={busy}
                                     onChange={(e) => act('/country', 'POST', { country: e.target.value })}
-                                    className="rounded border px-1.5 py-1 text-[0.75rem]"
+                                    className={`${INPUT} px-1.5 py-1 text-[0.75rem]`}
                                     style={inputStyle}
                                 >
                                     <option value="">Fastest available</option>
@@ -473,7 +475,13 @@ function ProtonVpnBody({ st, saving, saveRoute, reload, onNeedsAttention }) {
 
             {showSetup && (
                 <div>
-                    <div className="inline-flex overflow-hidden rounded-md border text-[0.75rem]" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))' }}>
+                    {phone ? (
+                        <div className="mseg" role="tablist" aria-label="How to connect">
+                            {[['account', 'Proton account'], ['config', 'WireGuard']].map(([id, label]) => (
+                                <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => { setTab(id); setMsg(null); }}>{label}</button>
+                            ))}
+                        </div>
+                    ) : <div className="inline-flex overflow-hidden rounded-md border text-[0.75rem]" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))' }}>
                         {[['account', 'Proton account'], ['config', 'WireGuard configuration']].map(([id, label]) => (
                             <button
                                 key={id}
@@ -485,7 +493,7 @@ function ProtonVpnBody({ st, saving, saveRoute, reload, onNeedsAttention }) {
                                 {label}
                             </button>
                         ))}
-                    </div>
+                    </div>}
                     {tab === 'account' ? (
                         <form className="mt-2.5 space-y-2.5" onSubmit={(e) => { e.preventDefault(); signIn(); }}>
                             <div>
@@ -495,14 +503,14 @@ function ProtonVpnBody({ st, saving, saveRoute, reload, onNeedsAttention }) {
                             {!needCode && (
                                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                     <input type="text" autoComplete="username" placeholder="Proton email or username" value={username} onChange={(e) => setUsername(e.target.value)}
-                                        disabled={!!captcha} className="rounded border px-2 py-1.5 text-[0.8rem] disabled:opacity-60" style={inputStyle} />
+                                        disabled={!!captcha} className={`${INPUT} px-2 py-1.5 text-[0.8rem] disabled:opacity-60`} style={inputStyle} />
                                     <input type="password" autoComplete="current-password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)}
-                                        disabled={!!captcha} className="rounded border px-2 py-1.5 text-[0.8rem] disabled:opacity-60" style={inputStyle} />
+                                        disabled={!!captcha} className={`${INPUT} px-2 py-1.5 text-[0.8rem] disabled:opacity-60`} style={inputStyle} />
                                 </div>
                             )}
                             {needCode && (
                                 <input type="text" inputMode="numeric" autoComplete="one-time-code" placeholder="Two-factor code" value={code} onChange={(e) => setCode(e.target.value)}
-                                    className="w-44 rounded border px-2 py-1.5 text-[0.8rem]" style={inputStyle} />
+                                    className={`${INPUT} w-44 px-2 py-1.5 text-[0.8rem] phone:w-full`} style={inputStyle} />
                             )}
                             {captcha && (
                                 <div className="overflow-hidden rounded-lg border" style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))' }}>
@@ -520,10 +528,9 @@ function ProtonVpnBody({ st, saving, saveRoute, reload, onNeedsAttention }) {
                             )}
                             {!captcha && (
                                 <div className="flex flex-wrap items-center gap-2">
-                                    <button type="submit" disabled={busy || (needCode ? !code : (!username || !password))}
-                                        className="rounded-md px-3 py-1.5 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: PROTON_GREEN, color: '#fff' }}>
+                                    <SaveButton type="submit" color={PROTON_GREEN} disabled={busy || (needCode ? !code : (!username || !password))}>
                                         {busy ? 'Signing in…' : needCode ? 'Confirm code' : 'Sign in and connect'}
-                                    </button>
+                                    </SaveButton>
                                     {replace && <GhostButton onClick={() => { setReplace(false); setMsg(null); }}>Cancel</GhostButton>}
                                 </div>
                             )}
@@ -536,19 +543,18 @@ function ProtonVpnBody({ st, saving, saveRoute, reload, onNeedsAttention }) {
                             </div>
                             <textarea value={config} onChange={(e) => setConfig(e.target.value)} rows={7} spellCheck={false}
                                 placeholder={'[Interface]\nPrivateKey = …\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = …\nEndpoint = …:51820'}
-                                className="w-full rounded border p-2 font-mono text-[0.75rem]" style={inputStyle} />
+                                className={`${INPUT} w-full p-2 font-mono text-[0.75rem] phone:py-2.5`} style={inputStyle} />
                             <div className="flex flex-wrap items-center gap-2">
-                                <button type="button" onClick={saveConfig} disabled={busy || !/\[Interface\]/i.test(config)}
-                                    className="rounded-md px-3 py-1.5 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: PROTON_GREEN, color: '#fff' }}>
+                                <SaveButton color={PROTON_GREEN} onClick={saveConfig} disabled={busy || !/\[Interface\]/i.test(config)}>
                                     {busy ? 'Saving…' : 'Save and connect'}
-                                </button>
+                                </SaveButton>
                                 {replace && <GhostButton onClick={() => { setReplace(false); setMsg(null); }}>Cancel</GhostButton>}
                             </div>
                         </div>
                     )}
                 </div>
             )}
-            {msg && <div style={{ color: msg.error ? '#ef4444' : 'var(--text-primary)' }}>{msg.text}</div>}
+            {msg && <div style={{ color: msg.error ? 'var(--t-bad, #ef4444)' : 'var(--text-primary)' }}>{msg.text}</div>}
         </div>
     );
 }
@@ -562,14 +568,24 @@ function Fact({ label, children }) {
     );
 }
 
+// Desktop: in the colour of its section. Phones: the app's own button.
+function SaveButton({ children, color, type = 'button', onClick, disabled }) {
+    if (usePhone()) return <Button variant="contained" type={type} onClick={onClick} disabled={disabled}>{children}</Button>;
+    return (
+        <button type={type} onClick={onClick} disabled={disabled} className="rounded-md px-3 py-1.5 text-[0.75rem] font-medium disabled:opacity-50" style={{ background: color, color: '#fff' }}>
+            {children}
+        </button>
+    );
+}
+
 function GhostButton({ children, onClick, disabled, danger }) {
     return (
         <button
             type="button"
             onClick={onClick}
             disabled={disabled}
-            className="rounded-md border px-2.5 py-1 text-[0.72rem] font-medium transition-colors disabled:opacity-50"
-            style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))', color: danger ? '#ef4444' : 'var(--text-primary)' }}
+            className="rounded-md border px-2.5 py-1 text-[0.72rem] font-medium transition-colors disabled:opacity-50 phone:h-8 phone:rounded-[10px] phone:px-3"
+            style={{ borderColor: 'var(--border-color, rgba(255,255,255,0.15))', color: danger ? 'var(--t-bad, #ef4444)' : 'var(--text-primary)' }}
         >
             {children}
         </button>
@@ -718,19 +734,15 @@ function TorRoutingCard() {
     const chipDot = { tor: tor.ready ? PROTON_GREEN : IP_COLOR, proton: proton.ready ? PROTON_GREEN : IP_COLOR, direct: PROTON_GREEN };
 
     return (
-        <div className="rounded-lg border p-4" style={{ borderColor: LINE, background: 'var(--bg-secondary, rgba(255,255,255,0.02))' }}>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex min-w-0 items-start gap-3">
-                    <ShieldAlertIcon size={18} className="mt-0.5 shrink-0" style={{ color: anyPrivate ? TOR_COLOR : MUTED }} />
-                    <div className="min-w-0">
-                        <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Web traffic routing</div>
-                        <div className="mt-0.5 text-[0.78rem] leading-relaxed" style={{ color: MUTED }}>
-                            How web searches, page reads, the browser agent and sandbox downloads leave this server. A site moves to the next
-                            step only after the one before failed or was refused.
-                        </div>
-                    </div>
+        <div className={`${CARD} phone:overflow-hidden phone:pb-0`} style={{ borderColor: LINE, background: 'var(--bg-secondary, rgba(255,255,255,0.02))' }}>
+            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 phone:items-center phone:gap-y-2">
+                <ShieldAlertIcon size={18} className="mt-0.5 shrink-0 phone:mt-0" style={{ color: anyPrivate ? TOR_COLOR : MUTED }} />
+                <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Web traffic routing</div>
+                {saving ? <SpinnerIcon size={14} className="row-span-2 mt-1 animate-spin phone:row-span-1 phone:mt-0" style={{ color: MUTED }} /> : <span className="row-span-2 phone:row-span-1" />}
+                <div className="col-start-2 mt-0.5 text-[0.78rem] leading-relaxed phone:col-span-3 phone:col-start-1 phone:mt-0" style={{ color: MUTED }}>
+                    How web searches, page reads, the browser agent and sandbox downloads leave this server. A site moves to the next
+                    step only after the one before failed or was refused.
                 </div>
-                {saving && <SpinnerIcon size={14} className="mt-1 animate-spin" style={{ color: MUTED }} />}
             </div>
 
             <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Route order">
@@ -738,7 +750,7 @@ function TorRoutingCard() {
                     <React.Fragment key={id}>
                         {i > 0 && <ArrowRightIcon size={13} style={{ color: MUTED }} />}
                         <span
-                            className="inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-[0.72rem] font-medium"
+                            className="inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-[0.72rem] font-medium phone:text-[color:var(--text-primary)]"
                             style={{ color: chipColor[id], borderColor: tint(chipColor[id], 35), background: tint(chipColor[id], 10) }}
                         >
                             <span className="h-1.5 w-1.5 rounded-full" style={{ background: chipDot[id] }} />
@@ -746,12 +758,12 @@ function TorRoutingCard() {
                         </span>
                     </React.Fragment>
                 ))}
-                <span className="ml-1 text-[0.72rem]" style={{ color: MUTED }}>
+                <span className="ml-1 text-[0.72rem] phone:ml-0 phone:w-full" style={{ color: MUTED }}>
                     {stats.tor || 0} via Tor · {stats.proton || 0} via Proton VPN · {stats.direct || 0} direct
                 </span>
             </div>
 
-            <div className="mt-3 space-y-2">
+            <div className="mt-3 space-y-2 phone:-mx-3.5 phone:space-y-0">
                 <RouteSection
                     icon={LayersIcon} color={TOR_COLOR} active={torOn} title="Tor" step={stepOf('tor')}
                     status={torStatus} statusColor={torColor}
@@ -803,9 +815,9 @@ function TorRoutingCard() {
                                 <div className="mb-1 text-[0.65rem] font-medium uppercase tracking-wide">Sites moved to a later route</div>
                                 <div className="max-h-48 overflow-auto rounded-md border" style={{ borderColor: LINE }}>
                                     {refused.map(r => (
-                                        <div key={`${r.route}|${r.site}`} className="flex items-center justify-between gap-3 border-b px-2 py-1 last:border-b-0" style={{ borderColor: LINE }}>
-                                            <span className="truncate" style={{ color: 'var(--text-primary)' }}>{r.site}</span>
-                                            <span className="shrink-0 truncate">refused {routeName(r.route)} · {r.reason}</span>
+                                        <div key={`${r.route}|${r.site}`} className="flex items-center justify-between gap-3 border-b px-2 py-1 last:border-b-0 phone:block phone:px-3 phone:py-1.5" style={{ borderColor: LINE }}>
+                                            <span className="truncate phone:block" style={{ color: 'var(--text-primary)' }}>{r.site}</span>
+                                            <span className="shrink-0 truncate phone:block phone:whitespace-normal">refused {routeName(r.route)} · {r.reason}</span>
                                         </div>
                                     ))}
                                 </div>
@@ -832,27 +844,21 @@ function TorRoutingCard() {
                             rows={Math.min(10, Math.max(3, listText.split('\n').length + 1))}
                             spellCheck={false}
                             placeholder={'example.com\n203.0.113.7\n198.51.100.0/24'}
-                            className="w-full rounded border p-2 font-mono text-[0.75rem]"
+                            className={`${INPUT} w-full p-2 font-mono text-[0.75rem] phone:py-2.5`}
                             style={inputStyle}
                         />
                         <div className="flex flex-wrap items-center gap-3">
-                            <button
-                                type="button"
-                                onClick={saveList}
-                                disabled={listSaving || listText === listSaved}
-                                className="rounded-md px-3 py-1.5 text-[0.75rem] font-medium disabled:opacity-50"
-                                style={{ background: TOR_COLOR, color: '#fff' }}
-                            >
+                            <SaveButton color={TOR_COLOR} onClick={saveList} disabled={listSaving || listText === listSaved}>
                                 {listSaving ? 'Saving…' : 'Save list'}
-                            </button>
-                            {listMsg && <span style={{ color: listMsg.error ? '#ef4444' : MUTED }}>{listMsg.text}</span>}
+                            </SaveButton>
+                            {listMsg && <span style={{ color: listMsg.error ? 'var(--t-bad, #ef4444)' : MUTED }}>{listMsg.text}</span>}
                         </div>
                     </div>
                 </RouteSection>
             </div>
 
             {error && (
-                <div className="mt-2 text-[0.72rem]" style={{ color: '#ef4444' }}>Couldn't load or save: {error}</div>
+                <div className="mt-2 text-[0.72rem]" style={{ color: 'var(--t-bad, #ef4444)' }}>Couldn't load or save: {error}</div>
             )}
         </div>
     );
@@ -867,7 +873,7 @@ export default function AppsPanel({
 }) {
     const externalApps = apps.filter((a) => !a.integrated);
     return (
-        <div className="ms-touch flex flex-col gap-4">
+        <div className="flex flex-col gap-4 phone:gap-3">
             {/* Admin: internal/private network access toggle (SSRF safeguard) */}
             <NetworkAccessCard />
             <TorRoutingCard />

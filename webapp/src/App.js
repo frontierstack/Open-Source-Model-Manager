@@ -21,6 +21,7 @@ import {
     LayoutGrid as LucideLayoutGrid,
     Boxes as LucideBoxes,
     BookMarked as LucideMemory,
+    LogOut as LucideLogOut,
 } from 'lucide-react';
 import { AccountCircleIcon, CheckCircleIcon, LogoutIcon, MemoryIcon, WarningIcon } from './components/Icons';
 import { useAuthStore } from './stores/useAuthStore';
@@ -33,7 +34,9 @@ import AppSidebar from './components/AppSidebar';
 import DiscoverPanel from './components/DiscoverPanel';
 import ThemePicker from './components/ThemePicker';
 import MobileNav from './components/MobileNav';
-import { isPhoneWidth } from './components/shared/useBackClose';
+import ActionSheet from './components/shared/ActionSheet';
+import ask, { QuestionSheet } from './components/shared/ask';
+import { isPhone, scrollToTop, usePhone } from './components/shared/phone';
 import TabBoundary from './components/shared/TabBoundary';
 import lazyTab from './components/shared/lazyTab';
 import useEvent from './components/shared/useEvent';
@@ -106,14 +109,10 @@ const App = () => {
         );
     }, [preferences.theme, preferences.accent, preferences.fontFamily, preferences.fontSize]);
 
-    // 'md' (<900px) so phone-landscape (~812px), iPad mini portrait (768px),
-    // and any narrow desktop window also flip to mobile-friendly behavior
-    // (full-screen dialogs, condensed header). 'sm' alone (<600px) is too
-    // narrow — it leaves tablets and split-view layouts in the cramped
-    // desktop layout.
-    const isMobile = useMediaQuery(theme.breakpoints.down('md'));
+    // Below 900px, or a phone on its side: the phone layout (mobile.css).
+    const isMobile = usePhone();
     const wideMobile = useMediaQuery('(min-width: 600px)');
-    const shortLandscape = useMediaQuery('(orientation: landscape) and (max-height: 500px)');
+    const sideways = useMediaQuery('(max-height: 500px) and (min-width: 500px)');
 
     // UI state
     const [activeTab, setActiveTab] = useState(0);
@@ -241,11 +240,11 @@ const App = () => {
                 setWsConnected(true);
                 lastFrameAt = Date.now();
                 if (reconnectAttempts > 0) {
-                    if (!isPhoneWidth()) showSnackbar('Reconnected to backend', 'success');
+                    if (!isPhone()) showSnackbar('Reconnected to backend', 'success');
                     // A dropped socket is exactly when lines go missing —
                     // close the gap from the server-side history.
                     hydrateLogs();
-                } else if (!isPhoneWidth()) {
+                } else if (!isPhone()) {
                     showSnackbar('Connected to backend', 'success');
                 }
                 reconnectAttempts = 0;
@@ -578,7 +577,7 @@ const App = () => {
     useEffect(() => {
         if (restoredTab.current) return;
         restoredTab.current = true;
-        if (!isPhoneWidth()) return;
+        if (!isPhone()) return;
         let saved = null;
         try { saved = sessionStorage.getItem('modelserver_tab'); } catch (_) { /* storage off */ }
         const index = saved == null ? -1 : visibleTabOrder.indexOf(Number(saved));
@@ -627,8 +626,8 @@ const App = () => {
         .catch(error => showSnackbar(error.message, 'error'));
     };
 
-    const handleDeleteModel = (modelName) => {
-        if (!window.confirm(`Delete ${modelName}? This will also stop any running instance.`)) return;
+    const handleDeleteModel = async (modelName) => {
+        if (!await ask(`Delete ${modelName}? This will also stop any running instance.`)) return;
         showSnackbar(`Deleting ${modelName}...`, 'info');
         fetch(`/api/models/${modelName}`, {
             method: 'DELETE',
@@ -679,9 +678,9 @@ const App = () => {
     };
 
     // Discard: DELETE /api/models/:name/partial (409 = model is actually healthy).
-    const handleDiscardPartial = (modelName) => {
+    const handleDiscardPartial = async (modelName) => {
         if (!modelName) return;
-        if (!window.confirm(`Discard the incomplete download for "${modelName}"?\n\nThe partial files are deleted. You'd have to download it again from the start.`)) return;
+        if (!await ask(`Discard the incomplete download for "${modelName}"?\n\nThe partial files are deleted. You'd have to download it again from the start.`, 'Discard')) return;
         fetch(`/api/models/${encodeURIComponent(modelName)}/partial`, {
             method: 'DELETE',
             credentials: 'include',
@@ -771,7 +770,7 @@ const App = () => {
         const index = visibleTabOrder.indexOf(id);
         if (index === -1) return;
         setActiveTab(index);
-        window.scrollTo(0, 0);
+        scrollToTop();
     };
     useEffect(() => {
         try { sessionStorage.setItem('modelserver_tab', String(activeId)); } catch (_) { /* storage off */ }
@@ -796,8 +795,8 @@ const App = () => {
     return (
         <ThemeProvider theme={theme}>
             <CssBaseline />
-            <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default' }}>
-                {/* Sidebar from 900px up; below that MobileNav. Both read the
+            <Box className="app-shell" sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default' }}>
+                {/* Sidebar on the desktop, MobileNav on phones. Both read the
                     same activeTab state. */}
                 <AppSidebar
                     tabs={tabDefinitions}
@@ -815,49 +814,34 @@ const App = () => {
                         tabs={tabDefinitions}
                         visibleOrder={visibleTabOrder}
                         activeId={activeId}
-                        slots={shortLandscape ? 5 : (wideMobile ? 6 : 4)}
-                        user={user}
-                        wsConnected={wsConnected}
-                        activeModels={liveInstances.length}
+                        slots={sideways ? 5 : (wideMobile ? 6 : 4)}
                         onSelect={selectTabId}
-                        onLogout={handleLogout}
                     />
                 )}
 
                 {/* Main Content */}
-                <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                    {/* Header */}
+                <Box className="app-page" sx={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                    {/* Header (phones: mobile.css) */}
                     <Box className="app-header" sx={{
-                        px: { xs: 1.5, md: 3 },
-                        py: { xs: 1, md: 3 },
-                        minHeight: { xs: '52px', md: '72px' },
-                        display: { xs: 'flex', md: 'block' },
-                        alignItems: 'center',
-                        position: { xs: 'sticky', md: 'static' },
-                        top: 0,
-                        zIndex: { xs: 20, md: 'auto' },
-                        pt: { xs: 'calc(4px + env(safe-area-inset-top))', md: 3 },
-                        pb: { xs: '4px', md: 3 },
+                        p: 3,
+                        minHeight: '72px',
                         borderBottom: '1px solid',
                         borderColor: 'divider',
                         bgcolor: 'background.paper',
                     }}>
                         <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1, minWidth: 0, width: '100%' }}>
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flex: 1 }}>
-                                <Typography variant="h1" sx={{
+                                <Typography variant="h1" className="app-title" sx={{
                                     background: 'linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-secondary) 100%)',
                                     WebkitBackgroundClip: 'text',
                                     WebkitTextFillColor: 'transparent',
-                                    fontSize: { xs: '1.05rem', md: 'inherit' },
-                                    whiteSpace: { xs: 'nowrap', md: 'normal' },
-                                    overflow: { xs: 'hidden', md: 'visible' },
-                                    textOverflow: { xs: 'ellipsis', md: 'clip' },
+                                    fontSize: '1.05rem',
                                     minWidth: 0,
                                 }}>
                                     {activeLabel}
                                 </Typography>
                             </Box>
-                            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexShrink: 0 }}>
+                            <Box className="app-tools" sx={{ display: 'flex', gap: 1, alignItems: 'center', flexShrink: 0 }}>
                                 {isMobile && !wsConnected && (
                                     <span className="app-offline" role="status">Reconnecting…</span>
                                 )}
@@ -866,55 +850,61 @@ const App = () => {
                                     CSS variables chat:3002 uses, so theme
                                     choice syncs across both apps. */}
                                 <ThemePicker />
-                                {/* Header chips: keep typography + icon sizing
-                                    in lockstep with ThemePicker (h-8, text-xs,
-                                    12-14px icons) so the row reads as a single
-                                    set instead of mixed sizes. */}
-                                <Chip
-                                    icon={wsConnected ? <CheckCircleIcon sx={{ fontSize: 14 }} /> : <WarningIcon sx={{ fontSize: 14 }} />}
-                                    label={wsConnected ? "Connected" : "Disconnected"}
-                                    size="medium"
-                                    color={wsConnected ? "success" : "error"}
-                                    variant="outlined"
-                                    sx={{ height: 32, fontSize: '0.75rem', display: { xs: 'none', md: 'inline-flex' }, '& .MuiChip-icon': { ml: 0.5 } }}
-                                />
-                                {liveInstances.length > 0 && (
-                                    <Chip
-                                        icon={<MemoryIcon sx={{ fontSize: 14 }} />}
-                                        label={`${liveInstances.length} Active`}
-                                        size="medium"
-                                        color="secondary"
-                                        variant="outlined"
-                                        sx={{ height: 32, fontSize: '0.75rem', display: { xs: 'none', md: 'inline-flex' }, '& .MuiChip-icon': { ml: 0.5 } }}
-                                    />
+                                {isMobile ? (
+                                    <button type="button" className="app-icon" aria-label={`Account menu — ${user?.username || 'User'}`} aria-haspopup="dialog" aria-expanded={!!userMenuAnchor} onClick={handleUserMenuOpen}>
+                                        <span className="app-avatar" aria-hidden="true">{(user?.username || 'U')[0].toUpperCase()}</span>
+                                    </button>
+                                ) : (
+                                    <>
+                                        {/* Header chips: keep typography + icon sizing
+                                            in lockstep with ThemePicker (h-8, text-xs,
+                                            12-14px icons) so the row reads as a single
+                                            set instead of mixed sizes. */}
+                                        <Chip
+                                            icon={wsConnected ? <CheckCircleIcon sx={{ fontSize: 14 }} /> : <WarningIcon sx={{ fontSize: 14 }} />}
+                                            label={wsConnected ? "Connected" : "Disconnected"}
+                                            size="medium"
+                                            color={wsConnected ? "success" : "error"}
+                                            variant="outlined"
+                                            sx={{ height: 32, fontSize: '0.75rem', '& .MuiChip-icon': { ml: 0.5 } }}
+                                        />
+                                        {liveInstances.length > 0 && (
+                                            <Chip
+                                                icon={<MemoryIcon sx={{ fontSize: 14 }} />}
+                                                label={`${liveInstances.length} Active`}
+                                                size="medium"
+                                                color="secondary"
+                                                variant="outlined"
+                                                sx={{ height: 32, fontSize: '0.75rem', '& .MuiChip-icon': { ml: 0.5 } }}
+                                            />
+                                        )}
+                                        <Chip
+                                            icon={<AccountCircleIcon sx={{ fontSize: 14, color: 'text.primary' }} />}
+                                            label={user?.username || 'User'}
+                                            size="medium"
+                                            variant="outlined"
+                                            onClick={handleUserMenuOpen}
+                                            aria-label={`Account menu — ${user?.username || 'User'}`}
+                                            sx={{
+                                                height: 32,
+                                                fontSize: '0.75rem',
+                                                borderColor: 'divider',
+                                                color: 'text.primary',
+                                                '& .MuiChip-icon': { ml: 0.5, mr: 0 },
+                                                minWidth: 0,
+                                                justifyContent: 'center',
+                                                cursor: 'pointer',
+                                                '&:hover': { bgcolor: (theme) => alpha(theme.palette.text.primary, 0.08) }
+                                            }}
+                                        />
+                                    </>
                                 )}
-                                <Chip
-                                    icon={<AccountCircleIcon sx={{ fontSize: 14, color: 'text.primary' }} />}
-                                    label={user?.username || 'User'}
-                                    size="medium"
-                                    variant="outlined"
-                                    className="app-account"
-                                    onClick={handleUserMenuOpen}
-                                    aria-label={`Account menu — ${user?.username || 'User'}`}
-                                    sx={{
-                                        height: 32,
-                                        fontSize: '0.75rem',
-                                        borderColor: 'divider',
-                                        color: 'text.primary',
-                                        '& .MuiChip-icon': { ml: { xs: 0, sm: 0.5 }, mr: { xs: 0, sm: undefined } },
-                                        '& .MuiChip-label': { display: { xs: 'none', sm: 'block' } },
-                                        minWidth: { xs: 32, sm: 0 },
-                                        justifyContent: 'center',
-                                        cursor: 'pointer',
-                                        '&:hover': { bgcolor: (theme) => alpha(theme.palette.text.primary, 0.08) }
-                                    }}
-                                />
                             </Box>
                         </Box>
                     </Box>
 
                     {/* Tab Panels */}
-                    <Box component="main" className="app-main" sx={{ flex: 1, overflow: { xs: 'visible', md: 'auto' }, p: { xs: 1.5, md: 3 }, minWidth: 0 }}>
+                    <Box component="main" className="app-main" sx={{ flex: 1, overflow: 'auto', p: 3, minWidth: 0 }}>
                         <TabBoundary key={activeId}>
                             <Suspense fallback={<TabLoading />}>
                                 {activeId === 0 && (
@@ -1002,31 +992,46 @@ const App = () => {
                 isMobile={isMobile}
             />
 
-            {/* User Menu */}
-            <Menu
-                anchorEl={userMenuAnchor}
-                open={Boolean(userMenuAnchor)}
-                onClose={handleUserMenuClose}
-                anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-                transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-            >
-                <Box sx={{ px: 2, py: 1, minWidth: 200 }}>
-                    <Typography variant="body2" color="text.secondary">
-                        Signed in as
-                    </Typography>
-                    <Typography variant="body1" fontWeight={600}>
-                        {user?.username}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary">
-                        {user?.email}
-                    </Typography>
-                </Box>
-                <Divider />
-                <MenuItem onClick={handleLogout}>
-                    <LogoutIcon sx={{ mr: 1, fontSize: 18 }} />
-                    Logout
-                </MenuItem>
-            </Menu>
+            {/* Account */}
+            {isMobile ? (
+                <ActionSheet
+                    open={Boolean(userMenuAnchor)}
+                    onClose={handleUserMenuClose}
+                    title={user?.username || 'User'}
+                    actions={[{ icon: LucideLogOut, label: 'Sign out', onClick: handleLogout }]}
+                >
+                    <p className="msheet__note">
+                        {user?.email && <>{user.email}<br /></>}
+                        {wsConnected ? 'Connected' : 'Reconnecting…'}{liveInstances.length > 0 && `, ${liveInstances.length} model${liveInstances.length === 1 ? '' : 's'} running`}
+                    </p>
+                </ActionSheet>
+            ) : (
+                <Menu
+                    anchorEl={userMenuAnchor}
+                    open={Boolean(userMenuAnchor)}
+                    onClose={handleUserMenuClose}
+                    anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                    transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+                >
+                    <Box sx={{ px: 2, py: 1, minWidth: 200 }}>
+                        <Typography variant="body2" color="text.secondary">
+                            Signed in as
+                        </Typography>
+                        <Typography variant="body1" fontWeight={600}>
+                            {user?.username}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary">
+                            {user?.email}
+                        </Typography>
+                    </Box>
+                    <Divider />
+                    <MenuItem onClick={handleLogout}>
+                        <LogoutIcon sx={{ mr: 1, fontSize: 18 }} />
+                        Logout
+                    </MenuItem>
+                </Menu>
+            )}
+            <QuestionSheet />
 
             <Snackbar
                 open={snackbarOpen}

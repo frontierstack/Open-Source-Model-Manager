@@ -17,6 +17,7 @@ import ModelRolesCard from './ModelRolesCard';
 import ModelsSection from './ModelsSection';
 import MyModelsPanel from './MyModelsPanel';
 import RunningInstancesPanel from './RunningInstancesPanel';
+import ask from './shared/ask';
 import { formatBytes, extractParameterSize } from './shared/modelFiles';
 import LibraryRow from './LibraryRow';
 import { useKept } from './shared/useKept';
@@ -50,8 +51,8 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [statusTick]);
 
-    const handleDeleteHfCache = (entry) => {
-        if (!window.confirm(`Delete cached HF model "${entry.repoId}" (${formatBytes(entry.sizeBytes)})?\n\nNext load will re-download.`)) return;
+    const handleDeleteHfCache = async (entry) => {
+        if (!await ask(`Delete cached HF model "${entry.repoId}" (${formatBytes(entry.sizeBytes)})?\n\nNext load will re-download.`)) return;
         fetch(`/api/models/hf-cache/${encodeURIComponent(entry.dirName)}`, { method: 'DELETE' })
             .then(async r => {
                 const body = await r.json().catch(() => ({}));
@@ -71,10 +72,11 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
             instancesLoaded={liveInstances.length + imageInstances.filter(i => i.status === 'running').length}
             modelsCount={models.filter(m => !m.externalInstance).length}
             diskBytes={models.filter(m => !m.externalInstance).reduce((n, m) => n + (Number(m.fileSize) || 0), 0)}
+            hasRunning={liveInstances.length > 0 || imageInstances.length > 0}
             hasHfCache={hfCacheEntries.length > 0}
             isMobile={isMobile}
         >
-        <Grid container spacing={1.5}>
+        <Grid container spacing={isMobile ? 0 : 1.5}>
             {/* Running Instances — Phase 7 Tailwind port */}
             {(liveInstances.length > 0 || imageInstances.length > 0) && (
                 <Grid item xs={12}>
@@ -98,6 +100,11 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
                         const base = models.filter(m => !m.externalInstance).length > 0 ? 'Models downloaded to this server' : 'No models downloaded yet';
                         return n ? `${base} · ${n} downloading now` : base;
                     })()}
+                    note={(() => {
+                        const own = models.filter(m => !m.externalInstance);
+                        const gb = own.reduce((n, m) => n + (Number(m.fileSize) || 0), 0) / 1024 ** 3;
+                        return own.length > 0 && `${own.length} model${own.length === 1 ? '' : 's'}${gb ? `, ${gb.toFixed(gb < 100 ? 1 : 0)} GB on disk` : ''}`;
+                    })()}
                 >
                         {models.filter(m => !m.externalInstance).length === 0 && !activeDownloads.some(d => d.status === 'downloading' || d.status === 'starting') ? (
                             <Box sx={{ textAlign: 'center', py: 6 }}>
@@ -113,7 +120,7 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
                                 </Button>
                             </Box>
                         ) : (
-                            <Grid container spacing={isMobile ? 0 : 2} className={isMobile ? 'lib' : undefined}>
+                            <Grid container spacing={isMobile ? 0 : 2} className={isMobile ? 'mlist' : undefined}>
                                 {activeDownloads
                                     .filter(d => (d.status === 'downloading' || d.status === 'starting') && !models.some(m => m.name === d.modelName))
                                     .map(d => (
@@ -380,6 +387,7 @@ function MyModelsTab({ showSnackbar, liveInstances, imageInstances, models, hand
                         title="Hugging Face cache"
                         count={hfCacheEntries.length}
                         summary={`${formatBytes(hfCacheTotalBytes)} on disk · loading one again reuses these files instead of downloading`}
+                        note={`${formatBytes(hfCacheTotalBytes)} on disk. Loading one again reuses these files.`}
                         defaultOpen={false}
                         actions={
                             <Tooltip title="Refresh the list">

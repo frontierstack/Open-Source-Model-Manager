@@ -30,7 +30,7 @@ const GpuSelector = ({ gpus, value, onChange, disabled }) => {
         onChange(next.length === 0 || next.length === list.length ? [] : next);
     };
     return (
-        <Box sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, p: 1.25 }}>
+        <Box sx={{ border: { md: '1px solid' }, borderColor: { md: 'divider' }, borderRadius: 1, p: { md: 1.25 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 0.75, gap: 1 }}>
                 <Typography variant="caption" sx={{ color: 'text.secondary', fontWeight: 600 }}>
                     GPUs for this model

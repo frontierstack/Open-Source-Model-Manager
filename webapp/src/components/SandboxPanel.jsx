@@ -19,9 +19,9 @@ import TableHead from '@mui/material/TableHead';
 import TableRow from '@mui/material/TableRow';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
+import { RefreshCw } from 'lucide-react';
 import { DeleteIcon } from './Icons';
 import { formatBytes, timeAgo } from './shared/modelFiles';
-import { stackedTableSx } from './shared/tableSx';
 import useBackClose from './shared/useBackClose';
 import { useKept } from './shared/useKept';
 
@@ -103,8 +103,8 @@ function SandboxPanel({ showSnackbar, isMobile }) {
     useBackClose(isMobile && !!agentWsDeleteTarget, () => !agentWsDeleting && setAgentWsDeleteTarget(null));
 
     const renderWsTable = (rows) => (
-        <TableContainer component={Paper} variant="outlined" sx={{ overflowX: { xs: 'visible', md: 'auto' }, border: { xs: 0, md: undefined }, background: { xs: 'transparent', md: undefined } }}>
-            <Table size="small" className="ms-stacked" sx={stackedTableSx(['Workspace', ...(agentWsIsAdmin ? ['Owner'] : []), 'Type', 'Files', 'Size', 'Last used', ''])}>
+        <TableContainer component={Paper} variant="outlined" sx={{ overflowX: 'auto', border: 0, background: 'transparent' }}>
+            <Table size="small">
                 <TableHead>
                     <TableRow>
                         <TableCell>Workspace</TableCell>
@@ -175,9 +175,9 @@ function SandboxPanel({ showSnackbar, isMobile }) {
                             {w.type === 'agent' && w.keyActive === false && <span data-tone="bad">key removed</span>}
                         </span>
                     </span>
-                    <IconButton color="error" aria-label={`Delete workspace ${w.label}`} onClick={() => setAgentWsDeleteTarget(w)}>
-                        <DeleteIcon fontSize="small" />
-                    </IconButton>
+                    <button type="button" className="mm-icon-btn" aria-label={`Delete workspace ${w.label}`} onClick={() => setAgentWsDeleteTarget(w)}>
+                        <DeleteIcon sx={{ fontSize: 17 }} />
+                    </button>
                 </li>
             ))}
         </ul>
@@ -185,19 +185,40 @@ function SandboxPanel({ showSnackbar, isMobile }) {
 
     const agentRows = agentWorkspaces.filter(w => w.type === 'agent');
     const chatRows = agentWorkspaces.filter(w => w.type !== 'agent');
-    const sectionEmpty = (msg) => (
+    const sectionEmpty = (msg) => (isMobile ? <p className="mnone">{msg}</p> : (
         <Card variant="outlined"><CardContent>
             <Typography variant="body2" color="text.secondary">{msg}</Typography>
         </CardContent></Card>
+    ));
+
+    const size = formatBytes(agentWorkspaces.reduce((n, w) => n + (w.sizeBytes || 0), 0));
+    const phoneBody = isMobile && (
+        <>
+            <div className="mbar">
+                <p>{agentWorkspaces.length} workspace{agentWorkspaces.length === 1 ? '' : 's'}{agentWorkspaces.length > 0 ? `, ${size}` : ''}</p>
+                <button type="button" className="mm-icon-btn" aria-label="Refresh" onClick={loadAgentWorkspaces} disabled={agentWsLoading}><RefreshCw size={17} strokeWidth={1.75} /></button>
+                <Button variant="outlined" size="small" color="error" onClick={() => setAgentWsClearOpen(true)} disabled={agentWsLoading || agentWsClearing || agentWorkspaces.length === 0}>Clear all</Button>
+            </div>
+            {agentWsLoading && agentWorkspaces.length === 0 ? <div className="flex justify-center py-8"><CircularProgress size={28} /></div> : (
+                <>
+                    <h2 className="mhead">API keys</h2>
+                    {agentRows.length ? renderWsList(agentRows) : sectionEmpty('None yet. One is made the first time a key runs a tool that writes files.')}
+                    <h2 className="mhead">Chats</h2>
+                    {chatRows.length ? renderWsList(chatRows) : sectionEmpty('None yet.')}
+                    <p className="mfoot">Files the tools have written, per API key and per chat. {agentWsIsAdmin ? 'As an admin you see those of every user.' : 'You see those of your own account.'}</p>
+                </>
+            )}
+        </>
     );
 
     return (
-    <Box sx={{ p: { xs: 0.5, md: 3 } }}>
+    <Box sx={{ p: { xs: 0, md: 3 } }}>
+        {phoneBody || (<>
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', mb: 2, gap: 2, flexWrap: 'wrap' }}>
             <Box>
-                {!isMobile && <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5, fontSize: '1.2rem' }}>Sandbox Workspaces</Typography>}
+                <Typography variant="h5" sx={{ fontWeight: 600, mb: 0.5, fontSize: '1.2rem' }}>Sandbox Workspaces</Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 760 }}>
-                    {isMobile ? 'Files the tools have written, per API key and per chat.' : 'Persistent sandbox workspaces produced by skill execution. Deleting one permanently wipes every file stored in it.'}
+                    Persistent sandbox workspaces produced by skill execution. Deleting one permanently wipes every file stored in it.
                     {agentWsIsAdmin
                         ? ' As an admin you see workspaces across all users and API keys.'
                         : ' You see workspaces tied to your own account.'}
@@ -225,21 +246,22 @@ function SandboxPanel({ showSnackbar, isMobile }) {
             <>
                 {/* Section 1: Agents (one per API key) */}
                 <Typography variant="subtitle1" sx={{ fontWeight: 600, mt: 1, mb: 1 }}>
-                    Agents <Typography component="span" variant="body2" color="text.secondary" sx={{ display: { xs: 'block', sm: 'inline' }, mt: { xs: 0.25, sm: 0 } }}><Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>— </Box>one workspace per API key (omp / bearer / key+secret)</Typography>
+                    Agents <Typography component="span" variant="body2" color="text.secondary">— one workspace per API key (omp / bearer / key+secret)</Typography>
                 </Typography>
                 {agentRows.length
-                    ? (isMobile ? renderWsList : renderWsTable)(agentRows)
+                    ? renderWsTable(agentRows)
                     : sectionEmpty('No agent workspaces yet. One is created the first time an API key runs a file-writing skill (create_file, create_pdf, …).')}
 
                 {/* Section 2: Webchat sessions + shared */}
                 <Typography variant="subtitle1" sx={{ fontWeight: 600, mt: 3, mb: 1 }}>
-                    Webchat Sessions <Typography component="span" variant="body2" color="text.secondary" sx={{ display: { xs: 'block', sm: 'inline' }, mt: { xs: 0.25, sm: 0 } }}><Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>— </Box>per-conversation + shared (global) workspaces</Typography>
+                    Webchat Sessions <Typography component="span" variant="body2" color="text.secondary">— per-conversation + shared (global) workspaces</Typography>
                 </Typography>
                 {chatRows.length
-                    ? (isMobile ? renderWsList : renderWsTable)(chatRows)
+                    ? renderWsTable(chatRows)
                     : sectionEmpty('No webchat or shared workspaces.')}
             </>
         )}
+        </>)}
 
         <Dialog open={agentWsClearOpen} maxWidth="sm" fullWidth onClose={() => !agentWsClearing && setAgentWsClearOpen(false)}>
             <DialogTitle>Clear all workspaces?</DialogTitle>

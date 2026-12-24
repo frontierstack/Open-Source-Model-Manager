@@ -10,7 +10,6 @@ import Collapse from '@mui/material/Collapse';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
-import DialogTitle from '@mui/material/DialogTitle';
 import FormControl from '@mui/material/FormControl';
 import Grid from '@mui/material/Grid';
 import IconButton from '@mui/material/IconButton';
@@ -23,10 +22,12 @@ import TextField from '@mui/material/TextField';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Typography from '@mui/material/Typography';
+import { ChevronRight } from 'lucide-react';
 import AppsPanel from './AppsPanel';
 import { ExpandMoreIcon, SearchIcon, ClearIcon } from './Icons';
-import ToolList from './ToolList';
-import MobileMore from './shared/MobileMore';
+import ToolLibrary from './ToolList';
+import ask from './shared/ask';
+import DialogHead from './shared/DialogHead';
 import { okJson } from './shared/http';
 import useBackClose from './shared/useBackClose';
 import { useKept } from './shared/useKept';
@@ -104,8 +105,8 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
             .catch(error => showSnackbar('Failed to update skill', 'error'));
     };
 
-    const handleDeleteSkill = (skillId) => {
-        if (!window.confirm('Are you sure you want to delete this skill?')) return;
+    const handleDeleteSkill = async (skillId) => {
+        if (!await ask(`Delete the tool "${skills.find((s) => s.id === skillId)?.name || skillId}"?`)) return;
 
         fetch(`/api/skills/${skillId}`, {
             method: 'DELETE',
@@ -137,7 +138,30 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
         setSkillFormData({ systemPrompt: '', ...skill });
         setSkillDialogOpen(true);
     };
-    useBackClose(isMobile && skillDialogOpen, () => { setSkillDialogOpen(false); setEditingSkill(null); });
+    const newTool = () => {
+        setEditingSkill(null);
+        setSkillFormData({ name: '', description: '', type: 'tool', parameters: {}, code: '', systemPrompt: '' });
+        setSkillDialogOpen(true);
+    };
+    const closeToolDialog = () => { setSkillDialogOpen(false); setEditingSkill(null); };
+    useBackClose(isMobile && skillDialogOpen, closeToolDialog);
+
+    const toolTypes = Array.from(new Set(skills.map(s => s.type).filter(Boolean)));
+    const q = toolsSearchQuery.trim().toLowerCase();
+    const toolOrigin = (skill) => skill.origin || (skill.createdBy === 'model' ? 'model' : skill.userId ? 'user' : 'default');
+    const originCounts = skills.reduce((acc, s) => { const o = toolOrigin(s); acc[o] = (acc[o] || 0) + 1; return acc; }, {});
+    const filteredTools = skills.filter(skill => {
+        if (toolsOriginFilter !== 'all' && toolOrigin(skill) !== toolsOriginFilter) return false;
+        if (toolsEnabledFilter === 'enabled' && skill.enabled === false) return false;
+        if (toolsEnabledFilter === 'disabled' && skill.enabled !== false) return false;
+        if (toolsTypeFilter !== 'all' && skill.type !== toolsTypeFilter) return false;
+        if (q) {
+            const name = (skill.name || '').toLowerCase();
+            const desc = (skill.description || '').toLowerCase();
+            if (!name.includes(q) && !desc.includes(q)) return false;
+        }
+        return true;
+    });
 
     return (
         <>
@@ -151,7 +175,21 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                 MUI for now (the Tools library is a
                 heavy form; deferred). Renders inside
                 AppsPanel via {children}. */}
-            <Grid container spacing={3} sx={{ mt: 0 }}>
+            {isMobile ? apps.some(app => app.integrated && app.name === 'open-model-agents') && (
+                <ul className="mlist">
+                    <li>
+                        <button type="button" aria-haspopup="dialog" onClick={() => setToolsLibraryExpanded(true)}>
+                            <span className="mlist__text">
+                                <span className="mlist__name">Tools</span>
+                                <span className="mlist__facts">
+                                    {skills.length} tools the models can use{skills.some((t) => t.enabled === false) ? `, ${skills.filter((t) => t.enabled === false).length} turned off` : ''}
+                                </span>
+                            </span>
+                            <ChevronRight size={18} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                    </li>
+                </ul>
+            ) : <Grid container spacing={3} sx={{ mt: 0 }}>
                 {apps.filter(app => app.integrated && app.name === 'open-model-agents').map(app => (
                     <Grid item xs={12} key={app.name}>
                         <Card>
@@ -167,24 +205,6 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                 </Box>
 
                                 {/* Tools */}
-                                {(() => {
-                                    const toolTypes = Array.from(new Set(skills.map(s => s.type).filter(Boolean)));
-                                    const q = toolsSearchQuery.trim().toLowerCase();
-                                    const toolOrigin = (skill) => skill.origin || (skill.createdBy === 'model' ? 'model' : skill.userId ? 'user' : 'default');
-                                    const originCounts = skills.reduce((acc, s) => { const o = toolOrigin(s); acc[o] = (acc[o] || 0) + 1; return acc; }, {});
-                                    const filteredTools = skills.filter(skill => {
-                                        if (toolsOriginFilter !== 'all' && toolOrigin(skill) !== toolsOriginFilter) return false;
-                                        if (toolsEnabledFilter === 'enabled' && skill.enabled === false) return false;
-                                        if (toolsEnabledFilter === 'disabled' && skill.enabled !== false) return false;
-                                        if (toolsTypeFilter !== 'all' && skill.type !== toolsTypeFilter) return false;
-                                        if (q) {
-                                            const name = (skill.name || '').toLowerCase();
-                                            const desc = (skill.description || '').toLowerCase();
-                                            if (!name.includes(q) && !desc.includes(q)) return false;
-                                        }
-                                        return true;
-                                    });
-                                    return (
                                     <Box>
                                         <Box
                                             onClick={() => setToolsLibraryExpanded(v => !v)}
@@ -229,12 +249,7 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                             <Button
                                                 variant="contained"
                                                 size="small"
-                                                onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    setEditingSkill(null);
-                                                    setSkillFormData({ name: '', description: '', type: 'tool', parameters: {}, code: '', systemPrompt: '' });
-                                                    setSkillDialogOpen(true);
-                                                }}
+                                                onClick={(e) => { e.stopPropagation(); newTool(); }}
                                             >
                                                 Create Tool
                                             </Button>
@@ -268,7 +283,6 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                                             ) : null
                                                         }}
                                                     />
-                                                    <MobileMore isMobile={isMobile} label="Filters">
                                                     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
                                                         <ToggleButtonGroup
                                                             value={toolsEnabledFilter}
@@ -316,13 +330,10 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                                             </Box>
                                                         )}
                                                     </Box>
-                                                    </MobileMore>
                                                 </Box>
 
                                                 {filteredTools.length === 0 ? (
                                                     <Alert severity="info">No tools match the current filters.</Alert>
-                                                ) : isMobile ? (
-                                                    <ToolList tools={filteredTools} originOf={toolOrigin} onToggle={toggleTool} onEdit={editTool} onDelete={handleDeleteSkill} />
                                                 ) : (
                                                     <Box sx={{ maxHeight: 600, overflow: 'auto', pr: 0.5 }}>
                                                         <Grid container spacing={1.5}>
@@ -394,24 +405,45 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                                         </Box>
                                         </Collapse>
                                     </Box>
-                                    );
-                                })()}
                             </CardContent>
                         </Card>
                     </Grid>
                 ))}
-            </Grid>
+            </Grid>}
         </AppsPanel>
+            {isMobile && (
+                <ToolLibrary
+                    open={toolsLibraryExpanded}
+                    onClose={() => setToolsLibraryExpanded(false)}
+                    total={skills.length}
+                    tools={filteredTools}
+                    query={toolsSearchQuery}
+                    setQuery={setToolsSearchQuery}
+                    filters={[
+                        { label: 'Status', value: toolsEnabledFilter, onChange: setToolsEnabledFilter, options: [['all', 'Any state'], ['enabled', 'On'], ['disabled', 'Off']] },
+                        {
+                            label: 'Made by', value: toolsOriginFilter, onChange: setToolsOriginFilter,
+                            options: [['all', 'Any origin'], ['default', `Built in (${originCounts.default || 0})`], ['user', `Made by a user (${originCounts.user || 0})`], ['model', `Made by a model (${originCounts.model || 0})`]],
+                        },
+                        toolTypes.length > 1 && { label: 'Type', value: toolsTypeFilter, onChange: setToolsTypeFilter, options: [['all', 'Any type'], ...toolTypes.map((t) => [t, t])] },
+                    ].filter(Boolean)}
+                    originOf={toolOrigin}
+                    onCreate={newTool}
+                    onToggle={toggleTool}
+                    onEdit={editTool}
+                    onDelete={handleDeleteSkill}
+                />
+            )}
             {/* Tool Dialog */}
-            <Dialog open={skillDialogOpen} onClose={() => { setSkillDialogOpen(false); setEditingSkill(null); }} maxWidth="md" fullWidth fullScreen={isMobile}>
-                <DialogTitle>{editingSkill ? 'Edit Tool' : 'Create Tool'}</DialogTitle>
+            <Dialog open={skillDialogOpen} onClose={closeToolDialog} maxWidth="md" fullWidth fullScreen={isMobile}>
+                <DialogHead onClose={closeToolDialog}>{editingSkill ? 'Edit Tool' : 'Create Tool'}</DialogHead>
                 <DialogContent>
                     <TextField
                         fullWidth
                         label="Name"
                         value={skillFormData.name}
                         onChange={(e) => setSkillFormData({ ...skillFormData, name: e.target.value })}
-                        sx={{ mt: 2, mb: 2 }}
+                        sx={{ mt: { xs: 0, md: 2 }, mb: 2 }}
                     />
                     <TextField
                         fullWidth
@@ -456,7 +488,7 @@ function AppsTab({ showSnackbar, fetchSkills, apps, handleAppStart, handleAppSto
                     />
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => { setSkillDialogOpen(false); setEditingSkill(null); }}>Cancel</Button>
+                    {!isMobile && <Button onClick={closeToolDialog}>Cancel</Button>}
                     <Button onClick={editingSkill ? handleUpdateSkill : handleCreateSkill} variant="contained">
                         {editingSkill ? 'Update' : 'Create'}
                     </Button>

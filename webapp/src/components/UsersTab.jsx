@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import UserDialog from './UserDialog';
 import UsersPanel from './UsersPanel';
+import ask from './shared/ask';
 import { useKept } from './shared/useKept';
 
 // Users tab: the list plus its invite / edit / reset-password dialog.
@@ -129,8 +130,9 @@ function UsersTab({ user, showSnackbar, isMobile }) {
         .catch(error => showSnackbar(error.message, 'error'));
     };
 
-    const handleDeleteUser = (userId) => {
-        if (!confirm('Are you sure you want to delete this user?')) return;
+    const handleDeleteUser = async (userId) => {
+        const user = users.find((u) => u.id === userId);
+        if (!await ask(`Delete the account of ${user?.username || user?.email || 'this user'}?`)) return;
         fetch(`/api/users/${userId}`, { method: 'DELETE' })
         .then(response => {
             if (!response.ok) return response.json().then(err => { throw new Error(err.error); });
