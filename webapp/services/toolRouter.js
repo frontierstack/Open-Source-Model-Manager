@@ -609,7 +609,20 @@ async function selectForTurn(opts) {
     return fresh;
 }
 
+/**
+ * The tools a text names by its intent. For a message sent during a turn: every
+ * tool added then makes the backend read the conversation again, so matches by
+ * meaning are left to find_tools.
+ */
+function intentTools(fullCatalog, text) {
+    const present = new Set((fullCatalog || []).map(d => d && d.function && d.function.name).filter(Boolean));
+    const out = new Set();
+    for (const [re, names] of INTENT_RULES) if (re.test(String(text || ''))) names.forEach(n => present.has(n) && out.add(n));
+    return [...out];
+}
+
 module.exports = {
+    intentTools,
     resolveProfile,
     selectForTurn,
     compactSchema,

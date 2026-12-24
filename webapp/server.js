@@ -405,6 +405,7 @@ const downloadState = require('./services/downloadState');
 const ggufInspect = require('./services/ggufInspect');
 const chatScope = require('./services/chatScope');
 const { listToStore } = require('./services/chatHistory');
+const steering = require('./services/steering');
 const ownToolsSvc = require('./services/ownTools');
 let ownTools = null;   // create_tool / update_tool, set where the native tools are registered
 const ngramOffload = require('./services/ngramOffload');
@@ -19439,7 +19440,8 @@ app.get('/api/conversations/:id/streaming', requireAuth, async (req, res) => {
         const job = activeStreamingJobs.get(id);
 
         if (!job || !mayAccessStreamingJob(req, job)) {
-            return res.json({ streaming: false });
+            const left = undeliveredSteers.get(id);
+            return res.json({ streaming: false, ...(left && mayAccessStreamingJob(req, left) ? { undelivered: left.items.map(publicSteer) } : {}) });
         }
 
         // Tool chips completed so far + calls in flight, so a client that
@@ -19448,20 +19450,25 @@ app.get('/api/conversations/:id/streaming', requireAuth, async (req, res) => {
         // The client polls at ~10 Hz, so the list (chips can carry image
         // thumbnails) rides along ONLY when its signature changed since the
         // signature the client last saw — the poll stays a few KB otherwise.
-        const chips = Array.isArray(job.toolChips) ? job.toolChips : [];
+        const view = job.turning || job;
+        const chips = Array.isArray(view.toolChips) ? view.toolChips : [];
         const running = job.runningToolCalls ? Array.from(job.runningToolCalls.values()) : [];
         const toolSig = `${chips.length}:${running.length}:${job.toolRev || 0}`;
         const toolsChanged = String(req.query.toolSig || '') !== toolSig;
         res.json({
             streaming: true,
-            content: job.content,
-            reasoning: job.reasoning || '',
+            content: view.content,
+            reasoning: view.reasoning || '',
             startTime: job.startTime,
             model: job.model,
             clientConnected: job.clientConnected,
             phase: job.phase || null,
             progress: job.progress || null,
             events: Array.isArray(job.events) ? job.events : [],
+            // A reply the user steered is stored in parts: `content` is the
+            // part being written, the ones before it are in the conversation.
+            part: view.part || 0,
+            steering: job.steering ? job.steering.list().map(publicSteer) : [],
             toolSig,
             ...(toolsChanged ? {
                 toolCalls: chips, runningToolCalls: running,
@@ -19522,6 +19529,99 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
         res.status(500).json({ error: 'Failed to cancel stream' });
     }
 });
+
+// ── Steering: a message for the reply that is running ───────────────────────
+// services/steering.js decides what it is; the turn's tool loop reads it (see
+// takeSteering in the chat stream). A message the turn could no longer read is
+// kept here until the chat sends it as a normal one.
+const undeliveredSteers = new Map(); // conversationId → { userId, memoryUserId, items, at }
+const STEER_MAX_WAITING = 20;
+const STEER_MAX_CHARS = 400000;
+// How long a sentence may take to end once a message changes the work.
+const STEER_SENTENCE_MS = Math.max(0, parseInt(process.env.STEER_SENTENCE_MS || '1500', 10) || 0);
+const publicSteer = (i) => ({ id: i.id, kind: i.kind, urgent: !!i.urgent, message: i.message, at: i.at });
+function closeSteering(job, conversationId) {
+    if (!job || !job.steering) return [];
+    const left = job.steering.close();
+    if (left.length && conversationId && !job.chatDeleted) {
+        for (const [k, v] of undeliveredSteers) if (Date.now() - v.at > 3600000) undeliveredSteers.delete(k);
+        undeliveredSteers.set(conversationId, { userId: job.userId, memoryUserId: job.memoryUserId, items: left, at: Date.now() });
+        console.log(`[Steering] ${left.length} message(s) came too late for the running reply in ${String(conversationId).slice(0, 8)}… — handed back`);
+    }
+    return left;
+}
+
+app.post('/api/conversations/:id/steer', requireAuth, (req, res) => {
+    const { id } = req.params;
+    if (!CONV_ID_RE.test(String(id || ''))) return res.status(400).json({ error: 'Invalid conversation id' });
+    if (!checkPermission(req.apiKeyData, 'query')) return res.status(403).json({ error: 'Query permission required' });
+    const body = req.body || {};
+    const m = body.message && typeof body.message === 'object' ? body.message : {};
+    const text = typeof m.content === 'string' ? m.content.trim() : '';
+    const attachments = Array.isArray(body.attachments) ? body.attachments.filter(a => a && typeof a === 'object').slice(0, 20) : [];
+    if (!text && !attachments.length) return res.status(400).json({ error: 'message.content is required' });
+    if (text.length > STEER_MAX_CHARS) return res.status(413).json({ error: 'The message is too long' });
+
+    const job = activeStreamingJobs.get(id);
+    if (!job || !mayAccessStreamingJob(req, job)) return res.status(409).json({ accepted: false, reason: 'no_running_reply', error: 'No reply is running in this chat.' });
+    if (!job.steering || !job.steering.isOpen()) return res.status(409).json({ accepted: false, reason: 'not_steerable', error: 'This reply cannot take a message any more.' });
+    if (job.steering.size() >= STEER_MAX_WAITING) return res.status(429).json({ accepted: false, reason: 'full', error: 'Too many messages are waiting already.' });
+
+    let freeSlots = 0;
+    try { freeSlots = (chatCapacity().models.find(x => x.name === job.model) || {}).free || 0; } catch (_) { /* none known */ }
+    let substantial = false;
+    try { substantial = leadHandoff.isSubstantialWork({ text, hasAttachments: attachments.length > 0 }).substantial; } catch (_) { /* a guess is enough */ }
+    const plan = steering.route({
+        text, hasFiles: attachments.length > 0, now: body.now === true,
+        previousText: job.ask || '', partialReply: job.content || job.earlier || '', freeSlots, substantial,
+    });
+    // `join`: the caller already decided that it belongs to this reply.
+    if (plan.route !== 'steer' && body.join !== true) return res.json({ accepted: false, route: plan.route, kind: plan.kind, reason: plan.why });
+
+    const message = {
+        ...m,
+        id: /^[\w-]{6,80}$/.test(String(m.id || '')) ? m.id : crypto.randomUUID(),
+        role: 'user', content: text, steer: true,
+        timestamp: typeof m.timestamp === 'string' ? m.timestamp : new Date().toISOString(),
+    };
+    const item = {
+        id: message.id, kind: plan.kind, urgent: plan.urgent, at: Date.now(), text,
+        modelText: typeof m.apiContent === 'string' && m.apiContent.trim() ? m.apiContent.slice(0, STEER_MAX_CHARS) : text,
+        message, attachments,
+    };
+    if (job.steering.list().some(x => x.id === item.id)) return res.json({ accepted: true, id: item.id, kind: item.kind, urgent: item.urgent });
+    if (!job.steering.add(item)) return res.status(409).json({ accepted: false, reason: 'not_steerable', error: 'This reply cannot take a message any more.' });
+    console.log(`[Steering] ${item.kind}${item.urgent ? ' (now)' : ''} for the running reply in ${String(id).slice(0, 8)}… (${text.length} chars${attachments.length ? `, ${attachments.length} file(s)` : ''}; ${plan.why})`);
+    res.json({ accepted: true, id: item.id, kind: item.kind, urgent: item.urgent });
+});
+
+// "Now": interrupt the reply for a message that is waiting.
+app.post('/api/conversations/:id/steer/:sid/now', requireAuth, (req, res) => {
+    const job = activeStreamingJobs.get(req.params.id);
+    if (!job || !job.steering || !mayAccessStreamingJob(req, job)) return res.status(409).json({ accepted: false, reason: 'no_running_reply' });
+    const item = job.steering.hurry(req.params.sid);
+    if (!item) return res.status(409).json({ accepted: false, reason: 'already_read' });
+    res.json({ accepted: true, id: item.id, kind: item.kind, urgent: true });
+});
+
+// Take a message back before it was read, or drop one that came too late.
+app.delete('/api/conversations/:id/steer/:sid', requireAuth, (req, res) => {
+    const { id, sid } = req.params;
+    const job = activeStreamingJobs.get(id);
+    let removed = null;
+    if (job && job.steering && mayAccessStreamingJob(req, job)) removed = job.steering.remove(sid);
+    const left = undeliveredSteers.get(id);
+    if (left && mayAccessStreamingJob(req, left)) {
+        const i = left.items.findIndex(x => x.id === sid);
+        if (i >= 0) removed = left.items.splice(i, 1)[0];
+        if (!left.items.length) undeliveredSteers.delete(id);
+    }
+    res.json({ removed: !!removed });
+});
+
+// What the model is told when the user wants a document.
+const documentRule = (formats) => `DELIVER THE DOCUMENT WITH create_report — ONE call with title, subtitle, \`markdown\` (the whole body) and format "${formats.length ? formats.join(',') : 'html'}". The server applies a professional design, draws the charts and hands over the file${formats.length > 1 ? 's' : ''}; you write only the content. Never write HTML, CSS or a Python script for a document, and do not preview or publish it afterwards.`;
+const DOCUMENT_BLOCKS_NOTE = 'In the markdown: start with two or three sentences that give the conclusion, then one ## section per topic; tables for comparisons; `> [!WARNING] text` (or NOTE, TIP, DANGER) for a callout; and these fenced blocks: ```kpis with lines `Label | Value | short note | good` (or bad, warn); ```chart with JSON like {"type":"bar","title":"…","data":[{"name":"A","value":3}]}; ```stages with lines `Step | what happened | critical`. Use a chart or key figures only where real numbers support them.';
 
 // Smart content optimizer - removes unnecessary whitespace to save tokens
 function optimizeContent(text, options = {}) {
@@ -21754,6 +21854,7 @@ const chatStreamHandler = async (req, res) => {
     } finally {
         modelBusyDec(busy.key);
         closeTurnTeam(req._turnJobs);
+        closeSteering(req._streamingJob, req.body && req.body.conversationId);
     }
 };
 
@@ -22358,8 +22459,13 @@ const chatStreamHandlerInner = async (req, res) => {
                 // reconnected bubble shows the same rich feed (chunking,
                 // map progress, synthesis) instead of a single stub line.
                 events: [seedEvent],
-                abortController: streamAbortController
+                abortController: streamAbortController,
+                // Messages the user sends while this reply runs (services/steering.js).
+                steering: inProcessReq ? null : steering.createInbox(),
+                ask: leadHandoff.cleanAsk(latestUserAskFromBody(req.body?.messages, req.body?.message)).slice(0, 4000),
+                part: 0,
             });
+            undeliveredSteers.delete(streamingConversationId);
         }
         // The client left (refresh, closed tab, dropped API call). A turn in a
         // saved conversation goes on in the background and is saved; without a
@@ -24191,6 +24297,23 @@ const chatStreamHandlerInner = async (req, res) => {
             }
         };
 
+        // --- Steering --------------------------------------------------------
+        // Messages the user sends while this reply runs (services/steering.js).
+        // The turn reads them at its next step, or is interrupted for them, and
+        // the reply is split around them: what was written so far, their
+        // message, and what follows. The model keeps its whole context.
+        const steerBox = (req._streamingJob && req._streamingJob.steering) || null;
+        const steerWaiting = () => !!steerBox && steerBox.size() > 0 && !instantTurn && !streamAbortController.signal.aborted;
+        const steerUrgent = () => steerWaiting() && steerBox.urgent();
+        let steerStopped = [];              // tool calls that were cut off for a message
+        let steerPhase = '';                // what the model was doing when it was cut off
+        let steeredAsk = '';                // what the user added since the turn began
+        let partIndex = 0;                  // the part of the reply being written
+        let partStartedAt = streamStartTime;
+        const earlierChips = [];            // tool calls of the parts already stored
+        let effortBeforeDocument = null;    // thinking level before a finished document switched it off
+        let finishedText = null;            // the text finishReplyText last went over
+
         // --- Native tool calling -------------------------------------------
         // Build the tool catalog once per user turn. Subsequent tool-call
         // rounds within this turn reuse the same catalog.
@@ -24405,6 +24528,7 @@ const chatStreamHandlerInner = async (req, res) => {
         // The request itself (identity for worker turns) — non-enumerable so a
         // stringified/logged ctx never drags the whole request along.
         Object.defineProperty(toolCtx, '_req', { value: req, enumerable: false });
+        Object.defineProperty(toolCtx, '_steerBox', { value: steerBox, enumerable: false });
         if (reportTemplate) {
             Object.defineProperty(toolCtx, '_reportTemplate', { value: reportTemplate, enumerable: false });
             // On disk too, where the instructions say it is.
@@ -24459,6 +24583,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // What is left is a closing line or a small edit: no reasoning pass
             // (measured: 40 s of looping thought over a four-line message).
             if (!requestedEffort && !disableThinking) {
+                effortBeforeDocument = effortBeforeDocument || effortDirectives;
                 effortDirectives = reasoningEffort.buildEffortDirectives({
                     effort: 'off', modelName: targetModel, backend: targetInstance.backend,
                     loadedThinkingOff: disableThinking, supportsNoThinkPrefix: modelSupportsNoThinkPrefix,
@@ -25097,9 +25222,9 @@ const chatStreamHandlerInner = async (req, res) => {
                     } else if (reportTemplate) {
                         L.push(`THE REPORT: deliver it with ONE create_report call — the user's own HTML template is already loaded and create_report fills it${reportTemplate.info.kind === 'data' ? ` from \`data\` (the ${reportTemplate.info.data.name} object in the instructions)` : ' from `markdown` (one ## section per template section) and `fields`'}. The design stays exactly as the user made it. Never type the template, any HTML or CSS, or a script that writes the file.${/\bpdf\b/i.test(userInstructionText) ? ' The instructions ask for a PDF too: format "html,pdf".' : ''}`);
                     } else if (wants) {
-                        L.push(`DELIVER THE DOCUMENT WITH create_report — ONE call with title, subtitle, \`markdown\` (the whole body) and format "${formats.length ? formats.join(',') : 'html'}". The server applies a professional design, draws the charts and hands over the file${formats.length > 1 ? 's' : ''}; you write only the content. Never write HTML, CSS or a Python script for a document, and do not preview or publish it afterwards.`);
+                        L.push(documentRule(formats));
                     }
-                    if ((wants || reportTemplate) && !exactTpl) L.push('In the markdown: start with two or three sentences that give the conclusion, then one ## section per topic; tables for comparisons; `> [!WARNING] text` (or NOTE, TIP, DANGER) for a callout; and these fenced blocks: ```kpis with lines `Label | Value | short note | good` (or bad, warn); ```chart with JSON like {"type":"bar","title":"…","data":[{"name":"A","value":3}]}; ```stages with lines `Step | what happened | critical`. Use a chart or key figures only where real numbers support them.');
+                    if ((wants || reportTemplate) && !exactTpl) L.push(DOCUMENT_BLOCKS_NOTE);
                     const note = `[SYSTEM: ${L.join('\n')}]\n\n`;
                     const um = chatMessages[latestUserMsgIdx];
                     if (typeof um.content === 'string') um.content = note + um.content;
@@ -25515,7 +25640,7 @@ const chatStreamHandlerInner = async (req, res) => {
                 followUpInFlight = true;
                 const leadSteps = leadStepLog.length
                     ? leadStepLog.map(st => `${st.tool}(${st.target})${st.purpose ? `: ${st.purpose}` : ''}`)
-                    : persistedToolChips
+                    : [...earlierChips, ...persistedToolChips]
                         .filter(c => c && c.label && !['first_pass', 'ask_assistant', 'await_assistant'].includes(c.label))
                         .map(c => `${c.label}${c.purpose ? `: ${c.purpose}` : ''}`);
                 const jobsForPrompt = all.map(j => ({ name: j.name, task: j.task, status: j.status, answer: j.result && j.result.answer }));
@@ -25699,7 +25824,7 @@ const chatStreamHandlerInner = async (req, res) => {
                 if (listing.total > real.length) inventory.push(`…and ${listing.total - real.length} more files`);
                 const assistant = toolCtx.assistantModel;
                 const lead = targetModel;
-                const leadSteps = persistedToolChips
+                const leadSteps = [...earlierChips, ...persistedToolChips]
                     .filter(c => c && c.label && !['first_pass', 'ask_assistant', 'await_assistant'].includes(c.label))
                     .map(c => `${c.label}${c.purpose ? `: ${c.purpose}` : ''}`);
                 const t0 = Date.now();
@@ -26145,7 +26270,7 @@ const chatStreamHandlerInner = async (req, res) => {
                         recordHandoffFrame(agentsFrame);
                         updateJobPhase('waiting');
                         if (clientConnected) { try { res.write(`data: ${JSON.stringify(agentsFrame)}\n\n`); if (res.flush) res.flush(); } catch (_) { clientConnected = false; } }
-                        try { await awaitJobsWindow(mine, { windowMs: swarmSplit ? 45000 : 25000, afterFirstMs: swarmSplit ? 45000 : 25000, maxMs: swarmSplit ? 150000 : 110000, isClosed: () => streamAbortController.signal.aborted }); } finally { await laneBack(); }
+                        try { await awaitJobsWindow(mine, { windowMs: swarmSplit ? 45000 : 25000, afterFirstMs: swarmSplit ? 45000 : 25000, maxMs: swarmSplit ? 150000 : 110000, isClosed: () => streamAbortController.signal.aborted || steerUrgent(), wake: steerBox && steerBox.whenUrgent }); } finally { await laneBack(); }
                         toolCtx._deliverFirst = true;
                         // Its agents did the looking and checking; putting finished
                         // reports together needs light thinking (measured: 133 s
@@ -26477,7 +26602,8 @@ const chatStreamHandlerInner = async (req, res) => {
             const remaining = (toolCatalog || [])
                 .map(d => d?.function?.name)
                 .filter(n => n && !blockedToolNames.has(n));
-            const askedFor = String(latestUserText || '').replace(/^\/no_think\s*/i, '').trim().slice(0, 400);
+            const asked = String(latestUserText || '').replace(/^\/no_think\s*/i, '').trim();
+            const askedFor = steeredAsk && !asked.startsWith(steeredAsk.slice(0, 40)) ? `${asked.slice(0, 260)} … and since then: ${steeredAsk.slice(-300)}` : asked.slice(0, 400);
             const single = offenders.length === 1;
             // A stagnation checkpoint disables nothing (the tools work; the
             // approach does not) — it only restates the task.
@@ -26759,11 +26885,20 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             let loopSentinel = 'reasoning_loop';
             const roundAbortController = new AbortController();
             let loopDetectedThisRound = false;
+            // A waiting message ends the round early when it changes the work;
+            // the round then resolves 'steered' and the loop hands it over.
+            const roundStartedAt = Date.now();
+            let steerCutFrom = -1;     // cut at the end of the sentence that was open here
+            let steerTimer = null;
+            let considerSteering = () => {};
+            const unwatchSteering = options.steerable && steerBox ? steerBox.on(() => considerSteering()) : () => {};
             const onTurnAbort = () => { try { roundAbortController.abort(); } catch (_) {} };
             if (streamAbortController.signal.aborted) roundAbortController.abort();
             else streamAbortController.signal.addEventListener('abort', onTurnAbort, { once: true });
             const cleanupTurnAbortForward = () => {
                 try { streamAbortController.signal.removeEventListener('abort', onTurnAbort); } catch (_) {}
+                clearTimeout(steerTimer);
+                unwatchSteering();
             };
             return new Promise(async (resolve, reject) => {
                 let lastFinishReason = 'stop';
@@ -26778,6 +26913,43 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     cleanupTurnAbortForward();
                     if (isResolve) resolve(value); else reject(value);
                 };
+                const roundPhase = () => (accumulatedToolCalls.length || textualToolCallExtractor.pending() ? 'call'
+                    : fullResponse.length > roundContentStart ? 'text'
+                    : fullReasoning.length > roundReasoningStart ? 'thinking' : 'reading');
+                // end: where this round's text is cut. What came after it, and the
+                // few characters the tool-call extractor holds back, is dropped.
+                const cutForSteering = (end = -1) => {
+                    if (settled || loopDetectedThisRound) return;
+                    loopDetectedThisRound = true;
+                    loopSentinel = 'steered';
+                    steerPhase = roundPhase();
+                    const pendingCall = textualToolCallExtractor.pending();
+                    steerStopped = accumulatedToolCalls.map(c => c && c.function && c.function.name).filter(Boolean);
+                    if (pendingCall) steerStopped.push((pendingCall.match(/"name"\s*:\s*"([\w.-]+)"/) || pendingCall.match(/<function=([\w.-]+)>/) || [])[1] || 'tool');
+                    else if (end < 0 && !steerStopped.length) fullResponse += textualToolCallExtractor.flush().passthrough || '';
+                    if (end >= 0) fullResponse = fullResponse.slice(0, roundContentStart + end);
+                    accumulatedToolCalls.length = 0;
+                    roundAbortController.abort();
+                    settle(true, loopSentinel);
+                };
+                considerSteering = () => {
+                    if (settled || loopDetectedThisRound || !steerWaiting() || (holdClientContent && !steerUrgent())) return;
+                    const now = { phase: roundPhase(), shown: !!fullResponse.trim() || persistedToolChips.length > 0, roundMs: Date.now() - roundStartedAt };
+                    const rules = steerBox.list().map(i => steering.cutRule({ kind: i.kind, urgent: i.urgent, ...now }));
+                    if (rules.includes('now')) { cutForSteering(); return; }
+                    if (!rules.includes('sentence') || steerCutFrom >= 0) return;
+                    steerCutFrom = fullResponse.length - roundContentStart;
+                    steerTimer = setTimeout(() => cutForSteering(), STEER_SENTENCE_MS);
+                    cutAtSentence();
+                };
+                const cutAtSentence = () => {
+                    if (accumulatedToolCalls.length) { cutForSteering(); return true; }
+                    const end = steering.sentenceEnd(fullResponse.slice(roundContentStart), steerCutFrom);
+                    if (end >= 0) cutForSteering(end);
+                    return end >= 0;
+                };
+                if (options.steerable) considerSteering();   // it may have arrived a moment ago
+                if (settled) return;
                 const abortForToolArgsLoop = (hit) => {
                     loopDetectedThisRound = true;
                     loopSentinel = 'tool_args_loop';
@@ -27353,6 +27525,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                             }
                                         }
 
+                                        if (steerCutFrom >= 0 && cutAtSentence()) return;
+
                                         if (parsed.usage) {
                                             promptTokens = parsed.usage.prompt_tokens || 0;
                                             completionTokens = parsed.usage.completion_tokens || 0;
@@ -27791,6 +27965,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             let assistantDrains = 0;
             // Set while the lead answers a drain with edits to its draft.
             let pendingRevision = null;
+            // The conversation with the draft and the results, before the
+            // request to revise (see dropRevision).
+            let revisionBaseMessages = null;
             // The next round is a revision of the finished draft: text only.
             // With tools still callable the lead went back to work instead
             // (measured on a script turn: run_python, search_replace ×3 and a
@@ -27898,7 +28075,198 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 const first = deliverAssistantResults();
                 if (first) currentMessages = [...currentMessages, first];
             }
+            // A message for the running reply is a new request, as far as the
+            // one-shot nets and the loop guards are concerned: "run it again"
+            // is no loop, and at least half the usual steps are left for it.
+            const freshNets = () => {
+                falseCompletionRetried = deadLinkRetried = abandonedResearchRetried = announcedActionRetried = false;
+                redoNoWorkRetried = true;   // it asks for the redo of the first message only
+                unbackedClaimRetries = templateRetries = reasoningLoopRetries = assistantDrains = continuationCount = 0;
+                assistantRevising = false;
+                toolCallRound = Math.min(toolCallRound, Math.floor(roundCap / 2));
+                toolCallHistory.length = 0;
+                blockedToolNames.clear();
+                loopNudgeByTool.clear();
+                loopNudgeCount = loopCheckpointsUsed = deadRoundStreak = ctxSaturatedStreak = 0;
+                pendingLoopCheckpoint = null;
+                progressLedger.reset();
+                narrationTracker.resetStreak();
+                redundancyWindowSeq = historySeq;
+            };
+            // The lead is silently revising the answer on screen with late
+            // results: the answer stays as it is, the revision is dropped.
+            const dropRevision = () => {
+                if (!holdClientContent && !pendingRevision && !revisionNoTools) return;
+                if (heldJobContent != null) fullResponse = heldJobContent;
+                if (revisionBaseMessages) currentMessages = revisionBaseMessages;
+                holdClientContent = revisionNoTools = false;
+                heldJobContent = pendingRevision = null;
+                heldAnswerStart = -1;
+            };
+            const chipStillOpen = (c) => c.status === 'running' || (c.label === 'ask_assistant' && !!toolCtx._assistantJobs
+                && [...toolCtx._assistantJobs.values()].some(j => j.chipId && j.chipId === c.toolCallId && assistantQueue.isPending(j)));
+            /**
+             * Read what the user sent meanwhile. The reply so far and their
+             * message are stored, a new part starts, and the messages that hand
+             * it to the model are returned (none when it was taken back).
+             * where: steps | cut | thinking | answered (services/steering.js)
+             */
+            const takeSteering = async (where, { roundText = '', stopped = [] } = {}) => {
+                if (where === 'answered') await finishReplyText();
+                const items = steerBox.take();
+                if (!items.length) return [];
+                const kinds = items.map(i => i.kind);
+                const newDirection = kinds.includes('redirect');
+                const team = toolCtx._assistantJobs;
+                if (newDirection && team) {
+                    // The agents were working on the old plan.
+                    if (team._queue) team._queue.cancelPending('the user changed direction');
+                    if (team._board) for (const t of team._board.activeTasks()) team._board.dropTask(t.id, { why: 'the user changed direction' });
+                    pendingDiscoveries.length = 0;
+                    await new Promise(r => setImmediate(r));   // their tool call is closed with them
+                }
+
+                const files = [];
+                for (const it of items) {
+                    if (!it.attachments.length) continue;
+                    try {
+                        const r = await materializeAttachmentsToWorkspace(req.userId ?? null, userId, streamingConversationId, it.attachments);
+                        const images = new Set(it.attachments.filter(a => a.type === 'image').map(a => sanitizeUploadName(a.filename)));
+                        for (const n of r.filesWritten || []) files.push({ path: `/workspace/uploads/${n}`, image: images.has(n) });
+                    } catch (e) { console.warn('[Steering] attached files could not be stored:', e.message); }
+                }
+
+                // From here to the frame nothing may wait: other work of this
+                // turn writes to the same list of tool calls.
+                const now = Date.now();
+                const job = activeStreamingJobs.get(streamingConversationId);
+                // Before the first step there is no reply yet, only what the
+                // server prepared for it (a brief, a cloned repo): that stays.
+                const early = !partIndex && toolCallRound === 0 && !fullResponse.trim();
+                const going = persistedToolChips.filter(c => early || chipStillOpen(c));
+                const done = persistedToolChips.filter(c => !going.includes(c));
+                const text = where === 'cut' ? fullResponse.slice(0, fullResponse.length - roundText.length) + steering.tidyCut(roundText) : fullResponse;
+                const reply = (text.trim() || done.length) ? {
+                    id: crypto.randomUUID(),
+                    role: 'assistant',
+                    content: text.trim() ? text : '',
+                    reasoning: fullReasoning || undefined,
+                    timestamp: new Date(now).toISOString(),
+                    responseTime: now - partStartedAt,
+                    tokenCount: completionTokens || undefined,
+                    toolCalls: done.length ? done : undefined,
+                    reasoningEffort: effortActive ? effortDirectives.effort : undefined,
+                    answeredBy: pairedTurn ? targetModel : undefined,
+                    assistedBy: (handoff.engaged && handoff.primary) ? handoff.primary : undefined,
+                    backgroundCompleted: !clientConnected,
+                    // The reply went on after the user's next message.
+                    steered: where === 'answered' ? undefined : true,
+                } : null;
+                decorateChips(done);
+                const at = early ? 'start' : where;
+                // A page that follows by polling keeps seeing the old part
+                // until the new state is stored.
+                if (job) job.turning = { content: job.content, reasoning: job.reasoning, toolChips: persistedToolChips.slice(), part: partIndex };
+                persistedToolChips.splice(0, persistedToolChips.length, ...going);
+                for (const c of going) c.contentOffset = 0;
+                earlierChips.push(...done);
+                fullResponse = '';
+                fullReasoning = '';
+                completionTokens = 0;
+                lastToolContentOffset = 0;
+                finishedText = null;
+                partIndex += 1;
+                partStartedAt = now;
+                const added = items.map(i => i.text).filter(Boolean).join('\n\n');
+                if (job) {
+                    job.content = ''; job.reasoning = ''; job.startTime = now;
+                    job.earlier = text.slice(-4000);
+                    job.ask = `${job.ask || ''}\n${added}`.slice(-4000);
+                }
+                if (clientConnected && !res.writableEnded) {
+                    // The browser has the attached files itself.
+                    const light = ({ attachments, ...m }) => ({ ...m, ...(Array.isArray(attachments) ? { attachments: attachments.map(({ dataUrl, content, sheets, ...a }) => a) } : {}) });
+                    try {
+                        res.write(`data: ${JSON.stringify({
+                            type: 'steer', part: partIndex,
+                            reply: reply && { id: reply.id, content: reply.content, timestamp: reply.timestamp, responseTime: reply.responseTime, steered: reply.steered },
+                            messages: items.map(i => light(i.message)),
+                            keep: going.map(c => c.toolCallId).filter(Boolean),
+                        })}\n\n`);
+                        if (res.flush) res.flush();
+                    } catch (_) { clientConnected = false; }
+                }
+
+                try {
+                    const stored = await loadConversationMessages(userId, streamingConversationId);
+                    const known = new Set(stored.map(m => m && m.id).filter(Boolean));
+                    stored.push(...[reply, ...items.map(i => i.message)].filter(m => m && !known.has(m.id)));
+                    await saveConversationMessages(userId, streamingConversationId, stored, { memoryUserId: chatMemId, turn: req._streamingJob });
+                } catch (e) { console.error('[Steering] storing the reply so far failed:', e.message); }
+                if (job) { job.turning = null; job.part = partIndex; job.toolRev = (job.toolRev || 0) + 1; }
+
+                // The rest of the turn works for the request as it is now.
+                const before = leadHandoff.cleanAsk(latestUserText || '');
+                latestUserText = newDirection && added ? `${added}\n\n(Before that they had asked: ${before.slice(0, 800)})` : `${latestUserText}\n\n${added}`.trim();
+                toolCtx.latestUserText = latestUserText;
+                steeredAsk = `${steeredAsk}\n\n${added}`.trim();
+                priorAnswerAsk = leadHandoff.cleanAsk(added).slice(0, 600) || priorAnswerAsk;
+                if (toolCtx._handoffGoal) {
+                    toolCtx._handoffGoal = {
+                        ...toolCtx._handoffGoal,
+                        userText: newDirection ? latestUserText.slice(0, 1500) : `${toolCtx._handoffGoal.userText || ''}\n\nAdded by the user meanwhile: ${added.slice(0, 800)}`,
+                        ...(newDirection ? { plan: [] } : {}),
+                    };
+                }
+                for (const id of chatScope.archiveIdsIn(items.map(i => ({ content: i.modelText })))) req._archiveIds.add(id);
+                if (toolCtx._deliveredFiles) {
+                    // The document is no longer the end of the work.
+                    toolCtx._deliveredFiles = null;
+                    if (effortBeforeDocument) { effortDirectives = effortBeforeDocument; effortActive = !!effortDirectives.effort; }
+                }
+                toolCtx._leadHasReports = false;
+                freshNets();
+
+                // What the model reads: their words, then how to take them.
+                const room = Math.max(4000, Math.min(60000, Math.floor(contextSize * 0.2 * 3)));
+                const onDisk = new Map(files.map(f => [path.basename(f.path), f.path]));
+                const words = items.map(i => ({
+                    ...i,
+                    text: steering.fitText(inlineTables.condense(i.modelText || i.text, { fileExists: (n) => onDisk.get(sanitizeUploadName(n)) || null }).text, room),
+                }));
+                const notes = [];
+                if (files.length) notes.push(`The attached file${files.length === 1 ? ' is' : 's are'} at ${files.map(f => f.path).join(', ')}.${files.some(f => f.image) ? ' You cannot see pictures; ocr_image reads the text in one.' : ''}`);
+                const forced = new Set(toolRouter.intentTools(fullToolCatalog, added));
+                if (files.some(f => f.image)) forced.add('ocr_image');
+                if (fullByName && fullByName.has('create_report') && reportBuilder.wantsDocument(added)) {
+                    toolCtx._docAsk = `${toolCtx._docAsk || ''}\n${added}`;
+                    forced.add('create_report');
+                    if (!toolCtx._docAsked && !promptTpl) notes.push(`${documentRule(reportBuilder.wantedFormats(added))}\n${DOCUMENT_BLOCKS_NOTE}`);
+                    toolCtx._docAsked = true;
+                }
+                if (userInstructionText) notes.push(`The user's standing instructions still apply, except where this message changes them:\n${condensePersonaForRestate(userInstructionText, 1800)}`);
+                const message = steering.modelMessage(words, { where: at, stopped }) + notes.map(n => `\n\n[SYSTEM: ${n}]`).join('');
+                // Tools the message asks for are offered from the next step on.
+                if (toolCtx._forcedToolNames) for (const n of forced) toolCtx._forcedToolNames.add(n);
+                updateJobPhase('generating');
+                console.log(`[Steering] read ${items.length} message(s) (${kinds.join(', ')}) ${at}${stopped.length ? `, stopped ${stopped.join(', ')}` : ''} — part ${partIndex} closed with ${text.length} chars and ${done.length} tool call(s), ${going.length} still running`);
+                logChatActivity(`Steering: the user's message joined the running reply${newDirection ? ' and changed its direction' : ''}`);
+                return [
+                    ...(roundText.trim() ? [{ role: 'assistant', content: roundText }] : []),
+                    { role: 'user', content: message },
+                ];
+            };
+
             while (toolCallRound <= roundCap) {
+                // A message that arrived during the last step. While the lead
+                // merges late results into its answer, only an urgent one.
+                const revising = holdClientContent || !!pendingRevision || revisionNoTools;
+                if (steerWaiting() && (steerUrgent() || !revising)) {
+                    dropRevision();
+                    const stopped = steerStopped;
+                    steerStopped = [];
+                    currentMessages = [...currentMessages, ...(await takeSteering(revising ? 'answered' : 'steps', { stopped }))];
+                } else steerStopped = [];
                 // A bounded delegated turn (a background job) on its last
                 // allowed round, or past its soft deadline, is asked for its
                 // report IN the round — tools stay in the request. Forced
@@ -28162,7 +28530,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // report round once ran 2,048 tokens to finish=length for a job
                 // that was only checking one detail.
                 const reportRound = !!(finalReportAsked && req.delegate);
-                finishReason = await streamOneRequest(currentMessages, reportRound ? Math.min(roundMaxTokens, (req.delegate && req.delegate.docSection) ? Math.round(JOB_REPORT_MAX_TOKENS * 1.7) : JOB_REPORT_MAX_TOKENS) : roundMaxTokens, { priorAnswerGuard: true, noToolCalls: textOnlyRound });
+                finishReason = await streamOneRequest(currentMessages, reportRound ? Math.min(roundMaxTokens, (req.delegate && req.delegate.docSection) ? Math.round(JOB_REPORT_MAX_TOKENS * 1.7) : JOB_REPORT_MAX_TOKENS) : roundMaxTokens, { priorAnswerGuard: true, noToolCalls: textOnlyRound, steerable: true });
                 // A report / revision round cannot dispatch: a tool call that
                 // still came back (a textual <tool_call> the extractor caught)
                 // is dropped, and an empty report falls through to forced
@@ -28370,7 +28738,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 const maxUserMsgChars = Math.min(800, Math.floor(contextSize * 0.3));
                 let userMsgContent = '';
                 if (lastUserMsg) {
-                    const content = typeof lastUserMsg.content === 'string' ? lastUserMsg.content : '';
+                    const asked = typeof lastUserMsg.content === 'string' ? lastUserMsg.content : '';
+                    const content = steeredAsk ? `${leadHandoff.cleanAsk(asked).slice(0, 300)}\n\n${steeredAsk}` : asked;
                     userMsgContent = content.length > maxUserMsgChars
                         ? content.substring(0, maxUserMsgChars) + '\n[...original content truncated for continuation...]'
                         : content;
@@ -28409,7 +28778,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 );
 
                 try {
-                    finishReason = await streamOneRequest(continuationMessages, continuationMaxTokens);
+                    finishReason = await streamOneRequest(continuationMessages, continuationMaxTokens, { steerable: true });
                 } catch (contErr) {
                     // Continuation failed (e.g., 400 from model) - stop gracefully instead of crashing
                     console.error(`[Chat Stream] Auto-continuation ${continuationCount} failed:`, contErr.message);
@@ -28419,6 +28788,25 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
 
             if (continuationCount > 0) {
                 console.log(`[Chat Stream] Auto-continuation complete after ${continuationCount} continuation(s), total ${fullResponse.length} chars`);
+            }
+            // The round ended early for a message of the user. What it had
+            // written stays; a call it was writing never ran.
+            if (finishReason === 'steered') {
+                if (streamAbortController.signal.aborted) break;
+                const stopped = steerStopped;
+                steerStopped = [];
+                const hidden = holdClientContent;
+                const written = hidden ? '' : fullResponse.slice(roundStart);
+                dropRevision();
+                const added = await takeSteering(
+                    hidden ? 'answered' : written.trim() ? 'cut' : steerPhase === 'thinking' ? 'thinking' : 'steps',
+                    { roundText: written, stopped },
+                );
+                // Taken back at the last moment: carry on where the text stopped.
+                if (!added.length && written.trim()) added.push({ role: 'assistant', content: written },
+                    { role: 'system', content: 'Your text stopped where it is above. Continue directly from there without repeating any of it.' });
+                currentMessages = [...currentMessages, ...added];
+                continue;
             }
             if (finishReason === 'content_loop') {
                 // A CONTINUATION (not the main round — that case is handled
@@ -29289,13 +29677,34 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     // How far the round's calls have got (for webStragglerRace).
                     const roundState = { total: perCall.filter(pc => pc && pc.call && !pc.nudge).length, settled: 0, lastAt: Date.now() };
                     toolCtx._roundState = roundState;
+                    // A message that changes the direction does not wait for the
+                    // tools: their processes are stopped and the round ends.
+                    const steerNow = steerBox && !instantTurn ? steerBox.whenUrgent() : null;
+                    const roundStop = new AbortController();
+                    if (steerNow) {
+                        toolCtx.abortSignal = AbortSignal.any([streamAbortController.signal, roundStop.signal]);
+                        steerNow.promise.then(() => roundStop.abort());
+                    }
+                    const stoppedCall = (call, ran) => {
+                        steerStopped.push(call.function.name);
+                        return markRefusal({
+                            tool_call_id: call.id,
+                            role: 'tool',
+                            name: call.function.name,
+                            content: JSON.stringify({ success: false, error: 'Stopped for a message of the user', message: ran
+                                ? 'STOPPED: the user sent a message that changes the work while this call was running. It may have done part of its work; its result is unknown. Never state or guess what it returned.'
+                                : 'NOT RUN: the user sent a message that changes the work before this call started.' }),
+                        }, 'stopped');
+                    };
                     const dispatched = await runDispatchPool(perCall, TOOL_PARALLELISM, async (pc) => {
                         const r = await dispatchOne(pc);
                         if (pc && pc.call && !pc.nudge) { roundState.settled += 1; roundState.lastAt = Date.now(); }
                         if (roundOthersLeft > 0 && roundOthers.includes(pc) && --roundOthersLeft === 0) toolCtx._roundOthersDone = true;
                         return r;
                     });
+                    if (steerNow) { steerNow.cancel(); toolCtx.abortSignal = streamAbortController.signal; }
                     async function dispatchOne({ call, nudge }) {
+                        if (steerUrgent()) return stoppedCall(call, false);
                         // Quarantine is checked BEFORE the per-call nudge (the
                         // tally loop above already nulls the nudge for a blocked
                         // tool; this keeps the pool self-consistent).
@@ -29364,7 +29773,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                     if (src && toolCtx._deliveredFiles.has(src)) return Promise.resolve({ tool_call_id: call.id, role: 'tool', name: 'make_downloadable', content: JSON.stringify({ success: true, filename: src, alreadyDelivered: true, note: 'create_report already gave the user this file as a download. Nothing more to do: write your closing message.' }) });
                                 }
                                 return chatTools.executeToolCall(call, /^(delegate|ask_assistant|await_assistant|browser_agent)$/.test(call.function.name)
-                                ? Object.assign(Object.create(toolCtx), { _toolCallId: call.id })
+                                ? Object.assign(Object.create(toolCtx), { _toolCallId: call.id },
+                                    // Jobs outlive the round that started them.
+                                    call.function.name === 'ask_assistant' ? { abortSignal: streamAbortController.signal } : null)
                                 : toolCtx);
                             };
                             // Shared reads across the team: an identical
@@ -29414,6 +29825,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                         }, waitMs);
                                     }),
                                 ]).finally(() => clearTimeout(cutTimer));
+                            }
+                            // Handing work over and collecting reports end on
+                            // their own (await_assistant sees the message).
+                            if (steerNow && !/^(?:ask|await)_assistant$/.test(call.function.name)) {
+                                p = Promise.race([p, steerNow.promise.then(() => stoppedCall(call, true))]);
                             }
                             { const t0 = Date.now(); p = p.then((r) => { callDurations.set(call.id, Date.now() - t0); return r; }); }
                             dispatchCache.set(k, p);
@@ -29946,10 +30362,10 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                     nudgeKind: guardNudge && guardNudge.error,
                                 });
                                 if (toolCallHistory.length > 60) toolCallHistory.shift();
-                            } else {
+                            } else if (refusalKind !== 'stopped') {
                                 loopNudgeCount++;
                             }
-                            progressLedger.noteRefused(kName);
+                            if (refusalKind !== 'stopped') progressLedger.noteRefused(kName);
                         }
                         toolResultMessages.push(resultMsg);
                         // Bound large-edit truncation loops (see truncatedTargetCounts
@@ -30127,7 +30543,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     // checkpoint decided here rides in this round's messages.
                     {
                         const refusedThisRound = perCall.filter((pc, i) =>
-                            pc.nudge || (dispatched[i] && dispatched[i]._refusal)).length;
+                            pc.nudge || (dispatched[i] && dispatched[i]._refusal && dispatched[i]._refusal !== 'stopped')).length;
                         deadRoundStreak = refusedThisRound === perCall.length ? deadRoundStreak + 1 : 0;
                         // Narration stagnation advisory: rides on the round's
                         // first tool result (non-blocking — the calls ran).
@@ -30629,7 +31045,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     try {
                         const ranNames = [...new Set([
                             ...toolCallHistory.filter(e => e && !e.nudge).map(e => e.toolName),
-                            ...persistedToolChips.filter(c => c && c.status !== 'failed' && !c.refusal).map(c => c.label || c.name),
+                            ...[...earlierChips, ...persistedToolChips].filter(c => c && c.status !== 'failed' && !c.refusal).map(c => c.label || c.name),
                         ].filter(Boolean))];
                         let wsDir = null;
                         try { const ws = await require('./services/sandboxRunner').ensureWorkspace(toolCtx.userId, toolCtx.conversationId, toolCtx.workspaceBucket); wsDir = ws && ws.localInContainer; } catch (_) { wsDir = null; }
@@ -30799,7 +31215,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // /workspace/artifacts/x.mp4)"). Drop it once and ask for the
                 // file or a plain report of the failure.
                 if (!deadLinkRetried && !req.delegate && !assistantRevising && !holdClientContent) {
-                    const dead = answerHygiene.findUndeliveredFileLinks(fullResponse.slice(roundStart), persistedToolChips);
+                    const dead = answerHygiene.findUndeliveredFileLinks(fullResponse.slice(roundStart), [...earlierChips, ...persistedToolChips]);
                     if (dead.length) {
                         deadLinkRetried = true;
                         const dropped = fullResponse.length - roundStart;
@@ -30889,17 +31305,22 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             console.log(`[Chat Stream] Hand-off: lead finished first — waiting up to ${Math.round(ASSISTANT_DRAIN_MS / 1000)}s for ${pending.length} background job(s): ${names}`);
                             logChatActivity(`Two models: waiting for ${pending.length} background job(s) still running on ${toolCtx.assistantModel || handoff.primary || 'the assistant'} — ${names}`);
                             updateJobPhase('waiting');
+                            const steerNow = steerBox ? steerBox.whenPressing() : null;
                             const waited = await Promise.race([
                                 Promise.all(pending.map(j => j.promise).filter(Boolean)).then(() => true),
+                                ...(steerNow ? [steerNow.promise.then(() => 'steered')] : []),
                                 // With the document delivered, a late result can only
                                 // change the closing message: wait less for it.
                                 new Promise(resolve => setTimeout(() => resolve(false), toolCtx._deliveredFiles ? Math.min(25000, ASSISTANT_DRAIN_MS) : ASSISTANT_DRAIN_MS)),
                             ]);
+                            if (steerNow) steerNow.cancel();
                             if (!waited) console.warn('[Chat Stream] Hand-off: drain timed out — answering with what landed');
                         } else {
                             console.log(`[Chat Stream] Hand-off: ${undelivered.length} finished job(s) landed after the last delivery — folding them in before the answer`);
                         }
-                        const drained = deliverAssistantResults();
+                        // A message that is more than an addition comes first; the
+                        // results reach the model with its next step.
+                        const drained = steerWaiting() && steerBox.pressing() ? null : deliverAssistantResults();
                         assistantDraining = false;
                         if (drained) {
                             assistantRevising = true;
@@ -30918,6 +31339,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // rewrite stays as the fallback.
                             const useEdits = HANDOFF_REVISION_MODE === 'edits' && draft.trim().length >= 200;
                             pendingRevision = useEdits ? { draft, base: revisionBase, startedAt: Date.now() } : null;
+                            revisionBaseMessages = revisionBase;
                             revisionNoTools = true;
                             currentMessages = [
                                 ...revisionBase,
@@ -30960,9 +31382,21 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // give it a moment so the file is final when the turn ends.
                 if (toolCtx._reportReview && !streamAbortController.signal.aborted) await Promise.race([toolCtx._reportReview, new Promise(r => setTimeout(r, SWARM_REVIEW_MS + 2000))]);
 
+                // The answer is written, and the user has added something
+                // meanwhile: the same turn goes on with it.
+                if (steerWaiting()) {
+                    const written = fullResponse.slice(roundStart);
+                    releaseHeldContent();
+                    const added = await takeSteering('answered', { roundText: written });
+                    if (added.length) { currentMessages = [...currentMessages, ...added]; continue; }
+                }
+
                 // Normal end — no tool calls. Exit outer loop.
                 break;
             } // end tool-call outer loop
+            // Whatever still waits, and whatever comes from here on, is sent
+            // as a normal message once this reply is done.
+            closeSteering(req._streamingJob, streamingConversationId);
 
             if (contentLoopTruncated) {
                 // The answer was cut where it started repeating and the model
@@ -31545,146 +31979,198 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             try { closeHandoffChip(ctxHandoff.chip, { purpose: 'Working notes were not needed — the answer was ready first', result: { skipped: true } }); } catch (_) { /* chip only */ }
             ctxHandoff = null;
         }
-        // An answer that stops inside a hash, key or id gets the rest of it from
-        // the tool's own output (answerHygiene.completeCutValue).
-        if (!streamAbortController.signal.aborted && fullResponse) {
-            try {
-                const cut = answerHygiene.completeCutValue(fullResponse.slice(Math.max(0, Math.min(lastToolContentOffset, fullResponse.length))), [...turnValueSources, latestUserText]);
-                if (cut) {
-                    fullResponse = fullResponse.replace(/\s+$/, '') + cut.append;
-                    console.log(`[Chat Stream] The answer stopped inside a ${cut.value.length}-character value; added its last ${cut.append.replace(/[`\n]/g, '').length} characters from the tool result`);
-                    if (streamingConversationId) {
-                        const job = activeStreamingJobs.get(streamingConversationId);
-                        if (job) job.content = fullResponse;
-                    }
-                    if (clientConnected && !res.writableEnded) {
-                        try { res.write(`data: ${JSON.stringify({ token: cut.append, choices: [{ delta: { content: cut.append }, index: 0 }] })}\n\n`); } catch (_) { clientConnected = false; }
-                    }
-                }
-            } catch (e) { console.warn('[Chat Stream] cut-value check skipped:', e.message); }
-        }
-        // Only the ANSWER is reviewed and polished — the narration before the
-        // last tool call is the model's own working notes, and rewriting them
-        // changed text the user had already read past.
-        let answerStart = Math.max(0, Math.min(lastToolContentOffset, fullResponse.length));
-        // Repeated text goes before the reply is final: a status paragraph
-        // written again and again across rounds, and an answer written more
-        // than once (the last version is kept). The tool calls' positions in
-        // the text move with it (answerHygiene.tidyTurnText).
-        if (!req.delegate && !streamAbortController.signal.aborted && fullResponse.length > 600 && process.env.TIDY_TURN_TEXT !== '0') {
-            try {
-                const offs = persistedToolChips.map(c => c && c.contentOffset).filter(Number.isFinite);
-                const tidy = answerHygiene.tidyTurnText(fullResponse, [...offs, answerStart]);
-                if (tidy.removed > 0) {
-                    const before = fullResponse.length;
-                    const chipOffsets = {};
-                    for (const c of persistedToolChips) {
-                        if (!c || !Number.isFinite(c.contentOffset)) continue;
-                        const o = Math.max(0, Math.min(before, Math.floor(c.contentOffset)));
-                        const n = tidy.offsets.has(o) ? tidy.offsets.get(o) : Math.min(o, tidy.answerStart);
-                        c.contentOffset = n;
-                        if (c.toolCallId) chipOffsets[c.toolCallId] = n;
-                    }
-                    fullResponse = tidy.text;
-                    answerStart = Math.max(0, Math.min(tidy.answerStart, fullResponse.length));
-                    lastToolContentOffset = answerStart;
-                    console.log(`[Chat Stream] Repeated text removed from the finished reply: ${before} → ${fullResponse.length} chars (${tidy.removed} chars of repeats)`);
-                    logChatActivity(`Removed ${tidy.removed.toLocaleString()} characters of repeated text from the reply`);
-                    if (streamingConversationId) {
-                        const job = activeStreamingJobs.get(streamingConversationId);
-                        if (job) { job.content = fullResponse; job.toolRev = (job.toolRev || 0) + 1; }
-                    }
-                    if (clientConnected && !res.writableEnded) {
-                        try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, reason: 'tidy', answerStart, chipOffsets })}\n\n`); } catch (_) { clientConnected = false; }
-                    }
-                }
-            } catch (e) { console.warn('[Chat Stream] repeat clean-up skipped:', e.message); }
-        }
-        if (fullReasoning && fullReasoning.length > 1500) { try { fullReasoning = answerHygiene.tidyReasoning(fullReasoning); } catch (_) { /* keep as is */ } }
-        // A process line at the top of the answer ("I have all the data. Let
-        // me compile the comparison.") is dropped: the prompt asks for the
-        // answer first, and the 27B still opened 2 of 5 tool turns that way.
-        // Only whole leading sentences that are pure process talk go, and only
-        // when a real answer follows (answerHygiene.js).
-        if (!req.delegate && !streamAbortController.signal.aborted && fullResponse.length > answerStart) {
-            try {
-                const cleaned = answerHygiene.stripProcessPreamble(fullResponse.slice(answerStart));
-                if (cleaned.removed) {
-                    fullResponse = fullResponse.slice(0, answerStart) + cleaned.text;
-                    console.log(`[Chat Stream] Answer preamble dropped: "${cleaned.removed.slice(0, 160)}"`);
-                    if (streamingConversationId) {
-                        const job = activeStreamingJobs.get(streamingConversationId);
-                        if (job) job.content = fullResponse;
-                    }
-                    if (clientConnected && !res.writableEnded) {
-                        try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, reason: 'answer_preamble', answerStart })}\n\n`); } catch (_) { clientConnected = false; }
-                    }
-                }
-            } catch (e) { console.warn('[Chat Stream] answer preamble check failed:', e.message); }
-        }
-        if (!req.delegate && modelRoles.secondary && modelRoles.review && modelRoles.review !== 'off'
-            && modelRoles.secondary !== targetModel
-            && !streamAbortController.signal.aborted && fullResponse
-            && modelRolesSvc.shouldCheckFinal({ answer: fullResponse.slice(answerStart), toolCalls: persistedToolChips.length })) {
-            const t0 = Date.now();
-            updateJobPhase('checking');
-            logChatActivity(`Review: ${modelRoles.secondary} is checking the answer…`);
-            if (clientConnected && !res.writableEnded) {
-                try { res.write(`data: ${JSON.stringify({ type: 'checker_review', status: 'running', checker: modelRoles.secondary, reviewer: modelRoles.secondary })}\n\n`); } catch (_) { clientConnected = false; }
-            }
-            let review = null;
-            try {
-                const evidence = toolEvidenceForChecker.length
-                    ? toolEvidenceForChecker.map((e, i) => `--- [${i + 1}] ${e.name}${e.failed ? ' (FAILED)' : ''}${e.purpose ? ` — ${e.purpose}` : ''} ---\n${e.content}`).join('\n').slice(0, 40000)
-                    : modelRolesSvc.summarizeToolChips(persistedToolChips);
-                const msgs = modelRolesSvc.buildFinalReviewMessages({
-                    userAsk: latestUserText,
-                    answer: fullResponse.slice(answerStart),
-                    toolSummary: evidence,
-                    mode: modelRoles.review,
-                });
-                const r = await requestModelCompletionWithin(CHECKER_TIMEOUT_MS, streamAbortController.signal, { messages: msgs, model: modelRoles.secondary, temperature: 0.2, maxTokens: modelRoles.review === 'edit' ? Math.max(1500, Math.ceil(fullResponse.length / 2.5) + 800) : 1500, disableThinking: true });
-                if (!r) throw new Error('checker timed out');
-                review = modelRolesSvc.parseReview(r && r.content);
-            } catch (e) {
-                review = { verdict: 'unknown', summary: '', issues: [], confidence: null, raw: e && e.message ? e.message : String(e) };
-            }
-            let addendum = '';
-            let edited = false;
-            if (modelRoles.review === 'edit') {
-                // EDIT mode is a SILENT polish, by user instruction: "I do not
-                // want the agent to create a new response AFTER the primary
-                // writes … secondary sees that work and corrects behind the
-                // scenes and then provide a polished response in the end."
-                // So the corrected text REPLACES the answer and nothing is
-                // appended to it — not the changes list, not a "checked by"
-                // line, not even on a clean pass. The record of what the
-                // secondary did still reaches the user, but through the
-                // `checker_review` frame that the transcript's two-model panel
-                // renders beside the message, never inside the answer.
-                if (review.verdict === 'issues' && review.revised) {
-                    edited = true;
-                    review.edited = true;
-                    fullResponse = fullResponse.slice(0, answerStart) + review.revised;
-                    if (clientConnected && !res.writableEnded) {
-                        try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, reason: 'checker_edit', answerStart })}\n\n`); } catch (_) { clientConnected = false; }
-                    }
-                }
-                // verdict pass / issues-without-a-rewrite / unknown: the answer
-                // is left exactly as the primary wrote it. Nothing is appended.
-            } else {
-                addendum = modelRolesSvc.formatReviewAddendum(review, modelRoles.secondary);
-                fullResponse += addendum;
-            }
-            const secs = Math.round((Date.now() - t0) / 100) / 10;
-            logChatActivity(`Helper review: ${review.verdict === 'pass' ? 'no issues' : review.verdict === 'issues' ? `${review.issues.length} issue(s)${edited ? ', answer rewritten' : ''}` : 'review failed'} (${modelRoles.secondary}, ${secs}s)${review.summary ? ` — ${review.summary}` : ''}`);
-            console.log(`[Chat Stream] Helper review ${modelRoles.secondary}: ${review.verdict}${edited ? ' (edited)' : ''} (${review.issues.length} issues, ${secs}s)`);
-            if (clientConnected && !res.writableEnded) {
+        // Goes over a finished reply: a value cut short, text written twice,
+        // process talk before the answer, the quality check. Also run on the
+        // part a message of the user follows (takeSteering).
+        async function finishReplyText() {
+            if (finishedText === fullResponse) return;
+            // An answer that stops inside a hash, key or id gets the rest of it from
+            // the tool's own output (answerHygiene.completeCutValue).
+            if (!streamAbortController.signal.aborted && fullResponse) {
                 try {
-                    if (addendum) res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: addendum }, index: 0 }] })}\n\n`);
-                    res.write(`data: ${JSON.stringify({ type: 'checker_review', status: 'done', checker: modelRoles.secondary, reviewer: modelRoles.secondary, verdict: review.verdict, edited, mode: modelRoles.review, summary: review.summary, issues: review.issues, seconds: secs })}\n\n`);
-                } catch (_) { clientConnected = false; }
+                    const cut = answerHygiene.completeCutValue(fullResponse.slice(Math.max(0, Math.min(lastToolContentOffset, fullResponse.length))), [...turnValueSources, latestUserText]);
+                    if (cut) {
+                        fullResponse = fullResponse.replace(/\s+$/, '') + cut.append;
+                        console.log(`[Chat Stream] The answer stopped inside a ${cut.value.length}-character value; added its last ${cut.append.replace(/[`\n]/g, '').length} characters from the tool result`);
+                        if (streamingConversationId) {
+                            const job = activeStreamingJobs.get(streamingConversationId);
+                            if (job) job.content = fullResponse;
+                        }
+                        if (clientConnected && !res.writableEnded) {
+                            try { res.write(`data: ${JSON.stringify({ token: cut.append, choices: [{ delta: { content: cut.append }, index: 0 }] })}\n\n`); } catch (_) { clientConnected = false; }
+                        }
+                    }
+                } catch (e) { console.warn('[Chat Stream] cut-value check skipped:', e.message); }
             }
+            // Only the ANSWER is reviewed and polished — the narration before the
+            // last tool call is the model's own working notes, and rewriting them
+            // changed text the user had already read past.
+            let answerStart = Math.max(0, Math.min(lastToolContentOffset, fullResponse.length));
+            // Repeated text goes before the reply is final: a status paragraph
+            // written again and again across rounds, and an answer written more
+            // than once (the last version is kept). The tool calls' positions in
+            // the text move with it (answerHygiene.tidyTurnText).
+            if (!req.delegate && !streamAbortController.signal.aborted && fullResponse.length > 600 && process.env.TIDY_TURN_TEXT !== '0') {
+                try {
+                    const offs = persistedToolChips.map(c => c && c.contentOffset).filter(Number.isFinite);
+                    const tidy = answerHygiene.tidyTurnText(fullResponse, [...offs, answerStart]);
+                    if (tidy.removed > 0) {
+                        const before = fullResponse.length;
+                        const chipOffsets = {};
+                        for (const c of persistedToolChips) {
+                            if (!c || !Number.isFinite(c.contentOffset)) continue;
+                            const o = Math.max(0, Math.min(before, Math.floor(c.contentOffset)));
+                            const n = tidy.offsets.has(o) ? tidy.offsets.get(o) : Math.min(o, tidy.answerStart);
+                            c.contentOffset = n;
+                            if (c.toolCallId) chipOffsets[c.toolCallId] = n;
+                        }
+                        fullResponse = tidy.text;
+                        answerStart = Math.max(0, Math.min(tidy.answerStart, fullResponse.length));
+                        lastToolContentOffset = answerStart;
+                        console.log(`[Chat Stream] Repeated text removed from the finished reply: ${before} → ${fullResponse.length} chars (${tidy.removed} chars of repeats)`);
+                        logChatActivity(`Removed ${tidy.removed.toLocaleString()} characters of repeated text from the reply`);
+                        if (streamingConversationId) {
+                            const job = activeStreamingJobs.get(streamingConversationId);
+                            if (job) { job.content = fullResponse; job.toolRev = (job.toolRev || 0) + 1; }
+                        }
+                        if (clientConnected && !res.writableEnded) {
+                            try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, reason: 'tidy', answerStart, chipOffsets })}\n\n`); } catch (_) { clientConnected = false; }
+                        }
+                    }
+                } catch (e) { console.warn('[Chat Stream] repeat clean-up skipped:', e.message); }
+            }
+            if (fullReasoning && fullReasoning.length > 1500) { try { fullReasoning = answerHygiene.tidyReasoning(fullReasoning); } catch (_) { /* keep as is */ } }
+            // A process line at the top of the answer ("I have all the data. Let
+            // me compile the comparison.") is dropped: the prompt asks for the
+            // answer first, and the 27B still opened 2 of 5 tool turns that way.
+            // Only whole leading sentences that are pure process talk go, and only
+            // when a real answer follows (answerHygiene.js).
+            if (!req.delegate && !streamAbortController.signal.aborted && fullResponse.length > answerStart) {
+                try {
+                    const cleaned = answerHygiene.stripProcessPreamble(fullResponse.slice(answerStart));
+                    if (cleaned.removed) {
+                        fullResponse = fullResponse.slice(0, answerStart) + cleaned.text;
+                        console.log(`[Chat Stream] Answer preamble dropped: "${cleaned.removed.slice(0, 160)}"`);
+                        if (streamingConversationId) {
+                            const job = activeStreamingJobs.get(streamingConversationId);
+                            if (job) job.content = fullResponse;
+                        }
+                        if (clientConnected && !res.writableEnded) {
+                            try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, reason: 'answer_preamble', answerStart })}\n\n`); } catch (_) { clientConnected = false; }
+                        }
+                    }
+                } catch (e) { console.warn('[Chat Stream] answer preamble check failed:', e.message); }
+            }
+            if (!req.delegate && modelRoles.secondary && modelRoles.review && modelRoles.review !== 'off'
+                && modelRoles.secondary !== targetModel
+                && !streamAbortController.signal.aborted && fullResponse
+                && modelRolesSvc.shouldCheckFinal({ answer: fullResponse.slice(answerStart), toolCalls: persistedToolChips.length })) {
+                const t0 = Date.now();
+                updateJobPhase('checking');
+                logChatActivity(`Review: ${modelRoles.secondary} is checking the answer…`);
+                if (clientConnected && !res.writableEnded) {
+                    try { res.write(`data: ${JSON.stringify({ type: 'checker_review', status: 'running', checker: modelRoles.secondary, reviewer: modelRoles.secondary })}\n\n`); } catch (_) { clientConnected = false; }
+                }
+                let review = null;
+                try {
+                    const evidence = toolEvidenceForChecker.length
+                        ? toolEvidenceForChecker.map((e, i) => `--- [${i + 1}] ${e.name}${e.failed ? ' (FAILED)' : ''}${e.purpose ? ` — ${e.purpose}` : ''} ---\n${e.content}`).join('\n').slice(0, 40000)
+                        : modelRolesSvc.summarizeToolChips(persistedToolChips);
+                    const msgs = modelRolesSvc.buildFinalReviewMessages({
+                        userAsk: latestUserText,
+                        answer: fullResponse.slice(answerStart),
+                        toolSummary: evidence,
+                        mode: modelRoles.review,
+                    });
+                    const r = await requestModelCompletionWithin(CHECKER_TIMEOUT_MS, streamAbortController.signal, { messages: msgs, model: modelRoles.secondary, temperature: 0.2, maxTokens: modelRoles.review === 'edit' ? Math.max(1500, Math.ceil(fullResponse.length / 2.5) + 800) : 1500, disableThinking: true });
+                    if (!r) throw new Error('checker timed out');
+                    review = modelRolesSvc.parseReview(r && r.content);
+                } catch (e) {
+                    review = { verdict: 'unknown', summary: '', issues: [], confidence: null, raw: e && e.message ? e.message : String(e) };
+                }
+                let addendum = '';
+                let edited = false;
+                if (modelRoles.review === 'edit') {
+                    // EDIT mode is a SILENT polish, by user instruction: "I do not
+                    // want the agent to create a new response AFTER the primary
+                    // writes … secondary sees that work and corrects behind the
+                    // scenes and then provide a polished response in the end."
+                    // So the corrected text REPLACES the answer and nothing is
+                    // appended to it — not the changes list, not a "checked by"
+                    // line, not even on a clean pass. The record of what the
+                    // secondary did still reaches the user, but through the
+                    // `checker_review` frame that the transcript's two-model panel
+                    // renders beside the message, never inside the answer.
+                    if (review.verdict === 'issues' && review.revised) {
+                        edited = true;
+                        review.edited = true;
+                        fullResponse = fullResponse.slice(0, answerStart) + review.revised;
+                        if (clientConnected && !res.writableEnded) {
+                            try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, reason: 'checker_edit', answerStart })}\n\n`); } catch (_) { clientConnected = false; }
+                        }
+                    }
+                    // verdict pass / issues-without-a-rewrite / unknown: the answer
+                    // is left exactly as the primary wrote it. Nothing is appended.
+                } else {
+                    addendum = modelRolesSvc.formatReviewAddendum(review, modelRoles.secondary);
+                    fullResponse += addendum;
+                }
+                const secs = Math.round((Date.now() - t0) / 100) / 10;
+                logChatActivity(`Helper review: ${review.verdict === 'pass' ? 'no issues' : review.verdict === 'issues' ? `${review.issues.length} issue(s)${edited ? ', answer rewritten' : ''}` : 'review failed'} (${modelRoles.secondary}, ${secs}s)${review.summary ? ` — ${review.summary}` : ''}`);
+                console.log(`[Chat Stream] Helper review ${modelRoles.secondary}: ${review.verdict}${edited ? ' (edited)' : ''} (${review.issues.length} issues, ${secs}s)`);
+                if (clientConnected && !res.writableEnded) {
+                    try {
+                        if (addendum) res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: addendum }, index: 0 }] })}\n\n`);
+                        res.write(`data: ${JSON.stringify({ type: 'checker_review', status: 'done', checker: modelRoles.secondary, reviewer: modelRoles.secondary, verdict: review.verdict, edited, mode: modelRoles.review, summary: review.summary, issues: review.issues, seconds: secs })}\n\n`);
+                    } catch (_) { clientConnected = false; }
+                }
+            }
+            finishedText = fullResponse;
+        }
+        await finishReplyText();
+
+        function decorateChips(chips) {
+            // Fold the finished background queue onto the LAST ask_assistant
+            // chip that does not already carry one (the auto-dispatched chip
+            // stamps its own). Without this a queue the MODEL dispatched has
+            // no record of what each job did once the turn is saved.
+            try {
+                if (toolCtx._assistantJobs && toolCtx._assistantJobs.size) {
+                    const rowOf = (j) => ({
+                        id: j.id,
+                        name: j.name,
+                        model: j.model,
+                        status: j.status,
+                        calls: j.calls || 0,
+                        ...(typeof j.seconds === 'number' ? { seconds: j.seconds } : {}),
+                        ...(j.error ? { error: j.error } : {}),
+                    });
+                    const all = [...toolCtx._assistantJobs.values()];
+                    // Each chip gets the jobs IT dispatched (by chipId); jobs
+                    // with no chip land on the last chip still without a list.
+                    const orphans = all.filter(j => !j.chipId);
+                    let lastBare = null;
+                    for (const c of chips) {
+                        if (!c || c.label !== 'ask_assistant' || c.assistantJobs) continue;
+                        const mine = all.filter(j => j.chipId && j.chipId === c.toolCallId);
+                        if (mine.length) c.assistantJobs = mine.map(rowOf);
+                        else lastBare = c;
+                    }
+                    if (lastBare && orphans.length) lastBare.assistantJobs = orphans.map(rowOf);
+                }
+            } catch (_) { /* never fail a save over a chip decoration */ }
+            // The final goal list and team board go on the chip that carries
+            // them (the first ask_assistant chip), so the saved message shows
+            // where the team ended up — not the snapshot of the first batch.
+            try {
+                const tj = toolCtx && toolCtx._assistantJobs;
+                if (tj && tj._board) {
+                    const tg = teamGoals(tj);
+                    const tb = teamBoardFeed(tj, 24);
+                    const holder = chips.find(c => c && (c.teamGoals || c.teamBoard)) || chips.find(c => c && c.label === 'ask_assistant');
+                    if (holder) { if (tg.length) holder.teamGoals = tg; if (tb.length) holder.teamBoard = tb; }
+                }
+            } catch (_) { /* best-effort */ }
         }
 
         const wasAborted = streamAbortController.signal.aborted;
@@ -31704,55 +32190,15 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     typeof last.content === 'string' &&
                     last.content.length >= fullResponse.length - 2 &&
                     last.content.slice(0, 200) === fullResponse.slice(0, 200);
-                // Fold the finished background queue onto the LAST ask_assistant
-                // chip that does not already carry one (the auto-dispatched chip
-                // stamps its own). Without this a queue the MODEL dispatched has
-                // no record of what each job did once the turn is saved.
-                try {
-                    if (toolCtx._assistantJobs && toolCtx._assistantJobs.size) {
-                        const rowOf = (j) => ({
-                            id: j.id,
-                            name: j.name,
-                            model: j.model,
-                            status: j.status,
-                            calls: j.calls || 0,
-                            ...(typeof j.seconds === 'number' ? { seconds: j.seconds } : {}),
-                            ...(j.error ? { error: j.error } : {}),
-                        });
-                        const all = [...toolCtx._assistantJobs.values()];
-                        // Each chip gets the jobs IT dispatched (by chipId); jobs
-                        // with no chip land on the last chip still without a list.
-                        const orphans = all.filter(j => !j.chipId);
-                        let lastBare = null;
-                        for (const c of persistedToolChips) {
-                            if (!c || c.label !== 'ask_assistant' || c.assistantJobs) continue;
-                            const mine = all.filter(j => j.chipId && j.chipId === c.toolCallId);
-                            if (mine.length) c.assistantJobs = mine.map(rowOf);
-                            else lastBare = c;
-                        }
-                        if (lastBare && orphans.length) lastBare.assistantJobs = orphans.map(rowOf);
-                    }
-                } catch (_) { /* never fail a save over a chip decoration */ }
+                decorateChips(persistedToolChips);
                 if (!alreadyPresent) {
-                    // The final goal list and team board go on the chip that carries
-                    // them (the first ask_assistant chip), so the saved message shows
-                    // where the team ended up — not the snapshot of the first batch.
-                    try {
-                        const tj = toolCtx && toolCtx._assistantJobs;
-                        if (tj && tj._board) {
-                            const tg = teamGoals(tj);
-                            const tb = teamBoardFeed(tj, 24);
-                            const holder = persistedToolChips.find(c => c && (c.teamGoals || c.teamBoard)) || persistedToolChips.find(c => c && c.label === 'ask_assistant');
-                            if (holder) { if (tg.length) holder.teamGoals = tg; if (tb.length) holder.teamBoard = tb; }
-                        }
-                    } catch (_) { /* best-effort */ }
                     const assistantMessage = {
                         id: crypto.randomUUID(),
                         role: 'assistant',
                         content: fullResponse,
                         reasoning: fullReasoning || undefined,
                         timestamp: new Date().toISOString(),
-                        responseTime: Date.now() - streamStartTime,
+                        responseTime: Date.now() - partStartedAt,
                         tokenCount: completionTokens,
                         // Persist the tool chips so a background-completed turn
                         // (user navigated away) shows them on reload — the
@@ -31847,7 +32293,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // continuity boost. Gating on it made every API caller a memory
                 // free-rider: retrieval ran for them, recording never did.
                 conversationId: streamingConversationId || null,
-                toolChips: persistedToolChips,
+                toolChips: [...earlierChips, ...persistedToolChips],
                 userText: latestUserText,
                 attachments: req.body?.attachments,
                 recalled: recalledCore,
@@ -32137,7 +32583,8 @@ const ASSISTANT_AWAIT_MAX_MS = Math.max(10000, parseInt(process.env.ASSISTANT_AW
 // measured, the 27B lead sat idle 45 s on one await, ~31 s of it with a result
 // already in hand. A short window after the first finish still collects the
 // ones that land close together (why the window exists: 8 awaits in one Pi task).
-async function awaitJobsWindow(wanted, { windowMs = ASSISTANT_AWAIT_WINDOW_MS, maxMs = ASSISTANT_AWAIT_MAX_MS, isClosed = null, afterFirstMs = null } = {}) {
+// `wake` returns {promise, cancel}: something that ends the wait early.
+async function awaitJobsWindow(wanted, { windowMs = ASSISTANT_AWAIT_WINDOW_MS, maxMs = ASSISTANT_AWAIT_MAX_MS, isClosed = null, afterFirstMs = null, wake = null } = {}) {
     const start = Date.now();
     const ready = () => wanted.some(j => assistantQueue.isSettled(j) && !j.delivered && j.status !== 'cancelled');
     const afterFirst = Math.min(windowMs, afterFirstMs || ASSISTANT_AWAIT_AFTER_FIRST_MS);
@@ -32152,10 +32599,13 @@ async function awaitJobsWindow(wanted, { windowMs = ASSISTANT_AWAIT_WINDOW_MS, m
         if (haveOne && firstReadyAt == null) firstReadyAt = now;
         if (elapsed >= maxMs || (firstReadyAt != null && now - firstReadyAt >= afterFirst)) return;
         const until = firstReadyAt != null ? afterFirst - (now - firstReadyAt) : maxMs - elapsed;
+        const woken = wake ? wake() : null;
         await Promise.race([
             ...pending.map(j => (j.promise ? j.promise.then(() => true, () => true) : Promise.resolve(true))),
             new Promise(r => setTimeout(r, Math.max(50, until))),
+            ...(woken ? [woken.promise] : []),
         ]);
+        if (woken) woken.cancel();
     }
 }
 // Cap on an await_assistant once the lead already has results this turn.
@@ -42022,7 +42472,9 @@ app.use((req, res) => {
             try { await awaitJobsWindow(wanted, {
                 ...(planned && ctx.assistantPlacement === 'pool' ? { afterFirstMs: 22000 } : {}),
                 ...(alreadyDelivered ? { maxMs: ASSISTANT_AWAIT_AFTER_DELIVERY_MS, windowMs: Math.min(ASSISTANT_AWAIT_WINDOW_MS, ASSISTANT_AWAIT_AFTER_DELIVERY_MS) } : {}),
-                ...(sameRound ? { isClosed: () => ctx._roundOthersDone === true } : {}),
+                // Nor does it sit out a message of the user.
+                isClosed: () => (sameRound && ctx._roundOthersDone === true) || !!(ctx._steerBox && ctx._steerBox.size()),
+                wake: ctx._steerBox ? ctx._steerBox.whenAny : null,
             }); } finally { if (laneBack) await laneBack(); }
             if (sameRound && ctx._roundOthersDone === true) console.log(`[Swarm] lead: await_assistant returned with its own calls (${wanted.filter(assistantQueue.isPending).length} job(s) still running)`);
             // Partial findings of jobs still running, from the team board.
