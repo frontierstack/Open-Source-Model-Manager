@@ -723,6 +723,26 @@ export const useChatStore = create(
             };
         }),
 
+        // The running reply goes on below: what it wrote so far is a message of
+        // its own now, followed by what the user sent meanwhile. Tool calls
+        // that are still running (`keep`) move to the new part.
+        splitStreamingMessage: (toAdd, keep = []) => set(state => {
+            const part = toAdd.find(m => m.role === 'assistant');
+            return {
+                messages: [...state.messages, ...toAdd],
+                notesOpenMessageId: (part && state.streamingNotesOpen) ? part.id : state.notesOpenMessageId,
+                streamingNotesOpen: false,
+                streamingContent: '',
+                streamingReasoning: '',
+                streamingToolDrafts: {},
+                streamingStatus: null,
+                streamingRevisedAt: 0,
+                streamingToolCalls: state.streamingToolCalls
+                    .filter(t => keep.includes(t.tool_call_id))
+                    .map(t => ({ ...t, contentOffset: 0 })),
+            };
+        }),
+
         clearStreaming: () => set(state => ({
             streamingContent: '',
             streamingToolDrafts: {},

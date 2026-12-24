@@ -19533,12 +19533,17 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
 // ── Steering: a message for the reply that is running ───────────────────────
 // services/steering.js decides what it is; the turn's tool loop reads it (see
 // takeSteering in the chat stream). A message the turn could no longer read is
-// kept here until the chat sends it as a normal one.
+// kept here until a page of the chat takes it back and sends it as a normal one.
 const undeliveredSteers = new Map(); // conversationId → { userId, memoryUserId, items, at }
+const takenSteers = new Map();       // message id → when a reply read it or a page took it back
 const STEER_MAX_WAITING = 20;
 const STEER_MAX_CHARS = 400000;
 // How long a sentence may take to end once a message changes the work.
 const STEER_SENTENCE_MS = Math.max(0, parseInt(process.env.STEER_SENTENCE_MS || '1500', 10) || 0);
+const markSteersTaken = (ids) => {
+    for (const [k, at] of takenSteers) if (Date.now() - at > 3600000) takenSteers.delete(k);
+    for (const id of ids) takenSteers.set(id, Date.now());
+};
 const publicSteer = (i) => ({ id: i.id, kind: i.kind, urgent: !!i.urgent, message: i.message, at: i.at });
 function closeSteering(job, conversationId) {
     if (!job || !job.steering) return [];
@@ -19604,7 +19609,8 @@ app.post('/api/conversations/:id/steer/:sid/now', requireAuth, (req, res) => {
     res.json({ accepted: true, id: item.id, kind: item.kind, urgent: true });
 });
 
-// Take a message back before it was read, or drop one that came too late.
+// Take a message back: before it was read, or because it came too late.
+// `taken`: the reply has read it, or another page has taken it back.
 app.delete('/api/conversations/:id/steer/:sid', requireAuth, (req, res) => {
     const { id, sid } = req.params;
     const job = activeStreamingJobs.get(id);
@@ -19616,7 +19622,8 @@ app.delete('/api/conversations/:id/steer/:sid', requireAuth, (req, res) => {
         if (i >= 0) removed = left.items.splice(i, 1)[0];
         if (!left.items.length) undeliveredSteers.delete(id);
     }
-    res.json({ removed: !!removed });
+    if (removed) markSteersTaken([sid]);
+    res.json({ removed: !!removed, taken: !removed && takenSteers.has(sid) });
 });
 
 // What the model is told when the user wants a document.
@@ -22465,7 +22472,6 @@ const chatStreamHandlerInner = async (req, res) => {
                 ask: leadHandoff.cleanAsk(latestUserAskFromBody(req.body?.messages, req.body?.message)).slice(0, 4000),
                 part: 0,
             });
-            undeliveredSteers.delete(streamingConversationId);
         }
         // The client left (refresh, closed tab, dropped API call). A turn in a
         // saved conversation goes on in the background and is saved; without a
@@ -28105,6 +28111,14 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             };
             const chipStillOpen = (c) => c.status === 'running' || (c.label === 'ask_assistant' && !!toolCtx._assistantJobs
                 && [...toolCtx._assistantJobs.values()].some(j => j.chipId && j.chipId === c.toolCallId && assistantQueue.isPending(j)));
+            // A message that arrived before the first step belongs to the request:
+            // strict chat templates allow no two user messages in a row.
+            const withSteering = (list, added) => {
+                const last = list[list.length - 1], next = added[0];
+                if (!last || !next || last.role !== 'user' || next.role !== 'user') return [...list, ...added];
+                const content = Array.isArray(last.content) ? [...last.content, { type: 'text', text: next.content }] : `${last.content}\n\n${next.content}`;
+                return [...list.slice(0, -1), { ...last, content }, ...added.slice(1)];
+            };
             /**
              * Read what the user sent meanwhile. The reply so far and their
              * message are stored, a new part starts, and the messages that hand
@@ -28115,6 +28129,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 if (where === 'answered') await finishReplyText();
                 const items = steerBox.take();
                 if (!items.length) return [];
+                markSteersTaken(items.map(i => i.id));
                 const kinds = items.map(i => i.kind);
                 const newDirection = kinds.includes('redirect');
                 const team = toolCtx._assistantJobs;
@@ -28265,7 +28280,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     dropRevision();
                     const stopped = steerStopped;
                     steerStopped = [];
-                    currentMessages = [...currentMessages, ...(await takeSteering(revising ? 'answered' : 'steps', { stopped }))];
+                    currentMessages = withSteering(currentMessages, await takeSteering(revising ? 'answered' : 'steps', { stopped }));
                 } else steerStopped = [];
                 // A bounded delegated turn (a background job) on its last
                 // allowed round, or past its soft deadline, is asked for its
@@ -28805,7 +28820,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // Taken back at the last moment: carry on where the text stopped.
                 if (!added.length && written.trim()) added.push({ role: 'assistant', content: written },
                     { role: 'system', content: 'Your text stopped where it is above. Continue directly from there without repeating any of it.' });
-                currentMessages = [...currentMessages, ...added];
+                currentMessages = withSteering(currentMessages, added);
                 continue;
             }
             if (finishReason === 'content_loop') {
@@ -31388,7 +31403,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     const written = fullResponse.slice(roundStart);
                     releaseHeldContent();
                     const added = await takeSteering('answered', { roundText: written });
-                    if (added.length) { currentMessages = [...currentMessages, ...added]; continue; }
+                    if (added.length) { currentMessages = withSteering(currentMessages, added); continue; }
                 }
 
                 // Normal end — no tool calls. Exit outer loop.

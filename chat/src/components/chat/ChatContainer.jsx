@@ -9,6 +9,8 @@ import ArtifactsPanel, { extractArtifacts, langFromName } from './ArtifactsPanel
 import { extractCodeDraft, languageForTool } from '../../utils/toolCodeArtifacts';
 import ConvoHeader from './ConvoHeader';
 import { warmPreview } from '../../utils/linkPreview';
+import { withFiles, userMessage, filesForServer, modelReads, joinSteered } from '../../utils/outgoing';
+import { steerReply, steerNow, takeSteerBack, steerNote } from '../../utils/steering';
 import { usePhone } from '../../utils/overlay';
 import { lazyPart } from '../../utils/lazyPart';
 const ChatSettings = lazyPart(() => import(/* webpackChunkName: "settings" */ './ChatSettings'));
@@ -264,6 +266,13 @@ function warmSourcePreviews(toolName, result) {
         for (const s of pick) warmPreview(s.url);
     } catch (_) { /* previews are best-effort */ }
 }
+
+// Who wrote a reply and who helped, for a turn with two models. Both stay
+// undefined on a single-model chat.
+const turnModels = (h) => ({
+    answeredBy: h ? (h.lead || h.primary || undefined) : undefined,
+    assistedBy: h && h.phase !== 'solo' ? (h.assistant || h.helper || undefined) : undefined,
+});
 
 // Convert streamingToolCalls entries (server-shaped) into the chip shape
 // persisted on the assistant message. Shared by the normal commit path
@@ -565,7 +574,10 @@ export default function ChatContainer({
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [artifactsOpen, setArtifactsOpen] = useState(false);
     const [activeArtifactId, setActiveArtifactId] = useState(null);
-    const [queuedMessages, setQueuedMessages] = useState([]); // typed while streaming; auto-sent on completion
+    const [queuedMessages, setQueuedMessages] = useState([]); // typed while a reply runs, see handleQueueMessage
+    const queuedRef = useRef(queuedMessages);
+    queuedRef.current = queuedMessages;
+    const continuingRef = useRef(false); // "Continue" writes into an existing bubble and takes no messages
     const queueDispatchRef = useRef(false); // guards against double-dispatch while a queued send is in flight
     const abortControllerRef = useRef(null);
     const switchingConversationRef = useRef(false); // Track if abort was due to conversation switch
@@ -617,6 +629,7 @@ export default function ChatContainer({
         upsertStreamingToolDraft,
         clearStreamingToolDrafts,
         clearStreaming,
+        splitStreamingMessage,
         commitStreamingMessage,
         setStreamingStatus,
         setStreamingHandoff,
@@ -656,6 +669,7 @@ export default function ChatContainer({
         upsertStreamingToolDraft: state.upsertStreamingToolDraft,
         clearStreamingToolDrafts: state.clearStreamingToolDrafts,
         clearStreaming: state.clearStreaming,
+        splitStreamingMessage: state.splitStreamingMessage,
         commitStreamingMessage: state.commitStreamingMessage,
         setStreamingStatus: state.setStreamingStatus,
         setStreamingHandoff: state.setStreamingHandoff,
@@ -700,6 +714,13 @@ export default function ChatContainer({
     // token. Normal streaming keeps backlog well under this, so the snap only
     // fires after a genuine stall — the burst-smoothing is otherwise unchanged.
     const SMOOTH_REVEAL_MAX_LAG = 220;
+    // The next text starts at its first letter.
+    const resetReveal = () => {
+        pendingContentRef.current = '';
+        pendingReasoningRef.current = '';
+        displayedContentLenRef.current = 0;
+        lastReasoningLenRef.current = 0;
+    };
     const ensureSmoothPump = (conversationId) => {
         if (throttleTimerRef.current != null) return; // already ticking
         const step = () => {
@@ -1045,10 +1066,35 @@ export default function ChatContainer({
         // first token arrives, and a stale buffer here re-revealed the
         // PREVIOUS answer's text in the new bubble (seen after a mid-turn
         // refresh followed by a new message).
-        pendingContentRef.current = '';
-        pendingReasoningRef.current = '';
-        displayedContentLenRef.current = 0;
-        lastReasoningLenRef.current = 0;
+        resetReveal();
+    };
+
+    // Messages of this chat stored by the server while this page only follows
+    // the reply. What it has read no longer waits.
+    const reloadStored = async (conversationId) => {
+        try {
+            const r = await fetch(`/api/conversations/${conversationId}`, { credentials: 'include' });
+            const list = r.ok ? (await r.json()).messages || [] : [];
+            const state = useChatStore.getState();
+            if (state.activeConversationId !== conversationId || list.length < state.messages.length) return false;
+            setMessages(list);
+            dropQueued(list.map(m => m.id));
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
+    // What the server still holds for this chat after a reload of the page:
+    // messages waiting to be read, or ones that came too late for the reply.
+    const showWaiting = (conversationId, items, status) => {
+        if (!Array.isArray(items) || !items.length) return;
+        const known = new Set([...queuedRef.current.map(q => q.id), ...useChatStore.getState().messages.map(m => m.id)]);
+        const fresh = items.filter(i => i && i.message && !known.has(i.id)).map(i => ({
+            id: i.id, conversationId, content: i.message.content, attachments: i.message.attachments, message: { ...i.message, steer: undefined },
+            status, handedOver: true, restored: true, note: status === 'steering' ? steerNote(i) : undefined,
+        }));
+        if (fresh.length) setQueuedMessages(prev => [...prev, ...fresh.filter(f => !prev.some(q => q.id === f.id))]);
     };
 
     // `assistant_progress` carries EVERY job of the turn; each job names the
@@ -1085,7 +1131,8 @@ export default function ChatContainer({
         });
     };
 
-    const checkActiveStreaming = async (conversationId) => {
+    // lost: the live connection to a reply of this page broke off.
+    const checkActiveStreaming = async (conversationId, { lost = false, tries = 0 } = {}) => {
         // GUARD: never start a background poll while the FOREGROUND stream for
         // this same conversation is still live. This fires on a fresh send —
         // setActiveConversation(newId) triggers the load effect, which calls
@@ -1118,6 +1165,10 @@ export default function ChatContainer({
                     }
                     // There's active streaming - show the content and start polling
                     setStreaming(true);
+                    let part = data.part || 0;
+                    if (part) await reloadStored(conversationId);
+                    if (useChatStore.getState().activeConversationId !== conversationId) return;
+                    showWaiting(conversationId, data.steering, 'steering');
                     applyJobContent(conversationId, data, true);
                     if (data.toolCalls) applyJobToolCalls(data);
                     toolSigRef.current = data.toolSig || '';
@@ -1187,7 +1238,12 @@ export default function ChatContainer({
                                     const pollData = await pollResponse.json();
                                     pollFailures = 0;
                                     if (pollData.streaming) {
-                                        applyJobContent(conversationId, pollData, false);
+                                        // The reply was split: the part before is stored,
+                                        // the bubble starts over with the new one.
+                                        const next = (pollData.part || 0) !== part;
+                                        if (next) { part = pollData.part || 0; await reloadStored(conversationId); }
+                                        if (useChatStore.getState().activeConversationId !== conversationId) { clearBackgroundPoll(); return; }
+                                        applyJobContent(conversationId, pollData, next);
                                         if (pollData.toolCalls) { applyJobToolCalls(pollData); toolSigRef.current = pollData.toolSig || ''; }
                                         // Keep the status indicator in sync as
                                         // the server transitions through phases
@@ -1236,9 +1292,10 @@ export default function ChatContainer({
                                         // the total count is ≥ the local count (i.e. it
                                         // actually contains our new turn).
                                         clearBackgroundPoll();
-                                        stopJobContent();
                                         // The pump may still be draining a few chars — show the full server text now.
                                         if (!abortControllerRef.current && pendingContentRef.current) setStreamingContent(pendingContentRef.current);
+                                        stopJobContent();
+                                        showWaiting(conversationId, pollData.undelivered, 'queued');
                                         let loaded = false;
                                         const localMessages = useChatStore.getState().messages || [];
                                         const storeContent = useChatStore.getState().streamingContent || '';
@@ -1331,13 +1388,26 @@ export default function ChatContainer({
                     schedulePoll();
                     streamingConversationRef.current = conversationId;
 
-                    // Safety timeout: stop polling after 10 minutes. Cleared with
+                    // Safety timeout, well past the longest reply. Cleared with
                     // the poll, or it would later stop a different chat's.
-                    pollLimitRef.current = setTimeout(clearBackgroundPoll, 10 * 60 * 1000);
+                    pollLimitRef.current = setTimeout(clearBackgroundPoll, 2 * 60 * 60 * 1000);
+                    return;
                 }
+                showWaiting(conversationId, data.undelivered, 'queued');
+            }
+            // The reply ended while the phone was locked or the network was
+            // away: show what was stored, or the bubble would write forever.
+            if (lost && response.ok && await reloadStored(conversationId)) {
+                if (!abortControllerRef.current) { setIsLoading(false); clearStreaming(); }
+                return;
             }
         } catch (error) {
             console.error('Failed to check streaming status:', error);
+        }
+        // The network is still away: ask again until the chat is left.
+        if (lost && useChatStore.getState().activeConversationId === conversationId && !abortControllerRef.current) {
+            clearBackgroundPoll();
+            backgroundPollRef.current = setTimeout(() => checkActiveStreaming(conversationId, { lost, tries: tries + 1 }), Math.min(500 * (tries + 1), 5000));
         }
     };
 
@@ -1667,8 +1737,10 @@ export default function ChatContainer({
     // PARALLEL (sidecar) turn on a free slot instead of streaming it here —
     // returns { jobId, userMessage } and touches no store/streaming state; the
     // queue effect commits the reply in order once it lands.
+    // opts.message: the message was made earlier (it waited), send that one.
     const handleSendMessage = async (content, attachedFiles, opts = {}) => {
         const parallel = !!(opts && opts.parallel);
+        const message = (opts && opts.message) || null;
         if (!settings.model) {
             showSnackbar('Please select a model first', 'warning');
             return;
@@ -1717,61 +1789,8 @@ export default function ChatContainer({
             return false;
         }
 
-        // Build message with attachments
-        // Each file is clearly labeled with index and filename so the model
-        // can reference all uploaded files, not just the last one.
-        let fullContent = content;
-        if (attachedFiles && attachedFiles.length > 0) {
-            const textParts = [];
-            let fileIndex = 0;
-
-            // Human-readable size; bytes < 1KB stay raw, else add KB/MB. Lets
-            // the model answer "what's the file size?" with the real on-disk
-            // byte count instead of conflating it with the character count.
-            const fmtBytes = (b) => {
-                if (typeof b !== 'number' || !isFinite(b) || b < 0) return null;
-                if (b < 1024) return `${b} bytes`;
-                if (b < 1024 * 1024) return `${b.toLocaleString()} bytes (${(b / 1024).toFixed(1)} KB)`;
-                return `${b.toLocaleString()} bytes (${(b / 1024 / 1024).toFixed(2)} MB)`;
-            };
-            // "(8,224,768 bytes (7.84 MB); 1,234,567 chars)" — both metrics,
-            // clearly labelled so they're never mistaken for each other. The
-            // server's describeUploadedSize() parses the byte figure back out
-            // of this header when a large upload is swapped for a doc handle.
-            const sizeMeta = (att) => {
-                const chars = att.charCount != null ? att.charCount : (att.content ? att.content.length : null);
-                const parts = [fmtBytes(att.size), chars != null ? `${chars.toLocaleString()} chars` : null].filter(Boolean);
-                return parts.length ? ` (${parts.join('; ')})` : '';
-            };
-
-            // Include non-image file content
-            attachedFiles
-                .filter(att => att.type !== 'image')
-                .forEach(att => {
-                    fileIndex++;
-                    textParts.push(`=== FILE ${fileIndex}: ${att.filename}${sizeMeta(att)} ===\n${att.content}\n=== END FILE ${fileIndex} ===`);
-                });
-
-            // Include OCR text from images (if available)
-            attachedFiles
-                .filter(att => att.type === 'image' && att.content)
-                .forEach(att => {
-                    fileIndex++;
-                    textParts.push(`=== FILE ${fileIndex}: ${att.filename} (OCR)${sizeMeta(att)} ===\n${att.content}\n=== END FILE ${fileIndex} ===`);
-                });
-
-            if (textParts.length > 0) {
-                // Keep this prefix minimal — it should read like a fetched
-                // URL result, not a tool-usage briefing. Heavier "use
-                // read_file/grep_code/head_file…" instructions previously
-                // steered the model into describing the upload as a
-                // file-analysis task instead of just answering the user's
-                // question. Each attachment is still written to
-                // /workspace/uploads/<filename> server-side, so disk-read
-                // skills work when needed for large files.
-                fullContent = `${textParts.join('\n\n')}\n\n---\n\nUser message: ${content}`;
-            }
-        } else {
+        let fullContent = message ? (message.apiContent || content) : withFiles(content, attachedFiles);
+        if (!message && fullContent === content && !(attachedFiles && attachedFiles.length)) {
             // No new attachments on this turn — but the user may still be
             // referring to a file uploaded earlier in the conversation
             // ("the csv", "the attachment", "list indicators from the file",
@@ -1807,55 +1826,13 @@ export default function ChatContainer({
         // place where the metadata is actually known.
         const toolCalls = [];
 
-
-        // Save enriched content (attachments + URL fetch) for follow-up message context
-        const enrichedContent = fullContent;
-
-        // Add user message (display version without file content embedded)
-        // apiContent preserves full enriched text so follow-up messages retain context
-        const userMessage = {
-            id: crypto.randomUUID(),
-            role: 'user',
-            content,
-            ...(enrichedContent !== content && { apiContent: enrichedContent }),
-            // Persist enough metadata for FilePreviewModal to re-open the
-            // attachment after the response lands. Stripping to just
-            // {filename, type} broke click-to-preview for every prior turn:
-            // isAttachmentPreviewable() needs at least one of content /
-            // dataUrl / attachmentId / sheets to enable the chip. PDFs and
-            // spreadsheets keep their bytes in the attachment store, so the
-            // attachmentId pointer is small; text/code/csv/email content is
-            // already echoed inside apiContent so persisting `content` here
-            // is redundant rather than incremental cost. Images persist
-            // their dataUrl since that's the only thing the preview can
-            // render from.
-            attachments: attachedFiles?.map(a => ({
-                filename: a.filename,
-                type: a.type,
-                ...(a.attachmentId ? { attachmentId: a.attachmentId } : {}),
-                // Persist inline content only when there's no durable
-                // attachmentId fallback, or it's small enough not to bloat the
-                // conversation JSON. Large text uploads (.har, logs, csv) now
-                // carry an attachmentId, so the preview re-fetches from the
-                // store on reload instead of relying on multi-MB inline text
-                // surviving — which is what made big files lose their preview.
-                ...(a.content && (!a.attachmentId || a.content.length <= 65536) ? { content: a.content } : {}),
-                ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
-                ...(Array.isArray(a.sheets) ? { sheets: a.sheets } : {}),
-                ...(a.mimeType ? { mimeType: a.mimeType } : {}),
-                ...(a.size != null ? { size: a.size } : {}),
-                ...(a.charCount != null ? { charCount: a.charCount } : {}),
-                ...(a.pageCount != null ? { pageCount: a.pageCount } : {}),
-                ...(a.sheetCount != null ? { sheetCount: a.sheetCount } : {}),
-                ...(a.estimatedTokens != null ? { estimatedTokens: a.estimatedTokens } : {}),
-            })),
-            timestamp: new Date().toISOString(),
-        };
+        const sent = message || userMessage(content, attachedFiles, fullContent);
 
         // For new conversations, start with empty array to avoid stale closure issues
         // For existing conversations, use the current messages from the store
         const currentMessages = isNewConversation ? [] : useChatStore.getState().messages;
-        const updatedMessages = [...currentMessages, userMessage];
+        let updatedMessages = [...currentMessages, sent];
+        const firstMessage = updatedMessages.length === 1;
 
         if (!parallel) {
             // Update store with messages (including user message)
@@ -1879,29 +1856,20 @@ export default function ChatContainer({
             useChatStore.setState({ streamingToolDrafts: {}, streamingStatus: null, streamingRevisedAt: 0, streamingNotesOpen: false });
             // The pump reads these refs from its first frame — before the first
             // token — so they must not carry a previous turn's text.
-            pendingContentRef.current = '';
-            pendingReasoningRef.current = '';
-            displayedContentLenRef.current = 0;
-            lastReasoningLenRef.current = 0;
+            resetReveal();
             setIsLoading(true);
         }
         // Prepare messages for API (use fullContent for the last message to include attachments)
         // Also include search context from previous messages if they had web search results
         // Only include context from last N messages to prevent context overflow
         const MAX_CONTEXT_MESSAGES = 4; // Only include search/url context from last 4 user messages
-        // Error bubbles ("Error: Request failed with status code 400") are
-        // persisted as assistant turns so the user can see them, but they are
-        // NOT model output — sent back as history, a model whose real context
-        // was just trimmed away answers by parroting them verbatim (live:
-        // five saved error bubbles → the model's whole reply was the error
-        // string). Keep them on screen, never in the payload.
-        const modelVisibleMessages = updatedMessages.filter(m => !m.isError);
+        const modelVisibleMessages = updatedMessages.filter(modelReads);
         const userMessageIndices = modelVisibleMessages
             .map((m, i) => m.role === 'user' ? i : -1)
             .filter(i => i !== -1);
         const recentUserIndices = new Set(userMessageIndices.slice(-MAX_CONTEXT_MESSAGES));
 
-        const apiMessages = modelVisibleMessages.map((m, idx) => {
+        const apiMessages = joinSteered(modelVisibleMessages, modelVisibleMessages.map((m, idx) => {
             let msgContent = idx === modelVisibleMessages.length - 1 ? fullContent : (m.apiContent || m.content);
             const isRecentUserMessage = recentUserIndices.has(idx);
 
@@ -1952,7 +1920,7 @@ export default function ChatContainer({
                 role: m.role,
                 content: msgContent,
             };
-        });
+        }));
 
         // Add system prompt if selected
         // Read at SEND time from the store, not from this render's closure: a
@@ -1972,8 +1940,8 @@ export default function ChatContainer({
 
 
 
-        // Track response time
-        const startTime = Date.now();
+        // Track response time (of the current part, when the reply is split)
+        let startTime = Date.now();
         let connectionLost = false; // Track if stream died due to network (hoisted for finally block access)
         let messageSaved = false; // Track if assistant message was saved (for finally rescue)
 
@@ -2004,16 +1972,7 @@ export default function ChatContainer({
                 // (PDF/xlsx bytes via attachmentStore), dataUrl (images),
                 // and content (text). Skip the field when there's nothing
                 // to send — the server treats absence as no-op.
-                ...(attachedFiles && attachedFiles.length > 0 ? {
-                    attachments: attachedFiles.map(a => ({
-                        filename: a.filename,
-                        type: a.type,
-                        ...(a.attachmentId ? { attachmentId: a.attachmentId } : {}),
-                        ...(a.content ? { content: a.content } : {}),
-                        ...(a.dataUrl ? { dataUrl: a.dataUrl } : {}),
-                        ...(a.mimeType ? { mimeType: a.mimeType } : {}),
-                    })),
-                } : {}),
+                ...(attachedFiles && attachedFiles.length > 0 ? { attachments: filesForServer(attachedFiles) } : {}),
             };
 
             if (parallel) {
@@ -2022,11 +1981,11 @@ export default function ChatContainer({
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         credentials: 'include',
-                        body: JSON.stringify({ ...requestBody, userMessage }),
+                        body: JSON.stringify({ ...requestBody, userMessage: sent }),
                     });
                     const data = await r.json().catch(() => ({}));
                     if (!r.ok || !data.jobId) return { error: data.error || `HTTP ${r.status}`, queued: !!data.queued, reason: data.reason || null };
-                    return { jobId: data.jobId, userMessage, conversationId };
+                    return { jobId: data.jobId, userMessage: sent, conversationId };
                 } catch (e) {
                     return { error: e && e.message ? e.message : String(e) };
                 }
@@ -2254,6 +2213,38 @@ export default function ChatContainer({
                             }
                             if (parsed.type === 'assistant_progress') {
                                 applyAssistantProgress(parsed);
+                                continue;
+                            }
+                            if (parsed.type === 'steer') {
+                                // The model has read what the user sent meanwhile.
+                                // What it wrote before that is a message of its own
+                                // now, and the reply goes on below theirs.
+                                const keep = parsed.keep || [];
+                                const live = useChatStore.getState();
+                                const chips = buildNativeChipEntries(live.streamingToolCalls.filter(t => !keep.includes(t.tool_call_id)));
+                                const written = parsed.reply ? parseThinkTags(parsed.reply.content) : null;
+                                const waiting = new Map(queuedRef.current.map(q => [q.id, q.message]));
+                                const added = [
+                                    ...(written ? [{
+                                        ...parsed.reply,
+                                        role: 'assistant',
+                                        content: written.content,
+                                        reasoning: written.reasoning || assistantReasoning || undefined,
+                                        toolCalls: chips.length ? chips : undefined,
+                                        tokenCount: tokenCount || undefined,
+                                        ...turnModels(live.streamingHandoff),
+                                    }] : []),
+                                    ...(parsed.messages || []).map(m => ({ ...(waiting.get(m.id) || m), steer: true })),
+                                ];
+                                updatedMessages = [...updatedMessages, ...added];
+                                if (live.activeConversationId === conversationId) splitStreamingMessage(added, keep);
+                                dropQueued(added.map(m => m.id));
+                                assistantContent = '';
+                                assistantReasoning = '';
+                                tokenCount = 0;
+                                startTime = Date.now();
+                                toolArgBuffers.clear();
+                                resetReveal();
                                 continue;
                             }
                             if (parsed.type === 'helper_review' || parsed.type === 'checker_review') {
@@ -2715,10 +2706,7 @@ export default function ChatContainer({
                 cancelAnimationFrame(throttleTimerRef.current);
                 throttleTimerRef.current = null;
             }
-            pendingContentRef.current = '';
-            pendingReasoningRef.current = '';
-            displayedContentLenRef.current = 0;
-            lastReasoningLenRef.current = 0;
+            resetReveal();
 
             // Process any remaining data in buffer
             if (buffer.trim() && buffer.startsWith('data: ')) {
@@ -2769,10 +2757,7 @@ export default function ChatContainer({
             // Both stay undefined on a single-model chat, and the message then
             // renders exactly as it does today.
             const turnHandoff = useChatStore.getState().streamingHandoff || null;
-            const answeredBy = turnHandoff ? (turnHandoff.lead || turnHandoff.primary || undefined) : undefined;
-            const assistedBy = (turnHandoff && turnHandoff.phase !== 'solo')
-                ? (turnHandoff.assistant || turnHandoff.helper || undefined)
-                : undefined;
+            const { answeredBy, assistedBy } = turnModels(turnHandoff);
             // The `assistant_progress` frames are cumulative for the turn, so
             // the record of the background work is folded onto the LAST
             // ask_assistant chip — the same place the server's save puts it.
@@ -2798,12 +2783,16 @@ export default function ChatContainer({
             // Handle connection lost — server continues in background, don't persist anything.
             // Just transition to background polling so the UI picks up when the server finishes.
             if (connectionLost) {
-                if (!userSwitchedConversation) {
-                    // Immediately check for background streaming and start polling
-                    checkActiveStreaming(conversationId);
-                }
                 // Skip saving partial content or error messages — the server
-                // will save the complete response when it finishes.
+                // will save the complete response when it finishes. The page
+                // follows it again as soon as this stream is let go (finally).
+            } else if (lastFinishReason === 'stop_by_user' && updatedMessages.length > currentMessages.length + 1
+                && !finalContent.trim() && !finalReasoning && toolCalls.length === 0) {
+                // Stopped right after the reply was split: there is nothing to add.
+                if (!userSwitchedConversation) clearStreaming();
+                saveMessages(conversationId, updatedMessages);
+                messageSaved = true;
+                showSnackbar('Generation stopped', 'info');
             } else if (inStreamError) {
                 // Genuine server-sent error (not a network disconnect)
                 // Save partial content if any, then show error
@@ -2904,7 +2893,7 @@ export default function ChatContainer({
             }
 
             // Update conversation title if it's the first message (user message only)
-            if (updatedMessages.length === 1) {
+            if (firstMessage) {
                 handleRenameConversation(
                     conversationId,
                     content.slice(0, 50) + (content.length > 50 ? '...' : '')
@@ -2958,11 +2947,11 @@ export default function ChatContainer({
             clearBackgroundPoll();
 
             if (connectionLost) {
-                // Connection was lost — restart background polling to track
-                // the server-side stream that's still running.
-                checkActiveStreaming(conversationId);
+                // Let go of the dead stream first: while this page owns one,
+                // checkActiveStreaming leaves the reply alone.
                 abortControllerRef.current = null;
                 switchingConversationRef.current = false;
+                if (useChatStore.getState().activeConversationId === conversationId) checkActiveStreaming(conversationId, { lost: true });
             } else {
                 // Only clear loading/streaming UI if we're still on the same conversation
                 const currentActiveId = useChatStore.getState().activeConversationId;
@@ -3015,52 +3004,67 @@ export default function ChatContainer({
         }
     };
 
-    // --- Queued messages ---------------------------------------------------
-    // While the model is streaming, the composer stays usable: a send queues
-    // the message instead of dropping it, and the queue auto-dispatches when
-    // the current response finishes (complete, error, or stopped). In-memory
-    // only — a refresh clears the queue (the input is free again anyway).
-    // A message typed while a reply streams: queued by default, but when the
-    // selected model has a FREE slot (llama.cpp --parallel > 1, sglang, or a
-    // second loaded model) it starts right away as a parallel sidecar turn on
-    // the server. Its reply is committed in order once the current reply lands.
+    // --- Messages typed while a reply runs ---------------------------------
+    // Such a message joins the running reply (utils/steering.js): the model
+    // notes an addition and does it after its current work, and a change of
+    // direction stops it. A message about something else is answered next to the
+    // reply when the model has a free slot (a "sidecar" turn on the server, its
+    // answer is added in order), and a separate task waits for the reply's end.
+    // In-memory only, except for what the server holds (see showWaiting).
+    // status: sending | steering (will be read) | queued | starting | working |
+    //         done | failed (the last four: answered next to the reply)
+    const patchQueued = (id, patch) => setQueuedMessages(prev => prev.map(q => (q.id === id ? { ...q, ...patch } : q)));
+    const dropQueued = (ids) => setQueuedMessages(prev => (prev.some(q => ids.includes(q.id)) ? prev.filter(q => !ids.includes(q.id)) : prev));
+    const replyRuns = () => useChatStore.getState().isStreaming;
+    const handToReply = async (item, now = false) => {
+        const r = await steerReply(item.conversationId, item.message, item.attachments, { now, running: () => replyRuns() && !continuingRef.current });
+        if (r.accepted) patchQueued(item.id, { status: 'steering', handedOver: true, note: steerNote(r) });
+        return r;
+    };
     const handleQueueMessage = async (content, attachedFiles) => {
         const convId = streamingConversationRef.current || activeConversationId;
         if (!convId) return;
-        const qid = crypto.randomUUID();
-        setQueuedMessages(prev => [...prev, {
-            id: qid,
-            conversationId: convId,
-            content,
-            attachments: attachedFiles,
-            status: 'queued',
-        }]);
+        const message = userMessage(content, attachedFiles);
+        const item = { id: message.id, conversationId: convId, content, attachments: attachedFiles, message, status: 'sending' };
+        setQueuedMessages(prev => [...prev, item]);
         clearAttachments();
-        const patchQ = (patch) => setQueuedMessages(prev => prev.map(q => (q.id === qid ? { ...q, ...patch } : q)));
+        const r = await handToReply(item);
+        if (r.accepted) return;
+        if (r.route !== 'parallel' || !replyRuns()) { patchQueued(item.id, { status: 'queued' }); return; }
+        patchQueued(item.id, { status: 'starting' });
         try {
-            const capRes = await fetch('/api/chat/capacity', { credentials: 'include' });
-            const cap = capRes.ok ? await capRes.json() : null;
-            const m = cap && Array.isArray(cap.models) ? cap.models.find(x => x.name === settings.model) : null;
-            if (!m || m.free <= 0) return;   // no free slot → stays queued
-            patchQ({ status: 'starting' });
-            const r = await handleSendMessage(content, attachedFiles, { parallel: true });
-            if (r && r.jobId) {
-                patchQ({ status: 'working', jobId: r.jobId, userMessage: r.userMessage, startedAt: Date.now(), progress: 'thinking…' });
-            } else {
-                // follow_up: same topic as the reply in progress → one window,
-                // runs right after it. no_slot: every slot is busy.
-                patchQ({ status: 'queued', note: r && r.reason === 'follow_up' ? 'follows up on the current reply · runs right after it' : (r && r.reason === 'no_slot' ? 'no free slot · runs after the current reply' : undefined) });
-            }
+            const turn = await handleSendMessage(content, attachedFiles, { parallel: true, message });
+            if (turn && turn.jobId) patchQueued(item.id, { status: 'working', jobId: turn.jobId, userMessage: turn.userMessage, startedAt: Date.now(), progress: 'thinking…' });
+            else patchQueued(item.id, { status: 'queued' });
         } catch {
-            patchQ({ status: 'queued' });
+            patchQueued(item.id, { status: 'queued' });
         }
     };
+    // "Now": the reply is interrupted for this message.
+    const steerQueuedNow = async (id) => {
+        const item = queuedRef.current.find(q => q.id === id);
+        if (!item) return;
+        if (item.status === 'steering') {
+            const r = await steerNow(item.conversationId, id);
+            if (r.accepted) patchQueued(id, { note: steerNote(r) });
+            return;
+        }
+        patchQueued(id, { status: 'sending' });
+        const r = await handToReply(item, true);
+        if (!r.accepted) patchQueued(id, { status: 'queued', note: r.reason === 'not_steerable' ? 'This reply cannot be interrupted' : undefined });
+    };
+    // "Later": it is sent as a message of its own when the reply is finished.
+    const steerQueuedLater = async (id) => {
+        const item = queuedRef.current.find(q => q.id === id);
+        if (item && await takeSteerBack(item.conversationId, id) !== 'taken') patchQueued(id, { status: 'queued', handedOver: false, note: undefined });
+    };
     const removeQueuedMessage = (id) => {
-        const q = queuedMessages.find(x => x.id === id);
+        const q = queuedRef.current.find(x => x.id === id);
         if (q && q.jobId) {
             fetch(`/api/conversations/${q.conversationId}/turns/${q.jobId}`, { method: 'DELETE', credentials: 'include' }).catch(() => {});
         }
-        setQueuedMessages(prev => prev.filter(x => x.id !== id));
+        if (q && (q.handedOver || q.status === 'sending')) takeSteerBack(q.conversationId, id);
+        dropQueued([id]);
     };
 
     // Poll the server for parallel (sidecar) turns in flight — status, the
@@ -3109,8 +3113,9 @@ export default function ChatContainer({
         if (queueDispatchRef.current) return;
         const next = queuedMessages.find(q => q.conversationId === activeConversationId);
         if (!next) return;
-        // Still running on a free slot — the poll flips it to done/failed.
-        if (next.status === 'working' || next.status === 'starting') return;
+        // On its way to the server, or being answered on a free slot (the
+        // poll flips that to done/failed).
+        if (next.status === 'sending' || next.status === 'working' || next.status === 'starting') return;
         queueDispatchRef.current = true;
         (async () => {
             try {
@@ -3139,7 +3144,7 @@ export default function ChatContainer({
                     showSnackbar(`Parallel reply failed (${next.error || 'unknown error'}) — sending it normally`, 'warning');
                     setQueuedMessages(prev => prev.filter(q => q.id !== next.id));
                     fetch(`/api/conversations/${next.conversationId}/turns/${next.jobId}`, { method: 'DELETE', credentials: 'include' }).catch(() => {});
-                    await handleSendMessage(next.content, next.attachments);
+                    await handleSendMessage(next.content, next.attachments, { message: next.message });
                     return;
                 }
                 // The global isStreaming flag can lag a background stream when
@@ -3151,8 +3156,15 @@ export default function ChatContainer({
                     const r = await fetch(`/api/conversations/${next.conversationId}/streaming`, { credentials: 'include' });
                     if (r.ok && (await r.json()).streaming) return;
                 } catch { /* status check unreachable — let the send surface any real error */ }
-                setQueuedMessages(prev => prev.filter(q => q.id !== next.id));
-                await handleSendMessage(next.content, next.attachments);
+                // The reply had this message and ended without reading it. Another
+                // open page of the chat may have sent it already.
+                if (next.handedOver) {
+                    const back = await takeSteerBack(next.conversationId, next.id);
+                    if (back === 'taken' || (back === 'unknown' && next.restored)) { dropQueued([next.id]); return; }
+                }
+                if (useChatStore.getState().messages.some(m => m.id === next.id)) { dropQueued([next.id]); return; }
+                dropQueued([next.id]);
+                await handleSendMessage(next.content, next.attachments, { message: next.message });
             } finally {
                 queueDispatchRef.current = false;
             }
@@ -3187,6 +3199,10 @@ export default function ChatContainer({
                             }
                         }
                         clearStreaming();
+                    } else if (!abortControllerRef.current) {
+                        // It was over already and this page had not heard of it.
+                        await reloadStored(convId);
+                        clearStreaming();
                     }
                 }
             } catch (e) {
@@ -3212,10 +3228,11 @@ export default function ChatContainer({
         const currentMsgs = useChatStore.getState().messages;
 
         // Build messages array with the continuation prompt
-        const apiMessages = currentMsgs.filter(msg => !msg.isError).map(msg => ({
+        const read = currentMsgs.filter(modelReads);
+        const apiMessages = joinSteered(read, read.map(msg => ({
             role: msg.role,
             content: msg.content
-        }));
+        })));
 
         // Add continuation prompt to API request only (not visible in chat)
         apiMessages.push({
@@ -3233,6 +3250,7 @@ export default function ChatContainer({
             if (sel) continuationPersona = sel.name;
         }
 
+        continuingRef.current = true;
         // Find the original message and remember its position
         const originalMsg = currentMsgs.find(m => m.id === messageId);
         const originalContent = originalMsg?.content || messageContent || '';
@@ -3563,6 +3581,7 @@ export default function ChatContainer({
                 showSnackbar(error.message || 'Failed to continue response', 'error');
             }
         } finally {
+            continuingRef.current = false;
             // Only clear loading/streaming UI if still on same conversation
             const currentActiveId = useChatStore.getState().activeConversationId;
             if (currentActiveId === conversationId) {
