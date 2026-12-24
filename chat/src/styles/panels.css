@@ -278,8 +278,9 @@
     .bagent-lightbox-url { font-size: 12px; }
 }
 
-/* A phone on its side: one 40px bar, the tabs move up into it. */
-@media (max-height: 500px) and (hover: none) and (pointer: coarse) {
+/* A phone on its side: one 40px bar, the tabs move up into it.
+   (Not a narrow one that is only short because the keyboard is open.) */
+@media (min-width: 560px) and (max-height: 500px) and (hover: none) and (pointer: coarse) {
     .page-head { grid-template: "title tools actions" var(--bar-h) / minmax(0, 1fr) auto auto; column-gap: 12px; }
     .page-title small { display: none; }
     .page-tools { max-width: calc(var(--app-w, 100vw) * .6); margin: 0; padding: 0; }
@@ -287,7 +288,7 @@
     .page-foot > * { flex: 0 1 160px; }
     .page-search { width: 240px; height: 32px; }
     .page-seg { height: 32px; }
-    .page-seg button { padding: 0 14px; }
+    .page-seg button { flex: 1 0 auto; padding: 0 12px; }
     .file-version { height: 32px; }
     .img-lightbox-bar .ui-icon-btn { width: 32px; height: 32px; }
 }

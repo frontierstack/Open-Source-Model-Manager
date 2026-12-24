@@ -1088,8 +1088,8 @@
     :is(.auto-page, .flow-new) .auto-btn:not(.auto-btn--accent, .auto-btn--danger) { color: var(--ink); }
     .auto-page :is(.page-foot .auto-btn, .auto-btn--block) { height: var(--ctl-h-lg); border-radius: 12px; font-size: 15px; font-weight: 600; }
     .page-foot .auto-btn--accent { order: 1; }
-    :is(.auto-btn, .cf-add, .cf-chip__rm, .cf-sub__x, .auto-panel__refbtn, .auto-step__art, .auto-edge-delete) { position: relative; }
-    :is(.auto-btn, .cf-add, .cf-chip__rm, .cf-sub__x, .auto-panel__refbtn, .auto-step__art, .auto-edge-delete)::after { content: ''; position: absolute; inset: min(0px, calc((100% - var(--tap)) / 2)); }
+    :is(.auto-btn, .cf-add, .cal__day, .cf-chip__rm, .cf-sub__x, .auto-panel__refbtn, .auto-step__art, .auto-edge-delete) { position: relative; }
+    :is(.auto-btn, .cf-add, .cal__day, .cf-chip__rm, .cf-sub__x, .auto-panel__refbtn, .auto-step__art, .auto-edge-delete)::after { content: ''; position: absolute; inset: min(0px, calc((100% - var(--tap)) / 2)); }
     :is(.auto-shell, .auto-page) :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
     .auto-switch__track { display: block; width: 40px; height: 22px; background: color-mix(in oklab, var(--ink) 24%, transparent); }
@@ -1118,13 +1118,13 @@
     html.kb-open .flow-tabs { display: none; }
 
     .flow-new { display: flex; gap: 8px; padding: 6px var(--gutter) 8px; }
-    .flow-new .auto-btn { flex: 1; min-width: 0; height: var(--ctl-h-lg); padding: 0 8px; border-radius: 12px; font-size: 14.5px; font-weight: 600; }
+    .flow-new .auto-btn { flex: 1 1 auto; min-width: 0; height: var(--ctl-h-lg); padding: 0 8px; border-radius: 12px; font-size: 14.5px; font-weight: 600; }
     .flow-new .auto-btn svg { width: 18px; height: 18px; }
     .flow-search, .flow-filter { position: sticky; top: calc(var(--bar-h) + env(safe-area-inset-top)); z-index: 3; display: flex; padding: 2px var(--gutter) 10px; background: var(--bg); }
     .flow-group { padding: 12px 16px 2px; color: var(--ink-3); font-size: 12px; font-weight: 600; }
     .pick { padding: 0 0 12px; }
     .pick section > .page-row { width: calc(100% - 16px); margin: 0 8px; }
-    .page-tile:is(.is-amber, .is-mint, .is-cyan, .is-violet, .is-coral) { background: color-mix(in oklab, var(--cat) 16%, transparent); color: var(--cat); }
+    .page-tile:is(.is-amber, .is-mint, .is-cyan, .is-violet, .is-coral) { background: color-mix(in oklab, var(--cat) 16%, transparent); color: color-mix(in oklab, var(--cat) 72%, var(--ink)); }
     .page-tile.is-amber { --cat: var(--cat-amber); }
     .page-tile.is-mint { --cat: var(--cat-mint); }
     .page-tile.is-cyan { --cat: var(--cat-cyan); }
@@ -1161,12 +1161,13 @@
     .auto-node__title { font-size: 14px; }
     .auto-node__type { color: var(--ink-3); font-size: 12px; }
     .auto-node__sub { font-size: 12.5px; }
-    .auto-node__power { display: none; } /* in the settings of the step */
+    .auto-node__power, .auto-node__dot { display: none; } /* in the settings of the step; the border shows the state */
     .auto-node__file, .auto-node__chip, .auto-node__handle-label { font-size: 12px; }
     .automation-flow .react-flow__handle { width: 14px; height: 14px; }
     .automation-flow .react-flow__handle::after { inset: -15px; }
     .automation-flow .react-flow__handle.clickconnecting { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 5px var(--accent-soft); }
     .automation-flow .react-flow__edge.selected .react-flow__edge-path { stroke: var(--accent); stroke-width: 3; }
+    .automation-flow .react-flow__edgelabel-renderer { z-index: 1001; } /* above the touch areas of the dots */
     .auto-edge-delete { width: 28px; height: 28px; background: var(--danger); border-color: transparent; color: #fff; opacity: 1; }
 
     .flow-dock { position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; display: flex; flex-direction: column; gap: 10px; padding: 0 12px calc(12px + env(safe-area-inset-bottom)); pointer-events: none; }
@@ -1216,7 +1217,7 @@
     .cf-text--multi { height: auto; min-height: 88px; max-height: calc(var(--app-h, 100vh) * .5); padding: 10px 12px; line-height: 1.45; resize: none; field-sizing: content; }
     .cf-text--mono { min-height: 220px; font-size: 14px; line-height: 1.5; overflow: auto; }
     .cf-val { height: auto; min-height: var(--ctl-h-lg); padding: 4px 8px; }
-    .cf-val .cf-text { width: auto; max-width: 100%; height: 32px; min-height: 0; padding: 0 4px; border: 0; background: transparent; }
+    .cf-val .cf-text { flex: 1 1 80px; width: auto; max-width: 100%; height: 32px; min-height: 0; padding: 0 4px; border: 0; background: transparent; }
     .cf-val .cf-text--multi { width: 100%; height: auto; padding: 5px 4px; }
     .cf-chip--multi .cf-chip__label { margin-bottom: 6px; }
     .cf-sub { height: 28px; padding: 0 0 0 9px; font-size: 13px; }
@@ -1255,8 +1256,7 @@
     .cf-chip-pill .cf-sub__x { width: 32px; height: 32px; }
 
     .cf-advhead { justify-content: space-between; width: 100%; min-height: 48px; padding: 0; border-top: 1px solid var(--rule); color: var(--ink); font-size: 15px; font-weight: 500; letter-spacing: 0; text-transform: none; }
-    .cf-advhead svg { width: 18px; height: 18px; color: var(--ink-3); transition: transform .16s; }
-    .cf-advhead[aria-expanded="true"] svg { transform: rotate(180deg); }
+    .cf-advhead svg { width: 18px; height: 18px; color: var(--ink-3); }
     .cf-board .auto-switch { display: flex; flex-direction: row-reverse; justify-content: space-between; gap: 12px; min-height: 36px; color: var(--ink); font-size: 15px; }
     .auto-panel__ref { margin: 0; padding: 6px 6px 6px 12px; border: 1px solid var(--rule); border-radius: 12px; background: var(--bg-2); font-size: 14px; }
     .auto-panel__ref code { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1309,9 +1309,11 @@
     .ai-test__head { font-size: 14px; line-height: 1.35; }
     .ai-test__passes { flex-shrink: 0; font-size: 12px; }
     .ai-test__node { font-size: 13px; }
+    .ai-diff__after { color: color-mix(in oklab, var(--ok) 65%, var(--ink)); }
+    .ai-diff__before { color: color-mix(in oklab, var(--danger) 80%, var(--ink)); }
     .ai-refine { flex-direction: column; align-items: stretch; }
     .ai-refine__input { flex: none; border-color: var(--rule); border-radius: 12px; background: var(--bg-2); font-size: 16px; padding: 10px 12px; resize: none; }
-    .auto-nbprev__name { font-size: 16px; }
+    .auto-nbprev__name { min-width: 0; font-size: 16px; }
     .auto-nbprev__base, .auto-nbprev__kv, .auto-nbprev__fields { font-size: 13px; }
     .auto-nbprev__desc { min-height: 64px; resize: none; border-radius: 10px; background: var(--bg-2); font-size: 16px; }
     .auto-nbprev__lbl { font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; }
@@ -1328,6 +1330,8 @@
     .auto-step { padding-bottom: 18px; }
     .auto-step__nm { justify-content: space-between; font-size: 15px; }
     .auto-step__tag { flex-shrink: 0; text-transform: capitalize; padding: 0; border: 0; background: transparent; font-size: 12.5px; font-weight: 400; letter-spacing: 0; }
+    .auto-step__tag:is(.s-completed, .s-success, .s-ok) { color: color-mix(in oklab, var(--ok) 65%, var(--ink)); }
+    .auto-step__tag:is(.s-failed, .s-error) { color: color-mix(in oklab, var(--danger) 80%, var(--ink)); }
     .auto-step__sum, .auto-step__err { font-size: 13.5px; }
     .auto-step__err { overflow-wrap: anywhere; }
     .auto-step__art { max-width: 100%; height: 32px; padding: 0 12px; border: 0; border-radius: 10px; font-size: 13.5px; }
@@ -1335,7 +1339,7 @@
 }
 
 /* On its side a phone has 300px of height: the tabs go to the left edge. */
-@media (max-height: 500px) and (hover: none) and (pointer: coarse) {
+@media (min-width: 560px) and (max-height: 500px) and (hover: none) and (pointer: coarse) {
     .auto-main.has-tabs { flex-direction: row-reverse; }
     .flow-tabs { flex-direction: column; justify-content: center; gap: 4px; padding: 0 4px 0 calc(4px + env(safe-area-inset-left)); border-top: 0; border-right: 1px solid var(--rule); }
     .flow-tabs button { flex: 0 0 44px; width: 48px; border-radius: 10px; }

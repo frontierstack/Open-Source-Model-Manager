@@ -8,7 +8,7 @@ import '@xyflow/react/dist/style.css';
 import './automation.css';
 import {
     ArrowLeft, Plus, Play, Square, Save, Trash2, Archive, ArchiveRestore,
-    Power, PowerOff, Copy, Check, ChevronDown, ChevronLeft, ChevronRight, History as HistoryIcon, X as CloseIcon, Download,
+    Power, PowerOff, Copy, Check, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, History as HistoryIcon, X as CloseIcon, Download,
     Wand2, FlaskConical, RotateCcw, CalendarDays,
     LayoutGrid, Workflow, ListChecks, Boxes, Blocks } from 'lucide-react';
 import { useChatStore } from '../../stores/useChatStore';
@@ -2860,7 +2860,7 @@ function ChipBoard({ node, ctx, onChange }) {
             {hasAdvanced && (
                 <div className="cf-sec">
                     <button type="button" className="cf-advhead" aria-expanded={advOpen} onClick={() => setAdvOpen(o => !o)}>
-                        {phone ? <>Advanced <ChevronDown aria-hidden /></> : <><span aria-hidden>{advOpen ? '▾' : '▸'}</span> Advanced</>}
+                        {phone ? <>Advanced {advOpen ? <ChevronUp aria-hidden /> : <ChevronDown aria-hidden />}</> : <><span aria-hidden>{advOpen ? '▾' : '▸'}</span> Advanced</>}
                     </button>
                     {advOpen && (<>
                         {shownAdv.length > 0 && <div className="cf-sec cf-fields">{shownAdv.map(renderField)}</div>}
