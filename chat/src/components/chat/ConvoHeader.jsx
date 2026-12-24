@@ -1,10 +1,12 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import { Star } from 'lucide-react';
+import { startedText } from '../../utils/chatList';
 
 /**
  * ConvoHeader — title + metadata block rendered above the message list,
  * matching the design reference. Shows conversation title, a metadata
  * strip (created time, message count, context usage), and quick actions.
+ * Phones show the same in the sheet behind the title (NavSheets, ChatSheet).
  */
 export default function ConvoHeader({
     title,
@@ -15,16 +17,7 @@ export default function ConvoHeader({
     favorite,
     onToggleFavorite,
 }) {
-    const startedStr = useMemo(() => {
-        if (!createdAt) return null;
-        const d = new Date(createdAt);
-        const now = new Date();
-        const sameDay = d.toDateString() === now.toDateString();
-        if (sameDay) {
-            return `Started ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-        }
-        return `Started ${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
-    }, [createdAt]);
+    const startedStr = startedText(createdAt);
 
     const isUnlimited = !maxContextTokens;
     const tokensStr = isUnlimited

@@ -1,58 +1,128 @@
-/* Questions, notices and the sign-in page on phones */
+/* Dialogs, questions, notices and the sign-in page. Their desktop look is in
+   index.css, except for the parts right below. */
 
-@media (max-width: 768px) {
+/* A notice counts down to the moment it leaves. */
+.toast-bar > div { transform-origin: left; animation: toast-time linear forwards; }
+@keyframes toast-time { to { transform: scaleX(0); } }
 
-    .glass-card,
-    .glass-card-elevated {
-        border-radius: var(--radius-md);
-    }
+/* ---- Sign in (components/SignIn.jsx) ---- */
+.auth-page { background: var(--bg-primary); }
+.auth-glow { background: var(--accent-muted); }
+.auth-mark { background: linear-gradient(135deg, var(--accent-secondary), var(--accent-primary)); box-shadow: 0 8px 24px var(--shadow-accent); }
+.auth-head p, .auth-page .pw-eye, .auth-link { color: var(--text-tertiary); }
+.auth-label { color: var(--text-secondary); }
+.auth-link.is-accent { color: var(--accent-primary); }
+.auth-form > * + * { margin-top: 20px; }
+.auth-form.is-long > * + * { margin-top: 16px; }
 
-    .btn-primary,
-    .btn-secondary {
-        padding: 0.375rem 0.75rem;
-        font-size: 0.75rem;
-    }
-
-    /* Touch-friendly button sizing */
-    .btn-icon {
-        width: 2.5rem;
-        height: 2.5rem;
-    }
-
-    /* Better dropdown positioning on mobile */
-    .dropdown-menu {
-        max-width: calc(100vw - 1rem);
-        max-height: 60vh;
+/* ---- Filled buttons ----
+   White on --danger and --accent-ink on --accent are hard to read in most
+   themes (1.6 to 3.8 to 1). On phones and in the sheets these buttons keep the
+   hue and take a lightness that carries their text: white on a color no
+   lighter than .56, or near-black on an accent that is light anyway. */
+.sb-drawer, .nav-sheet, .confirm-dlg, .auth-page { --fill: var(--accent); --on-fill: var(--accent-ink); --fill-danger: var(--danger); }
+@supports (color: oklch(from red calc(l - .1) c h)) {
+    .sb-drawer, .nav-sheet, .confirm-dlg, .auth-page {
+        --fill: oklch(from var(--accent) calc(l - clamp(0, (.66 - l) * 1000, 1) * max(0, l - .56)) c h);
+        --on-fill: oklch(from var(--accent) clamp(.18, (.66 - l) * 1000, 1) 0 h);
+        --fill-danger: oklch(from var(--danger) min(l, .55) c h);
     }
 }
+.nav-sheet .ui-btn-primary, .nav-sheet .ui-btn-primary:hover:not(:disabled) { background: var(--fill); color: var(--on-fill); }
 
 @screen phone {
-    /* --- Dialog shell --- */
-    .dlg-stage { padding: 0 !important; align-items: flex-start; }
-    .dlg-header { padding: 0 4px 0 16px !important; }
-    .dlg .ui-icon-btn { width: 44px; height: 44px; }
-    .dlg .ui-icon-btn svg { width: 18px; height: 18px; }
-    .dlg-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)) !important; }
-    .confirm-stage { align-items: flex-end; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); }
-    .confirm-dlg .dlg-footer { padding: 4px 16px 16px; border-top: 0; background: transparent; }
-    .confirm-dlg .dlg-footer .ui-btn { flex: 1; height: 48px; font-size: 15px; --fs: 15px; justify-content: center; border-radius: 12px; }
-    .confirm-dlg .confirm-body > .ui-icon-btn { display: none; }
+    /* ---- Dialog shell: a whole screen with a 48px header ---- */
+    .dlg-backdrop { background: rgb(0 0 0 / .5); backdrop-filter: none; -webkit-backdrop-filter: none; }
+    .dlg-stage { padding: 0; align-items: flex-start; }
+    .dlg-header { height: calc(var(--bar-h) + env(safe-area-inset-top)); padding: env(safe-area-inset-top) 12px 0 16px; gap: 8px; border-color: var(--rule-2); }
+    .dlg-title { font-size: 16px; --fs: 16px; }
+    .dlg-header .ui-icon-btn-lg { width: 30px; height: 30px; border-radius: 50%; background: color-mix(in oklab, var(--ink) 8%, transparent); color: var(--ink-2); }
+    .dlg-header .ui-icon-btn-lg svg { width: 16px; height: 16px; }
+    .dlg-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
 
-    /* --- Notices: under the toolbar, never over the composer --- */
-    .toast-stack { top: calc(58px + env(safe-area-inset-top)); bottom: auto; left: 10px; right: 10px; }
-    .toast-item { min-width: 0; max-width: none; }
-    .toast-item .toast-close { width: 44px; height: 44px; top: 0; right: 0; }
+    /* ---- Questions: a sheet at the bottom. The stage lets a tap beside the
+       question through to the backdrop, which cancels it. ---- */
+    .confirm-stage { align-items: flex-end; padding: 0; pointer-events: none; }
+    .confirm-dlg {
+        max-width: 520px; max-height: 100%; pointer-events: auto;
+        border-bottom: 0; border-radius: 22px 22px 0 0; box-shadow: none; padding-bottom: env(safe-area-inset-bottom);
+        animation: sheet-up .22s cubic-bezier(.2, .8, .3, 1);
+    }
+    .confirm-dlg .confirm-icon, .confirm-dlg .confirm-body > .ui-icon-btn { display: none; }
+    .confirm-dlg .confirm-body { min-height: 0; overflow-y: auto; padding: 22px 20px 4px; }
+    .confirm-dlg h3 { margin: 0; font-size: 17px; --fs: 17px; font-weight: 650; letter-spacing: -.01em; overflow-wrap: anywhere; }
+    .confirm-dlg p { margin: 6px 0 0; font-size: 15px; --fs: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+    .confirm-dlg .dlg-footer { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 16px 20px 20px; border: 0; background: none; }
+    .confirm-dlg .ui-btn { height: 44px; border-radius: 12px; font-size: 15px; --fs: 15px; font-weight: 600; }
+    .confirm-dlg .ui-btn-secondary { color: var(--ink); }
+    .confirm-dlg .ui-btn-primary, .confirm-dlg .ui-btn-primary:hover:not(:disabled) { background: var(--fill); color: var(--on-fill); }
+    .confirm-dlg .ui-btn-danger, .confirm-dlg .ui-btn-danger:hover:not(:disabled) { background: var(--fill-danger); }
 
-    /* --- Sign in --- */
-    .auth-page { align-items: flex-start !important; padding: max(24px, 9vh) 0 24px; }
-    .auth-page .glass-card { padding: 20px !important; }
-    .auth-page .input-field { font-size: 16px; min-height: 46px; }
-    .auth-page .pw-eye { right: 0; width: 46px; height: 46px; display: grid; place-items: center; }
-    .auth-page button[type="submit"] { min-height: 48px; font-size: 15px; }
+    /* ---- Notices: under the toolbar and clear of the chat box, so three at
+       most, two above a keyboard or on a phone on its side. The newest is on
+       top: it stays where it is when others come and go. ---- */
+    .toast-stack { inset: calc(var(--bar-h) + 8px + env(safe-area-inset-top)) 12px auto; flex-direction: column-reverse; align-items: center; }
+    .toast-stack > * { width: 100%; max-width: 440px; }
+    .toast-stack > :nth-last-child(n + 4), .kb-open .toast-stack > :nth-last-child(n + 3) { display: none; }
+    .toast-item { min-width: 0; max-width: none; padding: 10px 8px 10px 12px; gap: 10px; overflow: visible; box-shadow: 0 8px 24px -8px rgb(0 0 0 / .4); }
+    .toast-item .toast-icon { margin-top: 1px; }
+    .toast-item .toast-msg { font-size: 14px; --fs: 14px; line-height: 20px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+    .toast-item.is-held .toast-msg { -webkit-line-clamp: none; }
+    .toast-item .toast-close { position: relative; inset: auto; width: 24px; height: 24px; margin: -2px 0; color: var(--ink-2); }
+    .toast-item .toast-close svg { width: 16px; height: 16px; }
+    .toast-item .toast-bar { display: none; }
+    .toast-item.animate-toast-enter { animation: toast-down .2s ease-out; }
+    .toast-item.animate-toast-exit { animation: toast-down .18s ease-in reverse forwards; }
+
+    /* ---- Sign in: a plain column that scrolls when it has to ---- */
+    .app-loading { min-height: 0; height: var(--app-h, 100vh); background: var(--bg); }
+    .app-loading p { color: var(--ink-2); }
+
+    .auth-page { display: flex; align-items: flex-start; min-height: 0; height: var(--app-h, 100vh); overflow: hidden auto; container-type: size; background: var(--bg); }
+    .auth-glow { display: none; }
+    .auth-column {
+        max-width: 400px; margin: auto; animation: none;
+        /* More room below than above: a column in the exact middle looks low. */
+        padding: calc(16px + env(safe-area-inset-top)) 24px calc(16px + clamp(0px, 9cqh, 72px));
+    }
+    .auth-head { margin-bottom: 24px; }
+    .auth-mark { width: 46px; height: 46px; border-radius: 14px; margin-bottom: 14px; background: var(--fill); box-shadow: none; }
+    .auth-mark svg { width: 23px; height: 23px; color: var(--on-fill); }
+    .auth-head h1 { margin: 0 0 3px; font-size: 23px; font-weight: 650; letter-spacing: -.02em; line-height: 1.25; color: var(--ink); background: none; -webkit-text-fill-color: currentColor; }
+    .auth-head p { font-size: 14.5px; line-height: 1.4; color: var(--ink-2); }
+    .auth-card { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+    .auth-form > * + *, .auth-form.is-long > * + * { margin-top: 14px; }
+    .auth-label { margin-bottom: 6px; font-size: 13.5px; line-height: 1.3; color: var(--ink-2); }
+    .auth-page .input-field { height: 44px; padding: 0 14px; border-color: var(--rule); border-radius: 12px; background: var(--surface); color: var(--ink); font-size: 16px; }
+    .auth-page .input-field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent); }
+    .auth-page .input-field::placeholder { color: var(--quiet); font-weight: 400; opacity: 1; }
+    .auth-page .input-field:has(+ .pw-eye) { padding-right: 48px; }
+    .auth-page .pw-eye { right: 4px; width: 36px; height: 36px; display: grid; place-items: center; color: var(--ink-3); }
+    .auth-page .auth-submit, .auth-page .auth-submit:hover:not(:disabled) { height: 46px; padding: 0; border-radius: 12px; background: var(--fill); color: var(--on-fill); font-size: 16px; font-weight: 600; box-shadow: none; }
+    .auth-form > .auth-submit { margin-top: 18px; }
+    .auth-link, .auth-link.is-accent { min-height: 40px; padding: 0 12px; color: var(--ink-2); font-size: 14.5px; font-weight: 500; }
+    .auth-more { margin-top: 8px; }
+    .auth-note { margin-bottom: 14px; padding: 10px 14px; border-radius: 12px; font-size: 14px; line-height: 1.4; color: var(--ink); }
+    .auth-note.is-error { background: color-mix(in oklab, var(--danger) 12%, transparent); border-color: color-mix(in oklab, var(--danger) 45%, transparent); }
+    .auth-note.is-ok { background: color-mix(in oklab, var(--ok) 12%, transparent); border-color: color-mix(in oklab, var(--ok) 45%, transparent); }
+
+    /* The five fields of the reset form just fit a small phone without the mark. */
+    @container (max-height: 720px) { .auth-column:has(.is-long) .auth-mark { display: none; } }
+    /* Keyboard open, or a phone on its side: the form is what matters. */
+    @container (max-height: 460px) {
+        .auth-mark, .auth-head p { display: none; }
+        .auth-head { margin-bottom: 12px; }
+        .auth-column { padding-top: 10px; padding-bottom: 10px; }
+    }
 }
 
 @media (max-height: 500px) and (hover: none) and (pointer: coarse) {
-    .auth-page { padding-top: 16px; }
-    .auth-page .text-center.mb-8 { margin-bottom: 14px; }
-    .auth-page .w-16 { display: none; }
+    .toast-stack > :nth-last-child(n + 3) { display: none; }
+}
+
+@keyframes toast-down { from { opacity: 0; transform: translateY(-12px); } }
+@media (prefers-reduced-motion: reduce) {
+    @screen phone {
+        .confirm-dlg, .toast-item.animate-toast-enter, .toast-item.animate-toast-exit { animation: none; }
+    }
 }

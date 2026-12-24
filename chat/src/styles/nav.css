@@ -1,160 +1,175 @@
-/* Toolbar, conversation header, drawer and bottom sheets on phones */
+/* Getting around: the toolbar, the chat list as a drawer, and the sheets that
+   open from them (ChatHeader, ChatDrawer, NavSheets). The desktop look of the
+   toolbar and the sidebar is in index.css. */
 
-/* Chat rows on any touch screen: one "more" button, never four icons over the title */
-.sb-row-more { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; margin: -4px 0; color: var(--ink-3); }
-.sb-row-more svg { width: 18px; height: 18px; }
-.sb-folder-more { position: absolute; right: 4px; top: 50%; margin: 0; transform: translateY(-50%); }
-.sb-scrim { position: fixed; inset: 0; z-index: 45; background: rgb(0 0 0 / .55); opacity: 0; visibility: hidden; transition: opacity .25s ease-out, visibility 0s .25s; }
-.sb-scrim.is-open { opacity: 1; visibility: visible; transition: opacity .25s ease-out, visibility 0s; }
+/* Small print. --ink-3 alone is too faint for it in about half of the themes. */
+.app-toolbar, .sb-drawer, .nav-sheet, .auth-page { --quiet: color-mix(in oklab, var(--ink-2) 70%, var(--ink-3)); }
 
-@media (prefers-reduced-motion: reduce) {
-    .sb-drawer, .sb-scrim { transition: none !important; }
+/* ---- Sheets of a chat, a folder and the account: phones and tablets ---- */
+
+.sheet:has(.nav-sheet) .sheet-title { -webkit-line-clamp: 6; } /* here the whole title can be read */
+
+.sheet-facts { margin: -3px 12px 10px; color: var(--quiet); font-size: 13px; line-height: 1.45; }
+.sheet-facts > span { white-space: nowrap; }
+.sheet-facts > span:not(:last-child)::after { content: ' · '; white-space: normal; }
+.sheet-meter { height: 4px; margin: 0 12px 12px; border-radius: 2px; overflow: hidden; background: color-mix(in oklab, var(--ink) 12%, transparent); }
+.sheet-meter > div { height: 100%; border-radius: 2px; background: var(--accent); }
+.sheet-meter.is-full > div { background: var(--warning); }
+
+.sheet-item > .sheet-note { flex: 0 1 auto; max-width: 45%; color: var(--quiet); font-size: 13px; }
+.sheet-item.is-starred svg { color: var(--warning); }
+.nav-sheet .is-danger, .nav-sheet .is-danger svg { color: color-mix(in oklab, var(--danger) 80%, var(--ink)); }
+
+/* iOS lays the keyboard over the page, so a sheet with a text field is held in
+   the part of the screen that can be seen. */
+.sheet-root:has(.sheet-form) { bottom: auto; height: var(--app-h, 100%); }
+.sheet-form { display: grid; gap: 14px; padding: 4px 12px 6px; }
+.sheet-field {
+    width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 12px; outline: 0;
+    background: var(--bg); color: var(--ink); font: inherit; font-size: 16px;
 }
+.sheet-field::placeholder { color: var(--quiet); opacity: 1; }
+.sheet-field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent); }
+.sheet-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sheet-actions .ui-btn { height: 42px; border-radius: 12px; font-size: 15px; font-weight: 600; }
+.sheet-actions .ui-btn-secondary { color: var(--ink); }
 
-@media (max-width: 480px) {
+/* ---- Tablets: the desktop sidebar, with one "more" button per row instead
+   of four icons that need a mouse to show up ---- */
 
-    /* Header adjustments */
-    header {
-        padding-left: 0.5rem !important;
-        padding-right: 0.5rem !important;
-    }
+.sb-row-more { width: 30px; height: 30px; border-radius: 8px; color: var(--ink-3); }
+.sb-row-more svg { width: 17px; height: 17px; }
+.sb-folder-more { position: absolute; right: 4px; top: calc(50% - 15px); }
 
-    /* Model dropdown - smaller on tiny screens */
-    header button span.truncate {
-        max-width: 100px !important;
-    }
-}
-
-@media (max-width: 768px) {
-
-    /* Tighter spacing on mobile */
-    .sidebar-item {
-        padding: 0.375rem 0.625rem;
-        gap: 0.375rem;
-    }
-
-    /* User menu - prevent overflow */
-    header .relative > div[class*="absolute"] {
-        right: 0;
-        left: auto;
-    }
-}
-
-@media (hover: none), (max-width: 640px) {
-    /* Sidebar chat-row actions (favorite/move/edit/delete) — were opacity:0 until hover */
-    .chat-row-actions {
-        opacity: 1 !important;
-    }
-    .chat-row-actions button {
-        min-width: 28px !important;
-        min-height: 28px !important;
-    }
-}
-
-@media (max-width: 640px) {
-    header .breadcrumb-item:not(:last-of-type) {
-        display: none !important;
-    }
-    header .breadcrumb-spacer {
-        display: none !important;
-    }
-    header .breadcrumb-item {
-        max-width: 60vw !important;
-    }
-    /* Hide the "Artifacts" text label on the right-side toggle, keep the eye icon */
-    header .artifacts-toggle-label {
-        display: none !important;
-    }
-}
-
-@media (max-width: 640px) {
-    .sb-group-label, .sb-subtitle, .sb-count, .sb-footer, .sb-footer * { font-size: 12px; }
-    .app-toolbar-menu-head span { font-size: 12px; }
-    .app-toolbar .ctl-chip { height: 36px; min-height: 36px; padding: 0 10px; }
-
-    /* --- Sidebar drawer: taller rows, a bigger search box, and per-row
-       actions behind a "more" button instead of four always-visible icons
-       (those squeezed every title to ~14 characters). --- */
-    .sb-row { min-height: 44px; font-size: 14.5px; padding-right: 4px; gap: 6px; }
-    .sb-folder { height: 40px; font-size: 14px; }
-    .sb-search { height: 44px; }
-    .sb-search input { font-size: 16px; } /* 16px also stops iOS zoom-on-focus */
-    .sb-row-more { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; color: var(--ink-3); }
-    .sb-row .chat-row-actions { opacity: 0 !important; pointer-events: none; right: 42px; gap: 2px; }
-    .sb-row .chat-row-actions.is-open { opacity: 1 !important; pointer-events: auto; }
+@media (min-width: 768px) and (min-height: 500.02px) and (hover: none) and (pointer: coarse) {
+    .app-toolbar .ctl-icon-md, .app-toolbar .ctl-chip { min-width: 36px; height: 36px; }
+    .app-toolbar .ctl-icon-md svg { width: 18px; height: 18px; }
+    .sb-row { min-height: 42px; }
+    .sb-folder { min-height: 40px; }
+    .sb-row { padding-right: 4px; }
     .sb-row:hover .sb-row-title { padding-right: 0; }
-    .sb-row:has(.chat-row-actions.is-open) .sb-row-title { padding-right: 150px; }
-    .chat-row-actions .ctl-icon-xs { width: 36px !important; height: 36px !important; min-width: 36px !important; min-height: 36px !important; }
-    .chat-row-actions .ctl-icon-xs svg { width: 15px; height: 15px; }
-    .sb-folder-actions .ctl-icon-xs { width: 34px; height: 34px; }
-    .sb-folder-actions .ctl-icon-xs svg { width: 14px; height: 14px; }
-
-    /* --- Conversation header: the toolbar already shows the title, so keep
-       this one compact (it was 22px + breadcrumb + 44px of padding). --- */
-    .convo-head { padding-bottom: 12px !important; margin-bottom: 14px !important; gap: 10px !important; }
-    .convo-crumbs { display: none !important; }
-    .convo-title { font-size: 18px !important; line-height: 1.25; }
-    .convo-meta { font-size: 12.5px !important; margin-top: 4px !important; }
-}
-
-@media (max-width: 640px) {
-    /* The toolbar already names the conversation: a compact header here. */
-    .convo-title { font-size: 16px !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .convo-meta { font-size: 12px !important; gap: 6px !important; flex-wrap: nowrap !important; overflow: hidden; white-space: nowrap; }
-    .convo-meta > * { flex-shrink: 0; }
-    .convo-meta > *:last-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .convo-head .ctl-icon-md { width: 34px; height: 34px; }
+    .sb-search input, .sb-inline-input { font-size: 16px; } /* smaller makes iOS zoom in */
 }
 
 @screen phone {
-    .overflow-y-auto, .sidebar-scroll, .dlg-body { overscroll-behavior: contain; }
+    /* A finger leaves :hover behind on whatever it touched last, so controls
+       here have one resting look (--rest) and one while they are pressed. */
+    :is(.app-toolbar, .sb-drawer) .ctl { background: var(--rest, transparent); color: var(--ink-2); }
+    :is(.app-toolbar, .sb-drawer) .ctl:active { background: var(--ctl-active); }
 
-    /* --- Toolbar: 44px buttons; a long title gets two lines instead of being
-       cut here and repeated, cut again, in the header below --- */
-    .app-toolbar { gap: 4px; min-height: 52px; padding: env(safe-area-inset-top) calc(4px + env(safe-area-inset-right)) 0 calc(4px + env(safe-area-inset-left)) !important; }
-    .app-toolbar .ctl-icon-md { width: 44px; height: 44px; }
-    .app-toolbar .ctl-icon-md svg { width: 20px; height: 20px; }
-    .app-toolbar .ctl-chip { width: 44px; height: 44px; min-height: 44px; padding: 0; }
-    .app-toolbar .ctl-chip svg { width: 19px; height: 19px; }
-    .app-toolbar-right { gap: 0; }
-    .app-toolbar-user { height: 44px; padding: 0 8px; }
-    .app-toolbar-user .app-avatar { width: 28px; height: 28px; font-size: 12px; }
-    .app-toolbar-user svg.app-chev { display: none; }
-    .app-toolbar-menu .ctl-pop-item { min-height: 44px; font-size: 14.5px; }
-    header .app-toolbar-crumbs { max-width: none; flex: 1; padding-left: 0; }
-    header .app-toolbar-crumbs .breadcrumb-item:last-of-type {
-        max-width: none !important; white-space: normal; font-size: 14.5px; line-height: 1.25; font-weight: 600;
-        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere;
+    /* ---- Toolbar ---- */
+    .app-toolbar {
+        gap: 4px;
+        min-height: calc(var(--bar-h) + env(safe-area-inset-top));
+        /* 8px here and 8px inside each button put the icons on the page gutter */
+        padding-left: calc(8px + env(safe-area-inset-left)); padding-right: calc(8px + env(safe-area-inset-right));
+        border-color: var(--rule-2);
     }
-    header .breadcrumb-item:not(:last-of-type), header .breadcrumb-spacer, header .artifacts-toggle-label { display: none !important; }
+    .bar-title { flex: 1; min-width: 0; margin: 0; color: var(--ink); font-size: 16px; font-weight: 600; letter-spacing: -.01em; line-height: 1.4; }
+    .bar-title span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar-title > span { padding: 0 8px; }
+    .app-toolbar .bar-title-btn { max-width: 100%; height: 36px; padding: 0 6px 0 8px; gap: 3px; color: var(--ink); font: inherit; letter-spacing: inherit; }
+    .bar-title-btn svg { width: 15px; height: 15px; margin-top: 1px; color: var(--ink-3); }
+    .bar-artifacts { height: 36px; padding: 0 8px; gap: 5px; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .bar-artifacts svg { width: 20px; height: 20px; }
+    .bar-artifacts[aria-pressed="true"] { --rest: var(--accent-soft); }
 
-    /* --- Conversation header: one quiet line --- */
-    .convo-crumbs, .convo-title { display: none !important; }
-    .convo-head { align-items: center !important; padding-bottom: 0 !important; margin-bottom: 8px !important; border-bottom: 0 !important; }
-    .convo-meta { margin-top: 0 !important; font-size: 12.5px !important; }
-    .convo-head .ctl { width: 44px; height: 44px; border-color: transparent !important; background: transparent !important; }
-    .convo-head .ctl svg { width: 18px !important; height: 18px !important; }
+    /* ---- Drawer ---- */
+    .sb-scrim {
+        position: fixed; inset: 0; z-index: 45; background: rgb(0 0 0 / .5);
+        opacity: 0; visibility: hidden; transition: opacity .2s ease-out, visibility 0s .2s;
+    }
+    .sb-drawer {
+        position: fixed; top: 0; left: 0; z-index: 50; container-type: size;
+        width: calc(min(84%, 320px) + env(safe-area-inset-left)); height: var(--app-h, 100%);
+        padding-left: env(safe-area-inset-left);
+        display: flex; flex-direction: column; outline: 0; touch-action: pan-y;
+        background: var(--bg-2); color: var(--ink); border-right: 1px solid var(--rule);
+        /* Hidden once it has slid out: away from Tab and from screen readers. */
+        transform: translateX(-100%); visibility: hidden;
+        transition: transform .22s cubic-bezier(.2, .8, .3, 1), visibility 0s .22s;
+    }
+    .sb-layer.is-open > * { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+    .sb-layer.is-open > .sb-drawer { box-shadow: 0 12px 40px rgb(0 0 0 / .35); }
 
-    /* --- Drawer --- */
-    .sb-drawer .sb-row { min-height: 48px; font-size: 15px; padding-right: 2px; gap: 4px; }
-    .sb-drawer .sb-row:hover .sb-row-title { padding-right: 0; }
-    .sb-drawer .sb-folder { height: 46px; font-size: 14.5px; }
-    .sb-drawer .sb-search { height: 44px; }
-    .sb-drawer .sb-search input, .sb-drawer .sb-inline-input { font-size: 16px; }
-    .sb-drawer .sb-inline-input { height: 40px; }
-    .sb-drawer .ctl-icon-xs { width: 44px; height: 44px; }
-    .sb-drawer .ctl-icon-xs svg { width: 17px; height: 17px; }
-    .sb-drawer .ctl-icon-md { width: 44px; height: 44px; }
-    .sb-drawer .ctl-icon-md svg { width: 20px; height: 20px; }
-    .sb-drawer .ctl-primary, .sb-drawer .ctl-secondary, .sb-drawer .ctl-ghost { height: 44px; font-size: 14.5px; }
+    /* Top: name and close button, the search below them. */
+    .sb-top { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 12px; padding: env(safe-area-inset-top) 16px 0; }
+    .sb-app { margin: 0; font-size: 17px; font-weight: 650; letter-spacing: -.015em; line-height: var(--bar-h); white-space: nowrap; }
+    .sb-close { width: 30px; height: 30px; border-radius: 50%; --rest: color-mix(in oklab, var(--ink) 8%, transparent); }
+    .sb-close svg { width: 16px; height: 16px; }
+    .sb-top .sb-search { grid-column: 1 / -1; padding: 0 6px 0 12px; }
+    .sb-top .sb-search > svg { width: 18px; height: 18px; }
+    .sb-top .sb-search input { font-size: 16px; }
+    .sb-top .sb-search input::placeholder { color: var(--quiet); opacity: 1; }
+    .sb-top .sb-search input::-webkit-search-cancel-button { display: none; }
+
+    /* List. Icons start on the gutter (16), the labels beside them at 47. */
+    .sb-list {
+        flex: 1; min-height: 0; overflow-y: auto; padding: 8px 8px 20px; scrollbar-gutter: auto;
+        mask-image: linear-gradient(transparent, #000 8px); /* rows fade out under the search field */
+    }
+    .sb-nav { display: grid; gap: 2px; }
+    .sb-line { display: flex; align-items: center; min-width: 0; }
+    .sb-drawer .sb-link { flex: 1; min-width: 0; height: var(--ctl-h-lg); padding: 0 8px; gap: 12px; justify-content: flex-start; color: var(--ink); font-size: 15px; font-weight: 500; }
+    .sb-link svg { width: 19px; height: 19px; color: var(--ink-3); }
+    .sb-link > span:not(.sb-size) { min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
+    .sb-drawer .sb-new { font-weight: 600; }
+    .sb-new svg { width: 27px; height: 27px; margin: 0 -4px; padding: 5px; border-radius: 50%; background: var(--fill); color: var(--on-fill); }
+    .sb-size { margin-left: auto; color: var(--quiet); font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+    .is-starred .sb-link svg { color: var(--warning); fill: currentColor; }
+    .sb-drawer .ctl-danger { color: var(--danger); }
+
+    .sb-group { margin-top: 2px; }
+    .sb-nav + .sb-group { margin-top: 12px; }
+    .sb-age { margin: 18px 8px 4px; color: var(--quiet); font-size: 13px; font-weight: 600; line-height: 1.4; }
+
+    /* Chats inside a group line up with its name; a line ties them to its icon. */
+    .sb-nest { position: relative; margin-left: 31px; }
+    .sb-nest::before { content: ''; position: absolute; left: -14px; top: 2px; bottom: 4px; width: 1px; background: var(--rule); }
+    .sb-nest > p { margin: 0; padding: 0 8px; color: var(--quiet); font-size: 13.5px; line-height: 38px; }
+
+    .sb-drawer .sb-row { min-height: 0; height: var(--ctl-h-lg); margin: 2px 0; padding: 0; gap: 0; background: transparent; color: var(--ink); font-size: 15px; }
+    .sb-drawer .sb-row:has(.sb-open:active) { background: var(--ctl-active); }
+    .sb-drawer .sb-row.is-active { background: var(--accent-soft); }
+    .sb-drawer .sb-row::before { display: none; }
+    .sb-drawer .sb-row.is-active .sb-row-title { font-weight: 600; }
+    .sb-open { flex: 1; min-width: 0; height: 100%; padding: 0 0 0 8px; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+    .sb-open .sb-row-title { display: block; padding: 0; line-height: 1.4; }
+    .sb-open:focus-visible { outline: 2px solid var(--ctl-ring); outline-offset: -2px; border-radius: var(--ctl-r-md); }
+    .sb-drawer .sb-row-more { margin: 0 2px 0 7px; color: var(--ink-3); }
+
+    .sb-empty { margin: 22px 8px; color: var(--quiet); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+    .sb-empty p { margin: 0 0 12px; }
+    .sb-empty .ctl { border: 1px solid var(--rule); padding: 0 14px; }
+    .sb-loading { padding-top: 20px; }
+    .sb-loading > div { height: 12px; margin: 16px 8px 32px; border-radius: 6px; background: color-mix(in oklab, var(--ink) 9%, transparent); animation: sb-wait 1.4s ease-in-out infinite alternate; }
+
+    /* Bottom: account and settings. */
+    .sb-foot {
+        display: flex; align-items: center; gap: 4px; flex-shrink: 0;
+        height: calc(56px + env(safe-area-inset-bottom)); padding: 0 8px env(safe-area-inset-bottom); border-top: 1px solid var(--rule-2);
+    }
+    .sb-drawer .sb-account { flex: 1; min-width: 0; height: 44px; padding: 0 8px; gap: 10px; justify-content: flex-start; color: var(--ink); font-size: 15px; font-weight: 500; }
+    .sb-user { min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
+    .sb-drawer .sb-avatar { background: var(--accent-soft); color: var(--ink); font-size: 13px; box-shadow: none; }
+
+    /* Little height left (keyboard open): the matches need it more. */
+    @container (max-height: 420px) { .is-searching .sb-foot { display: none; } }
 }
 
+/* Little height, on its side or above a keyboard: search and close button in
+   one row without the name, two columns of actions. */
 @media (max-height: 500px) and (hover: none) and (pointer: coarse) {
-    .app-toolbar { min-height: 46px; }
+    .sb-top { grid-template-columns: minmax(0, 1fr) auto; height: calc(48px + env(safe-area-inset-top)); }
+    .sb-app { display: none; }
+    .sb-top .sb-search { grid-area: 1 / 1; height: 36px; }
+    .sb-foot { height: calc(46px + env(safe-area-inset-bottom)); }
+    .sb-drawer .sb-account { height: 40px; }
+    .nav-sheet .sheet-items { display: grid; grid-template-columns: 1fr 1fr; }
 }
 
-@media (min-width: 768px) and (min-height: 500.02px) and (hover: none) and (pointer: coarse) {
-    .app-toolbar .ctl-icon-md, .app-toolbar .ctl-chip { min-width: 40px; height: 40px; min-height: 40px; }
-    .sb-row { min-height: 42px; }
-    .sb-row:hover .sb-row-title { padding-right: 0; }
+@keyframes sb-wait { from { opacity: .5; } }
+@media (prefers-reduced-motion: reduce) {
+    .sb-scrim, .sb-drawer { transition: none; }
+    .sb-loading > div { animation: none; }
 }

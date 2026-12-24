@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { CheckCircle, XCircle, AlertTriangle, Info, X } from 'lucide-react';
+import { matches, PHONE_QUERY } from '../utils/overlay';
 
 // Toast Context
 const ToastContext = createContext(null);
@@ -16,36 +17,18 @@ const toastConfig = {
 // Individual Toast component
 function ToastItem({ toast, onDismiss }) {
     const [isExiting, setIsExiting] = useState(false);
-    const [progress, setProgress] = useState(100);
+    // Phones cut a long notice to two lines. A tap shows all of it and keeps it
+    // until it is closed.
+    const [held, setHeld] = useState(false);
     const config = toastConfig[toast.severity] || toastConfig.info;
     const Icon = config.icon;
     const duration = toast.duration || 3000;
 
     useEffect(() => {
-        // Progress bar animation
-        const startTime = Date.now();
-        let animationFrame = 0;
-        const animateProgress = () => {
-            const elapsed = Date.now() - startTime;
-            const remaining = Math.max(0, 100 - (elapsed / duration) * 100);
-            setProgress(remaining);
-
-            if (remaining > 0) {
-                animationFrame = requestAnimationFrame(animateProgress);
-            }
-        };
-        animationFrame = requestAnimationFrame(animateProgress);
-
-        // Auto-dismiss timer
-        const timer = setTimeout(() => {
-            handleDismiss();
-        }, duration);
-
-        return () => {
-            clearTimeout(timer);
-            cancelAnimationFrame(animationFrame);
-        };
-    }, [duration]);
+        if (held) return undefined;
+        const timer = setTimeout(() => handleDismiss(), duration);
+        return () => clearTimeout(timer);
+    }, [duration, held]);
 
     const handleDismiss = () => {
         setIsExiting(true);
@@ -56,9 +39,10 @@ function ToastItem({ toast, onDismiss }) {
 
     return (
         <div
-            className={`toast-item ${config.cls} ${isExiting ? 'animate-toast-exit' : 'animate-toast-enter'}`}
+            className={`toast-item ${config.cls} ${isExiting ? 'animate-toast-exit' : 'animate-toast-enter'}${held ? ' is-held' : ''}`}
             role="alert"
             aria-live="polite"
+            onClick={() => { if (matches(PHONE_QUERY)) setHeld(true); }}
         >
             {/* Icon */}
             <div className="toast-icon">
@@ -79,9 +63,9 @@ function ToastItem({ toast, onDismiss }) {
                 <X strokeWidth={2} />
             </button>
 
-            {/* Progress bar */}
+            {/* Time left */}
             <div className="toast-bar">
-                <div style={{ width: `${progress}%` }} />
+                <div style={{ animationDuration: `${duration}ms` }} />
             </div>
         </div>
     );

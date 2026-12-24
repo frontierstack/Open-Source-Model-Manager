@@ -1,35 +1,110 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { usePhone } from '../../utils/overlay';
+import { chatTitle } from '../../utils/chatList';
+import { ChatSheet } from './NavSheets';
 import {
     ChevronDown,
     Settings,
     LogOut,
     PanelLeft,
     Eye,
+    Layers,
     Menu,
+    PenSquare,
 } from 'lucide-react';
 
+/** The bar above the conversation. */
+export default function ChatHeader(props) {
+    return usePhone() ? <PhoneToolbar {...props} /> : <DesktopToolbar {...props} />;
+}
+
 /**
- * ChatHeader — the app toolbar above the conversation.
+ * Phones: menu, title, artifacts, new chat. The title opens a sheet with the
+ * facts and actions of this chat; settings and account are at the bottom of
+ * the drawer.
  *
- * All controls use the shared `.ctl` proportion system from index.css
- * (icon buttons 32px / chips 28px) so the header, sidebar and composer
- * read as one family. Hover / focus states are CSS-driven.
+ * `chat` is null while no chat is open, undefined while the list still loads.
  */
-export default function ChatHeader({
+function PhoneToolbar({
+    chat,
+    isEmpty,
+    getChatStats,
+    onOpenMobileSidebar,
+    artifactCount,
+    artifactsOpen,
+    onToggleArtifacts,
+    onNewConversation,
+    onToggleFavorite,
+    onRenameConversation,
+    onDeleteConversation,
+}) {
+    const [sheetOpen, setSheetOpen] = useState(false);
+    const title = chat === undefined ? '' : chatTitle(chat);
+
+    return (
+        <header className="app-toolbar">
+            <button type="button" onClick={onOpenMobileSidebar} className="ctl ctl-icon-md" aria-label="Open sidebar">
+                <Menu strokeWidth={1.75} />
+            </button>
+            <h1 className="bar-title">
+                {chat && !isEmpty ? (
+                    <button
+                        type="button"
+                        className="ctl bar-title-btn"
+                        onClick={() => setSheetOpen(true)}
+                        aria-label={`Chat details — ${title}`}
+                        aria-haspopup="dialog"
+                    >
+                        <span>{title}</span>
+                        <ChevronDown strokeWidth={2} />
+                    </button>
+                ) : <span>{title}</span>}
+            </h1>
+            {artifactCount > 0 && (
+                <button
+                    type="button"
+                    onClick={onToggleArtifacts}
+                    className="ctl bar-artifacts"
+                    aria-pressed={!!artifactsOpen}
+                    aria-label="Toggle artifacts panel"
+                >
+                    <Layers strokeWidth={1.75} />
+                    <span>{artifactCount}</span>
+                </button>
+            )}
+            {!isEmpty && (
+                <button type="button" onClick={onNewConversation} className="ctl ctl-icon-md" aria-label="New chat">
+                    <PenSquare strokeWidth={1.75} />
+                </button>
+            )}
+            {sheetOpen && chat && (
+                <ChatSheet
+                    chat={chat}
+                    stats={getChatStats()}
+                    announce
+                    onClose={() => setSheetOpen(false)}
+                    onToggleFavorite={onToggleFavorite}
+                    onRename={onRenameConversation}
+                    onDelete={onDeleteConversation}
+                />
+            )}
+        </header>
+    );
+}
+
+/** Desktop and tablets. Sizes and states come from the `.ctl` family (index.css). */
+function DesktopToolbar({
     onSettingsClick,
     user,
     onLogout,
     sidebarCollapsed,
     onOpenSidebar,
-    onOpenMobileSidebar,
     breadcrumb,
     artifactsOpen,
     onToggleArtifacts,
 }) {
     const [userDropdownOpen, setUserDropdownOpen] = useState(false);
     const userDropdownRef = useRef(null);
-    const phone = usePhone();
 
     useEffect(() => {
         const handleClickOutside = (event) => {
@@ -55,22 +130,8 @@ export default function ChatHeader({
         <header className="app-toolbar">
             {/* Left: sidebar toggle + breadcrumb */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flex: 1, overflow: 'hidden' }}>
-                {/* Phone hamburger */}
-                {phone && onOpenMobileSidebar && (
-                    <span>
-                        <button
-                            type="button"
-                            onClick={onOpenMobileSidebar}
-                            className="ctl ctl-icon-md tap-feedback"
-                            aria-label="Open sidebar"
-                            title="Open sidebar"
-                        >
-                            <Menu strokeWidth={1.75} />
-                        </button>
-                    </span>
-                )}
-                {/* Desktop show-sidebar button when collapsed */}
-                {!phone && sidebarCollapsed && onOpenSidebar && (
+                {/* Show-sidebar button when collapsed */}
+                {sidebarCollapsed && onOpenSidebar && (
                     <span className="inline-flex">
                         <button
                             type="button"
@@ -114,7 +175,7 @@ export default function ChatHeader({
                         title="Toggle artifacts panel"
                     >
                         <Eye strokeWidth={1.75} />
-                        <span className="artifacts-toggle-label">Artifacts</span>
+                        <span>Artifacts</span>
                     </button>
                 )}
 
