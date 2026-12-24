@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
+import { layoutId } from '../utils/chatLayouts';
 
 // Storage key constants
 const STORAGE_KEYS = {
@@ -47,14 +48,10 @@ const migrateSettings = () => {
                 console.log('[Settings] Migrated maxTokens from 1024 to null (dynamic)');
             }
 
-            // Removed chat layouts: 'terminal' (replaced by 'bubbles') and
-            // 'wide' (functionally the same as 'default'). Migrate anyone
-            // who had either saved to 'default'.
-            if (settings.chatStyle === 'terminal' || settings.chatStyle === 'wide') {
-                const prev = settings.chatStyle;
-                settings.chatStyle = 'default';
+            // Layouts were renamed and rebuilt on 2026-12-24.
+            if (settings.chatStyle && settings.chatStyle !== layoutId(settings.chatStyle)) {
+                settings.chatStyle = layoutId(settings.chatStyle);
                 dirty = true;
-                console.log(`[Settings] Migrated chatStyle ${prev} -> default (${prev} removed)`);
             }
 
             // One-time clear of the role defaults that were shipped as

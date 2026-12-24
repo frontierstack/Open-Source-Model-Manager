@@ -3813,6 +3813,7 @@ export default function ChatContainer({
                                 onContinue={stableHandleContinue}
                                 isLoading={isLoading}
                                 chatStyle={settings.chatStyle}
+                                chatWidth={settings.chatWidth}
                                 messageBorderStrength={settings.messageBorderStrength}
                                 onOpenArtifacts={openArtifacts}
                                 header={convoHeader}

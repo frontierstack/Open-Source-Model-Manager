@@ -3,6 +3,7 @@ import { MessageSquare, ArrowDown } from 'lucide-react';
 import ChatMessage from './ChatMessage';
 import { useChatStore } from '../../stores/useChatStore';
 import { usePhone } from '../../utils/overlay';
+import { layoutId, textWidthId } from '../../utils/chatLayouts';
 
 /**
  * StreamingMessage — reads streaming content directly from the Zustand store
@@ -255,7 +256,7 @@ function ParallelTurn({ turn }) {
         ? 'Finished — will be placed after the current reply'
         : (turn.progress ? `In parallel — ${turn.progress}` : 'In parallel — starting');
     return (
-        <div className="parallel-turn" style={{ borderLeft: '2px solid var(--accent)', paddingLeft: 10, marginTop: 6, opacity: 0.97 }}>
+        <div className="parallel-turn">
             <ChatMessage
                 key={`${turn.id}-user`}
                 id={`${turn.id}-user`}
@@ -277,7 +278,7 @@ function ParallelTurn({ turn }) {
                 responseTime={turn.status === 'done' && turn.result ? turn.result.responseTime : undefined}
             />
             {!isLive && (
-                <div style={{ fontSize: 11.5, color: 'var(--ink-4)', margin: '2px 0 8px' }}>{statusText}</div>
+                <div className="parallel-turn-note">{statusText}</div>
             )}
         </div>
     );
@@ -289,7 +290,8 @@ const ChatMessages = React.memo(function ChatMessages({
     parallelTurns = [],
     onContinue,
     isLoading,
-    chatStyle = 'default',
+    chatStyle,
+    chatWidth,
     messageBorderStrength = 10,
     header,
     onOpenArtifacts,
@@ -379,9 +381,6 @@ const ChatMessages = React.memo(function ChatMessages({
         return null;
     }
 
-    // Get chat style class
-    const chatStyleClass = chatStyle && chatStyle !== 'default' ? `chat-style-${chatStyle}` : '';
-
     const list = (
         <div
             ref={containerRef}
@@ -389,16 +388,12 @@ const ChatMessages = React.memo(function ChatMessages({
             onWheel={letGo}
             onTouchMove={letGo}
             onPointerDown={letGo}
-            className={`flex-1 overflow-y-auto ${chatStyleClass}`}
-            style={{ '--message-border-opacity': (messageBorderStrength || 10) / 100 }}
+            className="messages-scroll flex-1 overflow-y-auto"
+            data-layout={layoutId(chatStyle)}
+            data-width={textWidthId(chatWidth)}
+            style={{ '--message-border-opacity': (messageBorderStrength ?? 10) / 100 }}
         >
-            {/* Design-spec column: max-width 800, padding 28/28/8 (reduced on mobile) */}
-            <div ref={columnRef} className={`messages-column${messages.length > 30 ? ' is-long' : ''}`} style={{
-                maxWidth: 800,
-                width: '100%',
-                margin: '0 auto',
-                minWidth: 0,
-            }}>
+            <div ref={columnRef} className={`messages-column${messages.length > 30 ? ' is-long' : ''}`}>
             {header}
             {messages.map((message, index) => (
                 <ChatMessage

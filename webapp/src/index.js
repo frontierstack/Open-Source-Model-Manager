@@ -1,4 +1,5 @@
 import './csrfFetch'; // Patch window.fetch with CSRF header before any request runs
+import './viewport'; // Real screen size: browser bars, keyboard, "Desktop site"
 import React from 'react';
 import ReactDOM from 'react-dom';
 import { ThemeProvider } from '@mui/material/styles';

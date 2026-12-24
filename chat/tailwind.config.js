@@ -4,6 +4,12 @@ module.exports = {
     darkMode: 'class',
     theme: {
         extend: {
+            // `@screen phone { … }` in CSS and `phone:` / `desk:` in class names.
+            // The same condition as PHONE_QUERY in src/utils/overlay.js; keep in step.
+            screens: {
+                phone: { raw: '(max-width: 767.98px), (max-height: 500px) and (hover: none) and (pointer: coarse)' },
+                desk: { raw: '(min-width: 768px) and (min-height: 500.02px), (min-width: 768px) and (hover: hover), (min-width: 768px) and (pointer: fine)' },
+            },
             colors: {
                 // Primary colors using CSS variables for theming
                 primary: {

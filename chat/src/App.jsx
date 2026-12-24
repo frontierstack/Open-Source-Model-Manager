@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { MessageSquare, Eye, EyeOff, Loader2 } from 'lucide-react';
 import ChatContainer from './components/chat/ChatContainer';
 import { lazyPart } from './utils/lazyPart';
-import { matches, TOUCH_QUERY } from './utils/overlay';
 import { useChatStore, promptsFromApi } from './stores/useChatStore';
 import { ToastProvider, useShowSnackbar } from './components/Toast';
 import { ConfirmProvider } from './components/ConfirmDialog';
@@ -360,26 +359,6 @@ function AppContent() {
         // Dynamically load Google Font when font family changes
         loadGoogleFont(fontFamily);
     }, [theme, settings?.fontSize, settings?.fontFamily]);
-
-    // Touch screens: keep the app inside what is really visible. iOS lays the
-    // keyboard over the page instead of shrinking it, which hid the composer.
-    useEffect(() => {
-        const vv = window.visualViewport;
-        if (!vv || !matches(TOUCH_QUERY)) return undefined;
-        const root = document.documentElement;
-        const fit = () => {
-            if (Math.abs(vv.scale - 1) > 0.02) return; // pinch zoom, not a keyboard
-            const tallest = Math.max(window.innerHeight, root.clientHeight);
-            root.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
-            const typing = !!document.activeElement && document.activeElement.matches('input, textarea, [contenteditable]');
-            root.classList.toggle('kb-open', typing && (tallest - vv.height > 120 || vv.height < window.screen.height * 0.65));
-            if (window.scrollY || vv.offsetTop) window.scrollTo(0, 0);
-        };
-        fit();
-        vv.addEventListener('resize', fit);
-        document.addEventListener('focusout', fit);
-        return () => { vv.removeEventListener('resize', fit); document.removeEventListener('focusout', fit); };
-    }, []);
 
     // Check authentication status on mount.
     //

@@ -1,0 +1,58 @@
+/* Questions, notices and the sign-in page on phones */
+
+@media (max-width: 768px) {
+
+    .glass-card,
+    .glass-card-elevated {
+        border-radius: var(--radius-md);
+    }
+
+    .btn-primary,
+    .btn-secondary {
+        padding: 0.375rem 0.75rem;
+        font-size: 0.75rem;
+    }
+
+    /* Touch-friendly button sizing */
+    .btn-icon {
+        width: 2.5rem;
+        height: 2.5rem;
+    }
+
+    /* Better dropdown positioning on mobile */
+    .dropdown-menu {
+        max-width: calc(100vw - 1rem);
+        max-height: 60vh;
+    }
+}
+
+@screen phone {
+    /* --- Dialog shell --- */
+    .dlg-stage { padding: 0 !important; align-items: flex-start; }
+    .dlg-header { padding: 0 4px 0 16px !important; }
+    .dlg .ui-icon-btn { width: 44px; height: 44px; }
+    .dlg .ui-icon-btn svg { width: 18px; height: 18px; }
+    .dlg-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)) !important; }
+    .confirm-stage { align-items: flex-end; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); }
+    .confirm-dlg .dlg-footer { padding: 4px 16px 16px; border-top: 0; background: transparent; }
+    .confirm-dlg .dlg-footer .ui-btn { flex: 1; height: 48px; font-size: 15px; --fs: 15px; justify-content: center; border-radius: 12px; }
+    .confirm-dlg .confirm-body > .ui-icon-btn { display: none; }
+
+    /* --- Notices: under the toolbar, never over the composer --- */
+    .toast-stack { top: calc(58px + env(safe-area-inset-top)); bottom: auto; left: 10px; right: 10px; }
+    .toast-item { min-width: 0; max-width: none; }
+    .toast-item .toast-close { width: 44px; height: 44px; top: 0; right: 0; }
+
+    /* --- Sign in --- */
+    .auth-page { align-items: flex-start !important; padding: max(24px, 9vh) 0 24px; }
+    .auth-page .glass-card { padding: 20px !important; }
+    .auth-page .input-field { font-size: 16px; min-height: 46px; }
+    .auth-page .pw-eye { right: 0; width: 46px; height: 46px; display: grid; place-items: center; }
+    .auth-page button[type="submit"] { min-height: 48px; font-size: 15px; }
+}
+
+@media (max-height: 500px) and (hover: none) and (pointer: coarse) {
+    .auth-page { padding-top: 16px; }
+    .auth-page .text-center.mb-8 { margin-bottom: 14px; }
+    .auth-page .w-16 { display: none; }
+}

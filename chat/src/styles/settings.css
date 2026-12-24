@@ -1,0 +1,102 @@
+/* Settings on phones, and the parts of Settings that are the same everywhere */
+
+/* Help texts open on tap or keyboard focus, not only under a mouse. */
+.group:focus > .set-tooltip { opacity: 1; }
+.group:focus { outline: none; }
+.group:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+
+@media (hover: none), (max-width: 640px) {
+    /* Comfortable finger targets without changing how the controls look. */
+    .set-toggle { position: relative; }
+    .set-toggle::after {
+        content: "";
+        position: absolute;
+        top: 50%; left: 50%;
+        transform: translate(-50%, -50%);
+        width: max(100%, 44px);
+        height: 44px;
+    }
+    .set-seg {
+        display: grid;
+        grid-auto-flow: column;
+        grid-auto-columns: 1fr;
+        width: 100%;
+    }
+    .set-seg-btn {
+        height: 34px;
+        padding: 0 6px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .set-select { height: 40px; }
+    /* The theme / layout / font-size option cards are tap targets too. */
+    .set-card { min-height: 40px !important; }
+}
+
+@media (max-width: 640px) {
+    .set-range-ends span { font-size: 12.5px; --fs: 12.5px; }
+    .set-label, .set-label-inline, .set-tooltip { font-size: 12.5px; --fs: 12.5px; }
+    .set-card .set-card-sub { font-size: 12px; --fs: 12px; }
+    .set-row-help { font-size: 13px; --fs: 13px; }
+
+    /* --- Settings dialog: comfortable tabs, toggles, segmented controls. --- */
+    .set-tab { min-height: 46px; font-size: 13.5px; }
+    .set-tab svg { width: 17px; height: 17px; }
+    .set-body { padding: 16px 16px 22px; gap: 18px; }
+    .set-seg-btn { height: 36px; font-size: 13.5px; --fs: 13.5px; }
+    .set-row-title { font-size: 15px; --fs: 15px; }
+}
+
+@media (max-width: 640px) {
+    .set-seg.set-seg--effort {
+        grid-auto-flow: row;
+        grid-template-columns: repeat(3, 1fr);
+    }
+}
+
+@media (max-width: 640px) {
+
+    /* Settings: a full-height sheet, tabs share the width and carry labels. */
+    .set-dlg {
+        inset: 0 !important; width: 100% !important; max-height: none !important; height: 100%;
+        border-radius: 0 !important; border: 0 !important;
+        padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+    }
+    .set-tabs { padding: 0 8px; }
+    .set-tab { flex: 1 1 0; justify-content: center; gap: 6px; padding: 0 6px; min-width: 0; }
+}
+
+@media (max-width: 640px) {
+    .tpl-label-row { flex-direction: column; align-items: flex-start; gap: 2px; }
+    .tpl-count { text-align: left; }
+    .tpl-drop-actions, .tpl-drop-actions .ui-btn { width: 100%; }
+    .tpl-drop-actions .ui-btn { justify-content: center; }
+    .tpl-strict { align-items: flex-start; }
+    .tpl-move { flex-wrap: wrap; padding: 9px 11px; }
+    .tpl-move-text { flex-basis: calc(100% - 26px); }
+    .tpl-move-btn { margin-left: 25px; }
+    .tpl-preview { padding: 0; }
+    .tpl-preview-panel { width: 100%; height: 100%; border-radius: 0; border: 0; }
+    .tpl-preview-note { display: none; }
+    .tpl-part-id { flex-basis: 48px; }
+}
+
+@media (hover: none) { .set-prompt-actions { opacity: 1 !important; }
+}
+
+@screen phone {
+    .set-dlg { inset: 0 !important; width: 100% !important; max-width: none !important; height: var(--app-h, 100dvh) !important; max-height: none !important; border: 0; border-radius: 0; transform: none !important; padding-top: env(safe-area-inset-top); }
+    /* --- Settings --- */
+    .set-tab { flex: 1; justify-content: center; min-height: 48px; }
+    .set-range { height: 6px; margin: 12px 0; }
+    .set-range::-webkit-slider-thumb { width: 28px; height: 28px; }
+    .set-range::-moz-range-thumb { width: 24px; height: 24px; }
+    .set-input, .set-select { min-height: 44px; font-size: 16px !important; --fs: 16px; }
+    .set-seg-btn { min-height: 42px; }
+    .set-prompt-row { min-height: 60px; }
+    .set-editor > div:last-child { position: sticky; bottom: calc(-20px - env(safe-area-inset-bottom)); margin: 0 -14px -14px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--rule); border-radius: 0 0 12px 12px; }
+    .set-editor > div:last-child .ui-btn { flex: 1; height: 46px; justify-content: center; }
+
+}

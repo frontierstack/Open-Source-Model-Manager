@@ -1,0 +1,210 @@
+/* Chat box: where you type, on every screen size */
+
+/* Chat input width is intentionally fixed in ChatInput.jsx at
+   max-w-2xl mx-auto across every theme. Do not add per-theme input
+   width overrides here — the user has explicitly asked for a compact
+   centered input that never expands, and per-theme width gymnastics
+   previously made it worse. */
+
+
+/* Composer ------------------------------------------------------ */
+.composer-box {
+    transition: border-color var(--ctl-ease), box-shadow var(--ctl-ease) !important;
+}
+.composer-box:focus-within {
+    border-color: color-mix(in oklab, var(--accent) 55%, var(--rule-2)) !important;
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 12%, transparent),
+                0 12px 32px -20px rgb(0 0 0 / .3) !important;
+}
+.composer-box .chat-composer-textarea::placeholder { color: var(--ink-3); opacity: .85; }
+.composer-bottom-row button { transition: background-color var(--ctl-ease), color var(--ctl-ease), transform var(--ctl-ease), opacity var(--ctl-ease), box-shadow var(--ctl-ease); }
+
+@media (max-width: 480px) {
+
+    /* Input area */
+    .input-chat {
+        font-size: 16px !important; /* Prevent zoom on iOS */
+    }
+}
+
+@media (max-width: 768px) {
+
+    .input-chat {
+        padding: 0.5rem 0.75rem;
+        min-height: 44px; /* Better touch target */
+        font-size: 16px !important; /* Prevent zoom on iOS */
+    }
+}
+
+@media (max-width: 640px) {
+    .composer-wrapper {
+        padding: 8px 10px 12px;
+    }
+    /* The bottom row holds attach + persona + model + effort + send. On a phone
+       that is more content than the row is wide, and because flex items default
+       to min-width:auto they refused to shrink and OVERLAPPED each other
+       (the persona and model labels rendered on top of one another). Let every
+       chip shrink and truncate instead. */
+    .composer-bottom-row .composer-chip-anchor {
+        min-width: 0 !important;
+        flex: 0 1 auto !important;
+    }
+    .composer-chip-persona {
+        max-width: 104px !important;
+        flex: 0 1 auto !important;
+        min-width: 0 !important;
+    }
+    /* The model name is the most useful label, so it keeps the most room. */
+    .composer-chip-model {
+        max-width: 132px !important;
+        flex: 1 1 auto !important;
+        min-width: 44px !important;
+    }
+    .composer-chip-label {
+        min-width: 0 !important;
+    }
+    /* Persona / model / effort popovers.
+       They are absolutely positioned against their own chip wrapper, which is
+       only ~120px wide — so a 280px-min popover overflowed the viewport and two
+       of them could visually collide. On mobile we neutralise the per-chip
+       anchor and let them span the whole composer box (position:relative),
+       which is the only sane width on a phone. */
+    .composer-bottom-row .composer-chip-anchor {
+        position: static !important;
+    }
+    .composer-bottom-row .composer-popover {
+        left: 8px !important;
+        right: 8px !important;
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: none !important;
+    }
+    /* Cap the scroll area so a long model/persona list can't run off-screen */
+    .composer-bottom-row .composer-popover > div[style*="overflow"] {
+        max-height: min(46vh, 280px) !important;
+    }
+    /* Bigger tap targets inside the popovers */
+    .composer-bottom-row .composer-popover button {
+        padding-top: 10px !important;
+        padding-bottom: 10px !important;
+    }
+}
+
+@media (max-width: 430px) {
+    .composer-chip-persona .composer-chip-label { display: none !important; }
+    .composer-chip-persona { max-width: none !important; padding: 0 8px !important; }
+    .composer-bottom-row { gap: 4px !important; padding: 6px 4px 6px 6px !important; }
+    /* Leave real slack: without it the row overshoots by a few pixels and the
+       right-hand group slides back over the persona chip. */
+    .composer-chip-model { max-width: 118px !important; min-width: 38px !important; }
+    /* Attach + effort + send keep their icons but give back their side padding. */
+    .composer-chip-effort { padding: 0 6px !important; }
+}
+
+@media (max-width: 360px) {
+    .composer-bottom-row { gap: 3px !important; padding: 6px 3px 6px 4px !important; }
+    .composer-chip-model { max-width: 84px !important; min-width: 30px !important; padding: 0 6px !important; }
+    .composer-chip-persona { padding: 0 6px !important; }
+    .composer-chip-effort { padding: 0 4px !important; }
+}
+
+@media (max-width: 768px) {
+    .chat-composer-textarea {
+        font-size: 16px;
+    }
+}
+
+@media (max-width: 640px) {
+
+    /* --- Composer: give the model chip the free space (the left group had
+       flex:1 and hoarded it as an empty gap) and make every control ≥36px. --- */
+    .composer-bottom-row > div:first-child { flex: 0 0 auto !important; }
+    .composer-bottom-row > div:last-child { flex: 1 1 auto !important; justify-content: flex-end; min-width: 0; }
+    /* The model anchor takes exactly the leftover width (basis 0 + grow), the
+       icon-only chips keep their natural size — deterministic, no overflow. */
+    .composer-bottom-row .composer-chip-anchor { flex: 0 0 auto !important; }
+    .composer-bottom-row .composer-chip-anchor:has(.composer-chip-model) { flex: 1 1 0 !important; display: flex; justify-content: flex-end; }
+    .composer-chip-model { max-width: 100% !important; height: 36px !important; font-size: 13.5px !important; }
+    .composer-chip-persona, .composer-chip-effort { height: 36px !important; font-size: 13.5px !important; }
+    .composer-bottom-row button[aria-label="Attach files"],
+    .composer-bottom-row button[aria-label="Send"],
+    .composer-bottom-row button[aria-label="Queue message"],
+    .composer-bottom-row button[aria-label="Stop"] { width: 38px !important; height: 38px !important; }
+    .composer-chip-persona-icon { display: none; }
+    .composer-popover button > div,
+    .composer-popover button > div > span:first-child { font-size: 14px !important; }
+    .composer-popover button > div > div,
+    .composer-popover button > div > span:last-child { font-size: 12.5px !important; }
+    .composer-popover [style*="font-size: 10"] { font-size: 12px !important; }
+
+    /* Context stats line under the composer */
+    .composer-wrapper > div:last-child > div[style*="font-size"] { font-size: 12px !important; }
+}
+
+@media (max-width: 430px) {
+    .composer-chip-persona-icon { display: inline-flex !important; }
+    .composer-chip-persona .composer-chip-label { display: none !important; }
+    .composer-chip-effort .composer-chip-persona-icon { display: none !important; }
+    .composer-chip-model { max-width: 100% !important; min-width: 60px !important; }
+}
+
+@media (max-width: 360px) {
+    .composer-chip-model { max-width: 100% !important; min-width: 48px !important; padding: 0 7px !important; }
+}
+
+@media (max-width: 640px) {
+    .chat-empty-stage {
+        justify-content: flex-end !important;
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        padding-bottom: 0 !important;
+    }
+    .chat-empty-composer { padding-bottom: env(safe-area-inset-bottom); }
+
+    /* Carets on the persona / model / effort chips cost ~20px each. */
+    .composer-chip-caret { display: none !important; }
+    .composer-chip-model { max-width: none !important; }
+    .composer-bottom-row .composer-popover > div[style*="overflow"] {
+        max-height: min(58svh, 440px) !important;
+    }
+}
+
+@media (max-width: 640px) {
+    /* iOS zooms the page when a field under 16px is focused. */
+    .chat-composer-textarea, body.font-size-small .chat-composer-textarea, body.font-size-medium .chat-composer-textarea { font-size: 16px !important; }
+    .chat-composer-textarea { padding: 10px 12px 4px !important; min-height: 40px !important; }
+}
+
+@screen phone {
+
+    /* --- Composer: compact, no status line unless the context runs full --- */
+    .composer-wrapper { padding: 6px 10px 8px; }
+    .input-area { padding-bottom: env(safe-area-inset-bottom) !important; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+    .kb-open .input-area, .kb-open .chat-empty-composer { padding-bottom: 0 !important; }
+    .composer-ctx { display: none !important; }
+    .composer-ctx.is-high { display: flex !important; }
+    .chat-composer-textarea { font-size: 16px !important; min-height: 40px !important; padding: 10px 12px 4px !important; }
+    .composer-bottom-row { padding: 2px 2px 2px 2px !important; gap: 2px !important; }
+    .composer-bottom-row button[aria-label="Attach files"],
+    .composer-bottom-row button[aria-label="Send"],
+    .composer-bottom-row button[aria-label="Queue message"],
+    .composer-bottom-row button[aria-label="Stop"] { width: 44px !important; height: 44px !important; }
+    .composer-bottom-row button svg { width: 18px; height: 18px; }
+    .composer-bottom-row .composer-chip-model svg { width: 7px; height: 7px; }
+    .composer-chip-model, .composer-chip-persona, .composer-chip-effort { height: 44px !important; }
+    .composer-chip-persona, .composer-chip-effort { min-width: 44px !important; justify-content: center; }
+    .composer-chip-caret { display: none; }
+    .composer-x { position: relative; }
+    .composer-x::after { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+    .chat-empty-stage { align-items: stretch !important; justify-content: flex-end !important; padding: 0 0 env(safe-area-inset-bottom) !important; }
+}
+
+@media (min-width: 768px) and (min-height: 500.02px) and (hover: none) and (pointer: coarse) {
+    .composer-chip-persona, .composer-chip-model, .composer-chip-effort { height: 40px !important; }
+    .composer-chip-caret { display: none; }
+    .composer-bottom-row button[aria-label="Attach files"],
+    .composer-bottom-row button[aria-label="Send"],
+    .composer-bottom-row button[aria-label="Queue message"],
+    .composer-bottom-row button[aria-label="Stop"] { width: 40px !important; height: 40px !important; }
+    .chat-composer-textarea, .sb-search input { font-size: 16px !important; }
+}

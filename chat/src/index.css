@@ -3214,104 +3214,10 @@ body[data-accent="rose"]    { --accent: oklch(0.6  0.17 15);  --accent-ink: oklc
    ============================================ */
 
 /* Small mobile (up to 480px) */
-@media (max-width: 480px) {
-    :root {
-        --radius-2xl: 0.5rem;
-    }
-
-    /* Header adjustments */
-    header {
-        padding-left: 0.5rem !important;
-        padding-right: 0.5rem !important;
-    }
-
-    /* Model dropdown - smaller on tiny screens */
-    header button span.truncate {
-        max-width: 100px !important;
-    }
-
-    /* Messages - full width on mobile */
-    .message-user,
-    .message-assistant {
-        max-width: 95% !important;
-        padding: 0.625rem 0.875rem;
-    }
-
-    /* Input area */
-    .input-chat {
-        font-size: 16px !important; /* Prevent zoom on iOS */
-    }
-}
 
 /* Tablet and small desktop (up to 768px) */
-@media (max-width: 768px) {
-    :root {
-        --radius-2xl: 0.625rem;
-    }
-
-    .glass-card,
-    .glass-card-elevated {
-        border-radius: var(--radius-md);
-    }
-
-    .message-user,
-    .message-assistant {
-        border-radius: var(--radius-md);
-        max-width: 92%;
-    }
-
-    .message-user {
-        border-bottom-right-radius: 2px;
-    }
-
-    .message-assistant {
-        border-bottom-left-radius: 2px;
-    }
-
-    /* Tighter spacing on mobile */
-    .sidebar-item {
-        padding: 0.375rem 0.625rem;
-        gap: 0.375rem;
-    }
-
-    .btn-primary,
-    .btn-secondary {
-        padding: 0.375rem 0.75rem;
-        font-size: 0.75rem;
-    }
-
-    .input-chat {
-        padding: 0.5rem 0.75rem;
-        min-height: 44px; /* Better touch target */
-        font-size: 16px !important; /* Prevent zoom on iOS */
-    }
-
-    /* Touch-friendly button sizing */
-    .btn-icon {
-        width: 2.5rem;
-        height: 2.5rem;
-    }
-
-    /* Better dropdown positioning on mobile */
-    .dropdown-menu {
-        max-width: calc(100vw - 1rem);
-        max-height: 60vh;
-    }
-
-    /* User menu - prevent overflow */
-    header .relative > div[class*="absolute"] {
-        right: 0;
-        left: auto;
-    }
-}
 
 /* Large mobile / small tablet (640px to 768px) */
-@media (min-width: 640px) and (max-width: 768px) {
-    .message-user,
-    .message-assistant {
-        max-width: 85%;
-    }
-}
 
 /* Safe area insets for notched devices */
 @supports (padding: env(safe-area-inset-bottom)) {
@@ -3324,176 +3230,35 @@ body[data-accent="rose"]    { --accent: oklch(0.6  0.17 15);  --accent-ink: oklc
     }
 }
 
-/* Messages column — generous padding on desktop, tight on mobile so text doesn't get squeezed */
-.messages-column {
-    padding: 28px 28px 8px;
-}
-@media (max-width: 640px) {
-    .messages-column {
-        padding: 12px 12px 8px;
-    }
-}
-
 /* ============================================
    Touch-device adaptations — reveal hover-only states + bump tap targets
    `(hover: none)` matches phones/tablets without overriding desktop hover behavior
    ============================================ */
-@media (hover: none), (max-width: 640px) {
-    /* Sidebar chat-row actions (favorite/move/edit/delete) — were opacity:0 until hover */
-    .chat-row-actions {
-        opacity: 1 !important;
-    }
-    .chat-row-actions button {
-        min-width: 28px !important;
-        min-height: 28px !important;
-    }
-
-    /* Message action row (copy/continue/timing) — was opacity:0 until message hover */
-    .message-actions-row {
-        opacity: 1 !important;
-    }
-    .message-actions-row button {
-        min-height: 32px;
-        padding: 6px 10px !important;
-    }
-
-    /* Collapse button on assistant messages — was 0.35 opacity until hover */
-    .message-collapse-btn {
-        opacity: 1 !important;
-        min-height: 28px;
-        padding: 4px 9px !important;
-    }
-}
 
 /* Artifacts panel — inline 420px on desktop, fullscreen overlay on mobile */
 .artifacts-panel {
     width: 420px;
 }
-@media (max-width: 768px) {
-    .artifacts-panel {
-        position: fixed !important;
-        inset: 0 !important;
-        width: 100vw !important;
-        max-width: 100vw !important;
-        z-index: 50 !important;
-        border-left: 0 !important;
-    }
-}
 
 /* Header breadcrumb — on mobile, only show the last item (conversation title), drop "Chat /" prefix */
-@media (max-width: 640px) {
-    header .breadcrumb-item:not(:last-of-type) {
-        display: none !important;
-    }
-    header .breadcrumb-spacer {
-        display: none !important;
-    }
-    header .breadcrumb-item {
-        max-width: 60vw !important;
-    }
-    /* Hide the "Artifacts" text label on the right-side toggle, keep the eye icon */
-    header .artifacts-toggle-label {
-        display: none !important;
-    }
-}
 
 /* Chat composer wrapper — generous gutters on desktop, tight on mobile */
 .composer-wrapper {
     padding: 10px 28px 16px;
 }
-@media (max-width: 640px) {
-    .composer-wrapper {
-        padding: 8px 10px 12px;
-    }
-    /* The bottom row holds attach + persona + model + effort + send. On a phone
-       that is more content than the row is wide, and because flex items default
-       to min-width:auto they refused to shrink and OVERLAPPED each other
-       (the persona and model labels rendered on top of one another). Let every
-       chip shrink and truncate instead. */
-    .composer-bottom-row .composer-chip-anchor {
-        min-width: 0 !important;
-        flex: 0 1 auto !important;
-    }
-    .composer-chip-persona {
-        max-width: 104px !important;
-        flex: 0 1 auto !important;
-        min-width: 0 !important;
-    }
-    /* The model name is the most useful label, so it keeps the most room. */
-    .composer-chip-model {
-        max-width: 132px !important;
-        flex: 1 1 auto !important;
-        min-width: 44px !important;
-    }
-    .composer-chip-label {
-        min-width: 0 !important;
-    }
-    /* Persona / model / effort popovers.
-       They are absolutely positioned against their own chip wrapper, which is
-       only ~120px wide — so a 280px-min popover overflowed the viewport and two
-       of them could visually collide. On mobile we neutralise the per-chip
-       anchor and let them span the whole composer box (position:relative),
-       which is the only sane width on a phone. */
-    .composer-bottom-row .composer-chip-anchor {
-        position: static !important;
-    }
-    .composer-bottom-row .composer-popover {
-        left: 8px !important;
-        right: 8px !important;
-        width: auto !important;
-        min-width: 0 !important;
-        max-width: none !important;
-    }
-    /* Cap the scroll area so a long model/persona list can't run off-screen */
-    .composer-bottom-row .composer-popover > div[style*="overflow"] {
-        max-height: min(46vh, 280px) !important;
-    }
-    /* Bigger tap targets inside the popovers */
-    .composer-bottom-row .composer-popover button {
-        padding-top: 10px !important;
-        padding-bottom: 10px !important;
-    }
-    /* (composer-box must NOT have overflow:hidden — it would clip the persona/model popovers) */
-}
 
 /* Very narrow phones (iPhone SE / mini): the persona + effort chips become
    icon-only so the model name and send button always stay fully visible. */
-@media (max-width: 430px) {
-    .composer-chip-persona .composer-chip-label { display: none !important; }
-    .composer-chip-persona { max-width: none !important; padding: 0 8px !important; }
-    .composer-bottom-row { gap: 4px !important; padding: 6px 4px 6px 6px !important; }
-    /* Leave real slack: without it the row overshoots by a few pixels and the
-       right-hand group slides back over the persona chip. */
-    .composer-chip-model { max-width: 118px !important; min-width: 38px !important; }
-    /* Attach + effort + send keep their icons but give back their side padding. */
-    .composer-chip-effort { padding: 0 6px !important; }
-}
 
 /* iPhone SE class (≤360px): the row is only ~258px of usable width, so trim the
    chip padding as well — otherwise the fixed-size chips still total more than
    the row and the right-hand group slides back over the persona chip. */
-@media (max-width: 360px) {
-    .composer-bottom-row { gap: 3px !important; padding: 6px 3px 6px 4px !important; }
-    .composer-chip-model { max-width: 84px !important; min-width: 30px !important; padding: 0 6px !important; }
-    .composer-chip-persona { padding: 0 6px !important; }
-    .composer-chip-effort { padding: 0 4px !important; }
-}
 
 /* User bubble — narrower on desktop, wider on mobile so short messages don't wrap awkwardly */
-@media (max-width: 640px) {
-    .message-user {
-        max-width: 90% !important;
-    }
-}
 
 /* Chat composer textarea — 14.5px on desktop, 16px on mobile to prevent iOS zoom-on-focus */
 .chat-composer-textarea {
     font-size: 14.5px;
-}
-@media (max-width: 768px) {
-    .chat-composer-textarea {
-        font-size: 16px;
-    }
 }
 
 /* Touch tap feedback for inline-styled buttons that only have hover transforms */
@@ -3531,252 +3296,6 @@ button {
         border: 1px solid #ccc;
     }
 }
-
-/* ============================================
-   Chat Layout Styles
-   ============================================ */
-
-/* Default - Classic chat layout (no changes needed, base styles apply) */
-
-/* Centered - Both messages centered */
-.chat-style-centered .flex.flex-col.items-end,
-.chat-style-centered .flex.flex-col.items-start {
-    align-items: center !important;
-}
-
-.chat-style-centered .message-user,
-.chat-style-centered .message-assistant {
-    max-width: 80% !important;
-}
-
-/* Timeline - Vertical timeline with connected messages.
-   The line (::before) and dot (::after) are both centered on
-   --timeline-x so they're guaranteed to share the same vertical
-   axis regardless of rounding.
-
-   --msg-gap comes from the design bridge (28px). The line extends
-   half that gap above and below the message so adjacent messages'
-   lines meet edge-to-edge with no visible gap. */
-.chat-style-timeline .flex.flex-col.items-end,
-.chat-style-timeline .flex.flex-col.items-start {
-    align-items: flex-start !important;
-    padding-left: 2.25rem !important;
-    position: relative !important;
-    --timeline-x: 0.85rem;
-    --timeline-dot-size: 10px;
-    --timeline-line-width: 2px;
-}
-
-.chat-style-timeline .flex.flex-col.items-end::before,
-.chat-style-timeline .flex.flex-col.items-start::before {
-    content: '' !important;
-    position: absolute !important;
-    /* Center the line on --timeline-x */
-    left: calc(var(--timeline-x) - (var(--timeline-line-width) / 2)) !important;
-    top: calc(-1 * var(--msg-gap, 28px) / 2) !important;
-    bottom: calc(-1 * var(--msg-gap, 28px) / 2) !important;
-    width: var(--timeline-line-width) !important;
-    /* Line intensity tracks the Message Borders slider */
-    background: rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.12) * 2 + 0.08)) !important;
-    z-index: 0 !important;
-}
-
-/* Fade the line at the very top/bottom of the list */
-.chat-style-timeline > div:first-child::before {
-    -webkit-mask-image: linear-gradient(to bottom, transparent, black 1.25rem) !important;
-    mask-image: linear-gradient(to bottom, transparent, black 1.25rem) !important;
-}
-.chat-style-timeline > div:last-child::before {
-    -webkit-mask-image: linear-gradient(to top, transparent, black 1.25rem) !important;
-    mask-image: linear-gradient(to top, transparent, black 1.25rem) !important;
-}
-
-/* Timeline dot — same --timeline-x as the line so it sits dead-center. */
-.chat-style-timeline .flex.flex-col.items-end::after,
-.chat-style-timeline .flex.flex-col.items-start::after {
-    content: '' !important;
-    position: absolute !important;
-    left: calc(var(--timeline-x) - (var(--timeline-dot-size) / 2)) !important;
-    top: 0.5rem !important;
-    width: var(--timeline-dot-size) !important;
-    height: var(--timeline-dot-size) !important;
-    border-radius: 50% !important;
-    z-index: 1 !important;
-    box-sizing: border-box !important;
-}
-
-.chat-style-timeline .flex.flex-col.items-end::after {
-    background: var(--accent-primary, #6366f1) !important;
-    /* Dot halo tracks the Message Borders slider */
-    box-shadow: 0 0 0 3px rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.12) * 2)) !important;
-}
-
-.chat-style-timeline .flex.flex-col.items-start::after {
-    background: var(--bg-primary) !important;
-    /* Assistant dot ring opacity tracks the slider */
-    border: 2px solid rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.12) * 3 + 0.2)) !important;
-}
-
-.chat-style-timeline .message-user,
-.chat-style-timeline .message-assistant {
-    max-width: 90% !important;
-    border-radius: 0.5rem !important;
-}
-
-/* Bubbles - iMessage / WhatsApp style rounded bubbles with strong
-   contrast. User messages sit on the right with a vivid primary-colored
-   bubble; assistant messages sit on the left with a soft neutral bubble.
-   Shapes use asymmetric corner radii so the "tail" side (the edge nearest
-   the user/assistant) is tighter — that's what makes it read as a
-   speech bubble rather than a plain card. */
-.chat-style-bubbles .flex.flex-col.items-end {
-    align-items: flex-end !important;
-}
-
-.chat-style-bubbles .flex.flex-col.items-start {
-    align-items: flex-start !important;
-}
-
-.chat-style-bubbles .message-user,
-.chat-style-bubbles .message-assistant {
-    max-width: 78% !important;
-    padding: 0.6rem 0.95rem !important;
-    border: none !important;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255, 255, 255, 0.03) !important;
-}
-
-.chat-style-bubbles .message-user {
-    background: linear-gradient(
-        135deg,
-        rgba(var(--primary-rgb, 99, 102, 241), 0.95),
-        rgba(var(--primary-rgb, 99, 102, 241), 0.78)
-    ) !important;
-    color: #ffffff !important;
-    border-radius: 1.1rem 1.1rem 0.25rem 1.1rem !important;
-}
-
-.chat-style-bubbles .message-user *,
-.chat-style-bubbles .message-user .prose,
-.chat-style-bubbles .message-user .prose * {
-    color: #ffffff !important;
-}
-
-.chat-style-bubbles .message-assistant {
-    background: rgba(255, 255, 255, 0.055) !important;
-    color: var(--text-primary) !important;
-    border-radius: 1.1rem 1.1rem 1.1rem 0.25rem !important;
-}
-
-.chat-style-bubbles .space-y-1 > * + * {
-    margin-top: 0.45rem !important;
-}
-
-/* Slack - Flat, left-aligned, full-width rows with a visible background
-   tint. Previously too transparent — the bubbles blended into the page
-   background and the text was hard to read. Bumped the user tint from
-   4% to 9% alpha and added a subtle assistant tint (3% white) so both
-   roles stand out from the ambient background. Border opacity
-   independent of --message-border-opacity so weak border settings don't
-   destroy readability. */
-.chat-style-slack .flex.flex-col.items-end,
-.chat-style-slack .flex.flex-col.items-start {
-    align-items: flex-start !important;
-}
-
-.chat-style-slack .message-user,
-.chat-style-slack .message-assistant {
-    max-width: 100% !important;
-    width: 100% !important;
-    padding: 0.625rem 0.875rem !important;
-    color: var(--text-primary) !important;
-}
-
-.chat-style-slack .message-user {
-    border: 0 !important;
-    border-left: 3px solid rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.22) * 2 + 0.15)) !important;
-    border-radius: 0 0.5rem 0.5rem 0 !important;
-    background: rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.22) * 0.5)) !important;
-}
-
-.chat-style-slack .message-assistant {
-    border: 0 !important;
-    border-left: 3px solid rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.10) * 2 + 0.1)) !important;
-    border-radius: 0 0.5rem 0.5rem 0 !important;
-    background: rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.10) * 0.3)) !important;
-}
-
-.chat-style-slack .space-y-1 > * + * {
-    margin-top: 0.3rem !important;
-}
-
-/* Minimal - Clean dividers, weak bubble backgrounds. Bumped background
-   opacity from 0 (transparent) to a subtle tint so the response area is
-   distinguishable from the page background. Borders use a fixed higher
-   opacity so the outlines read clearly. Text always uses the theme
-   primary text color for consistency. */
-.chat-style-minimal .message-user {
-    max-width: 80% !important;
-    background: rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.10) * 0.5)) !important;
-    border: 1px solid rgba(var(--primary-rgb, 99, 102, 241), var(--message-border-opacity, 0.28)) !important;
-    border-radius: 0.55rem !important;
-    color: var(--text-primary) !important;
-    padding: 0.55rem 0.85rem !important;
-}
-
-.chat-style-minimal .message-assistant {
-    max-width: 90% !important;
-    background: rgba(var(--primary-rgb, 99, 102, 241), calc(var(--message-border-opacity, 0.10) * 0.2)) !important;
-    border: 1px solid rgba(var(--primary-rgb, 99, 102, 241), var(--message-border-opacity, 0.10)) !important;
-    border-radius: 0.55rem !important;
-    padding: 0.75rem 0.95rem !important;
-    color: var(--text-primary) !important;
-}
-
-/* ============================================
-   Unified text color baseline across all chat themes
-   ============================================
-   Different themes used to set their own message colors (or not at
-   all), producing inconsistent readability — some themes would show
-   dim grey prose while others were bright. This baseline ensures
-   every theme's assistant/user bubbles inherit a high-contrast
-   foreground. Individual themes that need a different color
-   (e.g. Bubbles user bubble on primary gradient) can still override
-   with higher specificity. */
-[class^="chat-style-"] .message-user,
-[class*=" chat-style-"] .message-user,
-[class^="chat-style-"] .message-assistant,
-[class*=" chat-style-"] .message-assistant {
-    color: var(--text-primary) !important;
-}
-
-[class^="chat-style-"] .message-user .prose,
-[class*=" chat-style-"] .message-user .prose,
-[class^="chat-style-"] .message-assistant .prose,
-[class*=" chat-style-"] .message-assistant .prose {
-    color: var(--text-primary) !important;
-}
-
-/* Default theme (no chat-style- class) baseline — same deal. */
-.message-user,
-.message-assistant {
-    color: var(--text-primary);
-}
-
-/* Bubbles user bubble overrides the baseline with explicit white text
-   because its gradient background is bright and needs high-contrast
-   foreground. Re-stated here after the baseline so specificity wins. */
-.chat-style-bubbles .message-user,
-.chat-style-bubbles .message-user *,
-.chat-style-bubbles .message-user .prose,
-.chat-style-bubbles .message-user .prose * {
-    color: #ffffff !important;
-}
-
-/* Chat input width is intentionally fixed in ChatInput.jsx at
-   max-w-2xl mx-auto across every theme. Do not add per-theme input
-   width overrides here — the user has explicitly asked for a compact
-   centered input that never expands, and per-theme width gymnastics
-   previously made it worse. */
 
 /* ============================================
    Console control system (sidebar / header / composer chrome)
@@ -4258,18 +3777,6 @@ body {
 }
 .app-toolbar-menu-head span { display: block; font-size: 10.5px; color: var(--ink-4); margin-top: 1px; }
 
-/* Composer ------------------------------------------------------ */
-.composer-box {
-    transition: border-color var(--ctl-ease), box-shadow var(--ctl-ease) !important;
-}
-.composer-box:focus-within {
-    border-color: color-mix(in oklab, var(--accent) 55%, var(--rule-2)) !important;
-    box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 12%, transparent),
-                0 12px 32px -20px rgb(0 0 0 / .3) !important;
-}
-.composer-box .chat-composer-textarea::placeholder { color: var(--ink-3); opacity: .85; }
-.composer-bottom-row button { transition: background-color var(--ctl-ease), color var(--ctl-ease), transform var(--ctl-ease), opacity var(--ctl-ease), box-shadow var(--ctl-ease); }
-
 /* Reduced motion — keep the state changes, drop the movement */
 @media (prefers-reduced-motion: reduce) {
     .ctl, .sb-row, .sb-row::before, .sb-folder, .ctl-pop-item, .composer-box { transition: none !important; }
@@ -4579,7 +4086,6 @@ html body.font-family-martianmono *:not(code):not(pre):not(.code-content):not(.c
 }
 
 /* ---- Message thread ---- */
-.messages-column { max-width: 800px; }
 .msg-meta {
     display: flex; align-items: center; gap: 8px;
     font-size: 12.5px; --fs: 12.5px; line-height: 1; color: var(--ink-3);
@@ -5016,9 +4522,6 @@ textarea.set-input { height: auto; padding: 10px 12px; line-height: 1.5; resize:
 .set-empty p + p { font-size: 12px; --fs: 12px; color: var(--ink-4); margin-top: 3px; }
 
 /* Touch: keep the enlarged action-row targets consistent with the family */
-@media (hover: none), (max-width: 640px) {
-    .message-actions-row .ui-chip-btn { min-height: 32px; }
-}
 
 /* ---- Type-scale guard (still part of the 2026-08 message-area block) ----
    The global font-size setting (`body.font-size-*` in the base layer) forces
@@ -5086,35 +4589,6 @@ body[class*="font-size-"] .markdown-content h4 { font-size: calc(15px * var(--fs
        and on narrow screens it becomes a full-width equal-column grid. */
 .set-seg { max-width: 100%; flex-wrap: wrap; }
 .set-seg-btn { min-width: 0; flex: 0 1 auto; }
-
-@media (hover: none), (max-width: 640px) {
-    /* Comfortable finger targets without changing how the controls look. */
-    .set-toggle { position: relative; }
-    .set-toggle::after {
-        content: "";
-        position: absolute;
-        top: 50%; left: 50%;
-        transform: translate(-50%, -50%);
-        width: max(100%, 44px);
-        height: 44px;
-    }
-    .set-seg {
-        display: grid;
-        grid-auto-flow: column;
-        grid-auto-columns: 1fr;
-        width: 100%;
-    }
-    .set-seg-btn {
-        height: 34px;
-        padding: 0 6px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-    .set-select { height: 40px; }
-    /* The theme / layout / font-size option cards are tap targets too. */
-    .set-card { min-height: 40px !important; }
-}
 
 /* ============================================================================
    Assistant message readability — modern typography + word tagging (2026-08-29)
@@ -5370,17 +4844,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .msg-notes-toggle .msg-turn-label { color: var(--ink-4); }
 .msg-notes-toggle .msg-turn-totals { margin-left: 8px; }
 .msg-notes-body { gap: 8px; }
-
-@media (max-width: 640px) {
-    .msg-turn { padding: 9px 10px 7px; }
-    .msg-turn-totals { margin-left: 0; flex-basis: 100%; }
-    .msg-turn-line { flex-wrap: wrap; row-gap: 2px; }
-    .msg-turn-text { white-space: normal; flex-basis: 100%; order: 2; }
-    .msg-turn-line .msg-turn-meta { order: 1; }
-    .msg-turn-job-row { flex-wrap: wrap; row-gap: 1px; }
-    .msg-turn-job-task { flex-basis: 100%; padding-left: 20px; }
-    .msg-turn-job-name { max-width: 60%; }
-}
 .msg-notes-toggle .msg-turn-totals { text-transform: none; letter-spacing: 0; font-weight: 400; }
 .msg-turn-job-name { padding-right: 1px; }
 
@@ -5391,107 +4854,8 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
    type-scale guards). Scope: phones (≤640px) and touch screens.
    ============================================================ */
 
-@media (max-width: 640px) {
-    /* --- Type floor: nothing the user reads sits under 12px on a phone.
-       Inline-styled labels (fontSize: 10.5 / 11 / 11.5) can only be reached
-       through the style attribute, hence the [style*=] selectors. --- */
-    [style*="font-size: 10"],
-    [style*="font-size: 11"] { font-size: 12px !important; }
-    .sb-group-label, .sb-subtitle, .sb-count, .sb-footer, .sb-footer * { font-size: 12px; }
-    .app-toolbar-menu-head span { font-size: 12px; }
-    .msg-meta { font-size: 13px; --fs: 13px; }
-    .msg-collapse-btn { font-size: 12.5px; --fs: 12.5px; height: 30px; padding: 0 10px; }
-    .msg-turn-label { font-size: 12px; --fs: 12px; }
-    .msg-turn-pill { font-size: 12.5px; --fs: 12.5px; }
-    .msg-turn-totals, .msg-turn-meta, .msg-turn-detail, .msg-turn-job-task, .msg-turn-job-name, .msg-turn-text { font-size: 12.5px; --fs: 12.5px; }
-    .msg-notes-toggle { min-height: 36px; }
-    .msg-answer-divider > span { font-size: 12px; --fs: 12px; }
-    .message-actions-row .msg-stats { font-size: 12px; --fs: 12px; }
-    .set-range-ends span { font-size: 12.5px; --fs: 12.5px; }
-    .app-toolbar .ctl-chip { height: 36px; min-height: 36px; padding: 0 10px; }
-    .set-label, .set-label-inline, .set-tooltip { font-size: 12.5px; --fs: 12.5px; }
-    .set-card .set-card-sub { font-size: 12px; --fs: 12px; }
-    .set-row-help { font-size: 13px; --fs: 13px; }
-
-    /* --- Sidebar drawer: taller rows, a bigger search box, and per-row
-       actions behind a "more" button instead of four always-visible icons
-       (those squeezed every title to ~14 characters). --- */
-    .sb-row { min-height: 44px; font-size: 14.5px; padding-right: 4px; gap: 6px; }
-    .sb-folder { height: 40px; font-size: 14px; }
-    .sb-search { height: 44px; }
-    .sb-search input { font-size: 16px; } /* 16px also stops iOS zoom-on-focus */
-    .sb-row-more { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; color: var(--ink-3); }
-    .sb-row .chat-row-actions { opacity: 0 !important; pointer-events: none; right: 42px; gap: 2px; }
-    .sb-row .chat-row-actions.is-open { opacity: 1 !important; pointer-events: auto; }
-    .sb-row:hover .sb-row-title { padding-right: 0; }
-    .sb-row:has(.chat-row-actions.is-open) .sb-row-title { padding-right: 150px; }
-    .chat-row-actions .ctl-icon-xs { width: 36px !important; height: 36px !important; min-width: 36px !important; min-height: 36px !important; }
-    .chat-row-actions .ctl-icon-xs svg { width: 15px; height: 15px; }
-    .sb-folder-actions .ctl-icon-xs { width: 34px; height: 34px; }
-    .sb-folder-actions .ctl-icon-xs svg { width: 14px; height: 14px; }
-
-    /* --- Conversation header: the toolbar already shows the title, so keep
-       this one compact (it was 22px + breadcrumb + 44px of padding). --- */
-    .convo-head { padding-bottom: 12px !important; margin-bottom: 14px !important; gap: 10px !important; }
-    .convo-crumbs { display: none !important; }
-    .convo-title { font-size: 18px !important; line-height: 1.25; }
-    .convo-meta { font-size: 12.5px !important; margin-top: 4px !important; }
-
-    /* --- Assistant meta row: "Assistant · model / with X / time / Collapse"
-       was one flex line whose items each wrapped INTERNALLY into two-line
-       columns. Let the row wrap between items instead. --- */
-    .msg-meta { flex-wrap: wrap; row-gap: 6px; }
-    .msg-meta .msg-name, .msg-meta .msg-time { white-space: nowrap; }
-    .msg-meta .msg-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-    .message-actions-row button { min-height: 36px; }
-
-    /* --- Composer: give the model chip the free space (the left group had
-       flex:1 and hoarded it as an empty gap) and make every control ≥36px. --- */
-    .composer-bottom-row > div:first-child { flex: 0 0 auto !important; }
-    .composer-bottom-row > div:last-child { flex: 1 1 auto !important; justify-content: flex-end; min-width: 0; }
-    /* The model anchor takes exactly the leftover width (basis 0 + grow), the
-       icon-only chips keep their natural size — deterministic, no overflow. */
-    .composer-bottom-row .composer-chip-anchor { flex: 0 0 auto !important; }
-    .composer-bottom-row .composer-chip-anchor:has(.composer-chip-model) { flex: 1 1 0 !important; display: flex; justify-content: flex-end; }
-    .composer-chip-model { max-width: 100% !important; height: 36px !important; font-size: 13.5px !important; }
-    .composer-chip-persona, .composer-chip-effort { height: 36px !important; font-size: 13.5px !important; }
-    .composer-bottom-row button[aria-label="Attach files"],
-    .composer-bottom-row button[aria-label="Send"],
-    .composer-bottom-row button[aria-label="Queue message"],
-    .composer-bottom-row button[aria-label="Stop"] { width: 38px !important; height: 38px !important; }
-    .composer-chip-persona-icon { display: none; }
-    .composer-popover button > div,
-    .composer-popover button > div > span:first-child { font-size: 14px !important; }
-    .composer-popover button > div > div,
-    .composer-popover button > div > span:last-child { font-size: 12.5px !important; }
-    .composer-popover [style*="font-size: 10"] { font-size: 12px !important; }
-
-    /* Context stats line under the composer */
-    .composer-wrapper > div:last-child > div[style*="font-size"] { font-size: 12px !important; }
-
-    /* --- Settings dialog: comfortable tabs, toggles, segmented controls. --- */
-    .set-tab { min-height: 46px; font-size: 13.5px; }
-    .set-tab svg { width: 17px; height: 17px; }
-    .set-body { padding: 16px 16px 22px; gap: 18px; }
-    .set-seg-btn { height: 36px; font-size: 13.5px; --fs: 13.5px; }
-    .set-row-title { font-size: 15px; --fs: 15px; }
-
-    /* Tool chips / working notes / sources — readable captions, 36px hit areas */
-    .tool-chip-header { min-height: 36px; }
-    .src-chip { min-height: 32px; }
-}
-
 /* Narrow phones (≤430px): the persona chip is icon-only — show a person
    icon, not a lonely chevron. The model chip keeps whatever is left. */
-@media (max-width: 430px) {
-    .composer-chip-persona-icon { display: inline-flex !important; }
-    .composer-chip-persona .composer-chip-label { display: none !important; }
-    .composer-chip-effort .composer-chip-persona-icon { display: none !important; }
-    .composer-chip-model { max-width: 100% !important; min-width: 60px !important; }
-}
-@media (max-width: 360px) {
-    .composer-chip-model { max-width: 100% !important; min-width: 48px !important; padding: 0 7px !important; }
-}
 
 /* ============================================================
    Working notes as a step timeline (2026-09-14). Appended LAST so it
@@ -5519,10 +4883,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .msg-notes-calls { min-width: 0; }
 .msg-notes-calls .tool-milestones { margin-bottom: 0; }
 .msg-notes-calls .msg-tools-list { margin-top: 0; }
-@media (max-width: 640px) {
-    .msg-notes-step-head { flex-wrap: wrap; row-gap: 2px; font-size: 12.5px; --fs: 12.5px; }
-    .msg-notes-step-sum { white-space: normal; flex-basis: 100%; order: 2; }
-}
 
 /* "Two models on this turn" card collapses from its header. */
 .msg-turn-toggle {
@@ -5535,7 +4895,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .msg-turn-toggle[aria-expanded="true"] > svg { transform: none; }
 .msg-turn.is-collapsed { padding-bottom: 10px; }
 .msg-turn.is-collapsed .msg-turn-head { margin-bottom: 0; }
-@media (max-width: 640px) { .msg-turn-toggle { min-height: 36px; } }
 
 /* Working notes + the two-model exchange as ONE card. */
 .msg-notes.msg-work { margin: 6px 0 8px; padding: 6px 10px 8px; }
@@ -5551,7 +4910,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .msg-work > .msg-notes-toggle { flex-wrap: wrap; row-gap: 4px; }
 .msg-work > .msg-notes-toggle .msg-turn-pill { text-transform: none; letter-spacing: 0; }
 .msg-work > .msg-notes-toggle .msg-turn-totals { white-space: normal; overflow: visible; }
-@media (max-width: 640px) { .msg-work > .msg-notes-toggle .msg-turn-totals { flex-basis: 100%; margin-left: 19px; } }
 
 /* ── Charts (render_chart → ChartBlock.jsx, 2026-11-05 revamp) ─────────────
    Ink tokens for all text; series colours live in the component (validated
@@ -5578,7 +4936,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 
 .chart-actions { display: flex; gap: 4px; flex-shrink: 0; opacity: 0.55; transition: opacity 0.15s ease; }
 .chart-card:hover .chart-actions, .chart-actions:focus-within { opacity: 1; }
-@media (hover: none) { .chart-actions { opacity: 1; } }
 .chart-actions__btn {
     display: inline-flex; align-items: center; gap: 5px;
     height: 26px; padding: 0 9px;
@@ -5586,7 +4943,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
     background: transparent; border: 1px solid var(--rule-2); border-radius: 7px; cursor: pointer;
 }
 .chart-actions__btn:hover { color: var(--ink); background: var(--bg-2); }
-@media (max-width: 480px) { .chart-actions__btn span { display: none; } .chart-actions__btn { padding: 0 7px; } }
 
 .chart-legend { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: -2px; }
 .chart-legend__item {
@@ -5691,10 +5047,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .srcx-pages a:hover { color: var(--accent); }
 .srcx-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .srcx-ext { flex-shrink: 0; opacity: .6; }
-@media (max-width: 640px) {
-    .srcx-list { grid-template-columns: 1fr; }
-    .srcx-bar { height: 34px; }
-}
 
 /* Working notes, the "N tool calls" bar and tool-call chips share the source
    cluster's look (srcx-bar): a bordered 30px bar, bundled square tool icons,
@@ -5743,21 +5095,12 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .tool-chip-caption { flex: 1 1 auto; min-width: 0; }
 .tool-chip-status { margin-left: auto; }
 .tool-chip-body { border-top-color: var(--rule); }
-@media (max-width: 640px) {
-    .srcx-bar.bar-style { height: 34px; min-height: 34px; }
-    .tool-chip-header { height: 34px; }
-    .srcx-bar.bar-style .msg-tools-summary { display: none; }
-}
 /* The bar keeps one line: an older mobile rule gave the totals their own
    full-width line (flex-basis 100%), which overflowed the bar. A two-model
    turn's bar also carries the lead/assistant pills, so it may wrap. */
 .srcx-bar.bar-style .msg-turn-totals { flex: 0 1 auto; flex-basis: auto; margin-left: 0; }
 .msg-work > .msg-notes-toggle.bar-style { height: auto; min-height: 30px; padding-top: 3px; padding-bottom: 3px; flex-wrap: wrap; }
 .msg-work > .msg-notes-toggle.bar-style .msg-turn-totals { white-space: nowrap; }
-@media (max-width: 640px) {
-    .msg-work > .msg-notes-toggle.bar-style .msg-turn-totals { flex-basis: auto; margin-left: 0; }
-    .srcx-bar.bar-style .srcx-stack > .srcx-icon:nth-child(n+4):not(.srcx-more) { display: none; }
-}
 /* Thinking dropdown in the same bar. */
 .msg-thinking-toggle.bar-style .msg-thinking-count { color: var(--ink-3); font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .msg-thinking-toggle.bar-style .tool-tile svg { width: 12px; height: 12px; }
@@ -5843,7 +5186,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .bagent-nav.is-prev { left: 8px; } .bagent-nav.is-next { right: 8px; }
 .bagent-view:hover .bagent-nav:not(:disabled), .bagent-nav:focus-visible { opacity: .92; }
 .bagent-nav:disabled { cursor: default; }
-@media (hover: none) { .bagent-nav:not(:disabled) { opacity: .8; } }
 .bagent-live { --fs: 11px; position: absolute; left: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border-primary); background: color-mix(in oklab, var(--bg-elevated, var(--bg-secondary)) 92%, transparent); color: var(--text-primary); cursor: pointer; }
 .bagent-live.is-on { cursor: default; }
 .bagent-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-tertiary, var(--text-secondary)); }
@@ -5901,18 +5243,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .bagent-lightbox-nav button { font-size: 12.5px; border: 1px solid var(--border-primary); border-radius: 7px; background: var(--bg-tertiary); color: var(--text-primary); padding: 4px 10px; cursor: pointer; }
 .bagent-lightbox-nav button:disabled { opacity: .4; cursor: default; }
 .bagent-lightbox-url { flex: 1 1 auto; min-width: 0; text-align: center; font-size: 11.5px; color: var(--text-tertiary, var(--text-secondary)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono, ui-monospace, monospace); }
-@media (max-width: 640px) {
-  .bagent-head { padding: 9px 10px 8px; gap: 8px; flex-wrap: wrap; }
-  .bagent-head-main { flex-basis: calc(100% - 40px); }
-  .bagent-pill { margin-left: 34px; }
-  .bagent-frame, .bagent-progress { margin-left: 8px; margin-right: 8px; }
-  .bagent-detail { padding: 8px 10px 2px; }
-  .bagent-strip-row { padding: 8px 10px 9px; }
-  .bagent-report { margin: 0 8px 10px; }
-  .bagent-host { display: none; }
-  .bagent-view { max-height: min(260px, 34vh); }
-  .bagent-lightbox { padding: 8px; }
-}
 @media (prefers-reduced-motion: reduce) {
   .bagent-shot img, .bagent-click.is-last::after, .bagent-live.is-on .bagent-live-dot, .bagent-progress i { animation: none; transition: none; }
 }
@@ -5929,10 +5259,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .bagent-folded-line .bagent-detail-action { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bagent-folded-line .bagent-host { flex: none; }
 .bagent.is-collapsed .bagent-progress + .bagent-folded-line { padding-top: 8px; }
-@media (max-width: 640px) {
-  .bagent-folded-line { padding-left: 10px; }
-  .bagent-fold { margin-top: 3px; }
-}
 @media (prefers-reduced-motion: reduce) { .bagent-fold { transition: none; } }
 
 /* Image lightbox (chat pictures open over the chat, not in a new tab) */
@@ -5955,12 +5281,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 
 /* Reasoning effort has six levels (Default…X-High): on a phone six equal
    columns truncate the labels, so it becomes a 3 × 2 grid. */
-@media (max-width: 640px) {
-    .set-seg.set-seg--effort {
-        grid-auto-flow: row;
-        grid-template-columns: repeat(3, 1fr);
-    }
-}
 
 /* ============================================================================
    Mobile polish (2026-12-06)
@@ -5971,31 +5291,6 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
    - Settings opens as a full-height sheet with labelled tabs.
    Desktop is unchanged.
    ============================================================================ */
-@media (max-width: 640px) {
-    .chat-empty-stage {
-        justify-content: flex-end !important;
-        padding-left: 0 !important;
-        padding-right: 0 !important;
-        padding-bottom: 0 !important;
-    }
-    .chat-empty-composer { padding-bottom: env(safe-area-inset-bottom); }
-
-    /* Carets on the persona / model / effort chips cost ~20px each. */
-    .composer-chip-caret { display: none !important; }
-    .composer-chip-model { max-width: none !important; }
-    .composer-bottom-row .composer-popover > div[style*="overflow"] {
-        max-height: min(58svh, 440px) !important;
-    }
-
-    /* Settings: a full-height sheet, tabs share the width and carry labels. */
-    .set-dlg {
-        inset: 0 !important; width: 100% !important; max-height: none !important; height: 100%;
-        border-radius: 0 !important; border: 0 !important;
-        padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
-    }
-    .set-tabs { padding: 0 8px; }
-    .set-tab { flex: 1 1 0; justify-content: center; gap: 6px; padding: 0 6px; min-width: 0; }
-}
 
 /* ---- Phone dark mode (2026-12-06) ----
    Android Chrome / Samsung Internet "auto dark" algorithmically darkens any page
@@ -6052,32 +5347,10 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 .bagent .bagent-steps { border-top-color: var(--rule); }
 .bagent .bagent-report { margin: 0 12px 12px; border-color: var(--rule); border-radius: 10px; background: color-mix(in oklab, var(--ink) 3%, transparent); }
 .bagent .bagent-report-label { color: var(--ink-3); }
-
-@media (max-width: 640px) {
-    .bagent .bagent-head { padding: 9px 10px; gap: 8px; }
-    .bagent .bagent-frame, .bagent .bagent-progress, .bagent .bagent-report { margin-left: 10px; margin-right: 10px; }
-    .bagent .bagent-detail, .bagent .bagent-strip-row { padding-left: 10px; padding-right: 10px; }
-    .bagent .bagent-pill { padding: 2px 8px; }
-    .bagent .bagent-model { display: none; }
-}
 .bagent .bagent-detail-action { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bagent .bagent-badge.is-block { color: var(--danger, #e5484d); }
 
 /* ---- Phone proportions (2026-12-06) ---- */
-@media (max-width: 640px) {
-    /* iOS zooms the page when a field under 16px is focused. */
-    .chat-composer-textarea, body.font-size-small .chat-composer-textarea, body.font-size-medium .chat-composer-textarea { font-size: 16px !important; }
-    .chat-composer-textarea { padding: 10px 12px 4px !important; min-height: 40px !important; }
-    /* The toolbar already names the conversation: a compact header here. */
-    .convo-title { font-size: 16px !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .convo-meta { font-size: 12px !important; gap: 6px !important; flex-wrap: nowrap !important; overflow: hidden; white-space: nowrap; }
-    .convo-meta > * { flex-shrink: 0; }
-    .convo-meta > *:last-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .convo-head .ctl-icon-md { width: 34px; height: 34px; }
-    /* Thought process and Working notes bars line up at the same width. */
-    .msg-thinking-toggle.srcx-bar.bar-style, .msg-notes-toggle.srcx-bar.bar-style { width: 100%; }
-    .msg-thinking-toggle.bar-style .srcx-chev { margin-left: auto !important; }
-}
 
 /* Browser agent: files it downloaded */
 .bagent-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 12px 3px; min-width: 0; }
@@ -6141,10 +5414,6 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
   .team-goal[data-status="claimed"] .team-goal-mark, .team-live-dot { animation: none; }
   .team-goals-bar i { transition: none; }
 }
-@media (max-width: 640px) {
-  .team-goals, .team-board { padding: 9px 10px; }
-  .team-goals-bar { flex-basis: 100%; max-width: none; margin-left: 0; }
-}
 
 /* ── Agents writing to each other (2026-12-12) ─────────────────────────── */
 .team-chat .team-feed { gap: 10px; }
@@ -6196,10 +5465,6 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 .msg-notes .msg-notes-text .markdown-content { max-height: 9.5em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 78%, transparent); mask-image: linear-gradient(#000 78%, transparent); }
 .msg-notes .msg-notes-step:hover .msg-notes-text .markdown-content, .msg-notes .msg-notes-step:focus-within .msg-notes-text .markdown-content { max-height: none; -webkit-mask-image: none; mask-image: none; }
 .msg-answer-divider { margin-top: 4px; }
-@media (max-width: 640px) {
-    .msg-team-toggle .msg-turn-totals { flex-basis: 100%; margin-left: 0; white-space: normal; }
-    .msg-team-panel { padding: 10px; }
-}
 .msg-thinking-toggle.bar-style .srcx-chev, .msg-notes-toggle.bar-style .srcx-chev, .msg-team-toggle.bar-style .srcx-chev, .msg-tools-toggle.bar-style .srcx-chev { margin-left: auto; flex-shrink: 0; }
 .msg-team-toggle .msg-turn-totals { margin-left: 0; }
 .msg-tools-section > .msg-tools-toggle.bar-style { width: 100%; }
@@ -6270,264 +5535,3 @@ textarea.set-input.tpl-code { font-family: ui-monospace, SFMono-Regular, Menlo, 
 .tpl-preview-title { font-size: 13px; --fs: 13px; font-weight: 600; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tpl-preview-note { flex: 1; font-size: 11.5px; --fs: 11.5px; color: var(--ink-4); white-space: nowrap; }
 .tpl-preview-frame { flex: 1; width: 100%; border: 0; background: #fff; }
-@media (max-width: 640px) {
-    .tpl-label-row { flex-direction: column; align-items: flex-start; gap: 2px; }
-    .tpl-count { text-align: left; }
-    .tpl-drop-actions, .tpl-drop-actions .ui-btn { width: 100%; }
-    .tpl-drop-actions .ui-btn { justify-content: center; }
-    .tpl-strict { align-items: flex-start; }
-    .tpl-move { flex-wrap: wrap; padding: 9px 11px; }
-    .tpl-move-text { flex-basis: calc(100% - 26px); }
-    .tpl-move-btn { margin-left: 25px; }
-    .tpl-preview { padding: 0; }
-    .tpl-preview-panel { width: 100%; height: 100%; border-radius: 0; border: 0; }
-    .tpl-preview-note { display: none; }
-    .tpl-part-id { flex-basis: 48px; }
-}
-
-/* ============================================================
-   Phone layout (2026-12-22). Appended LAST so it wins by source order.
-   The media query is PHONE_QUERY from utils/overlay.js (a narrow window, or a
-   phone on its side); keep the two in step. Nothing here applies to a desktop
-   window of 768px or more.
-   ============================================================ */
-
-/* The app fills the visible screen. 100vh on a phone includes the area under
-   the browser's own bars; --app-h (App.jsx) also leaves out the keyboard. */
-.app-shell { height: 100vh; height: var(--app-h, 100dvh); }
-
-/* Long chats: a message off screen is neither laid out nor painted. Browsers
-   without overflow-clip-margin (which keeps the bubble shadows and the timeline
-   line whole) also lack scroll anchoring, so they keep the plain layout. */
-@supports (overflow-clip-margin: 28px) {
-    .messages-column.is-long > .msg-root {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 260px;
-        overflow-clip-margin: 28px;
-    }
-}
-
-/* Help texts open on tap or keyboard focus, not only under a mouse. */
-.group:focus > .set-tooltip { opacity: 1; }
-.group:focus { outline: none; }
-.group:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-@media (hover: none) { .set-prompt-actions { opacity: 1 !important; } }
-
-/* Bottom sheet */
-.sheet-root { position: fixed; inset: 0; z-index: 200; }
-.sheet-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / .55); animation: sheet-fade .18s ease-out; }
-.sheet {
-    position: absolute; left: 0; right: 0; bottom: 0; margin: 0 auto;
-    width: 100%; max-width: 520px; max-height: 82%;
-    display: flex; flex-direction: column; outline: none;
-    background: var(--surface); color: var(--ink);
-    border: 1px solid var(--rule); border-bottom: 0; border-radius: 18px 18px 0 0;
-    padding-bottom: env(safe-area-inset-bottom);
-    animation: sheet-up .22s cubic-bezier(.2, .8, .3, 1);
-}
-.sheet-head { position: relative; display: flex; align-items: center; gap: 8px; padding: 16px 8px 6px 20px; touch-action: none; flex-shrink: 0; }
-.sheet-head::before { content: ''; position: absolute; top: 7px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: color-mix(in oklab, var(--ink) 22%, transparent); }
-.sheet-title { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.sheet-head .ctl { width: 44px; height: 44px; }
-.sheet-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 12px; }
-.sheet-body button { min-height: 48px; }
-.sheet-body > div > button, .sheet-body > div > div > button { padding: 10px 12px !important; border-radius: 12px !important; }
-.sheet-body [style*="font-size: 12.5"] { font-size: 15px !important; overflow-wrap: anywhere; }
-.sheet-body [style*="font-size: 11"], .sheet-body [style*="font-size: 10"] { font-size: 13px !important; }
-.sheet-body [style*="font-size: 9"] { font-size: 11px !important; }
-.sheet-item {
-    display: flex; align-items: center; gap: 14px; width: 100%; padding: 0 12px; border: 0; border-radius: 12px;
-    background: transparent; color: var(--ink); font: inherit; font-size: 15px; text-align: left; cursor: pointer;
-}
-.sheet-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sheet-item svg { width: 18px; height: 18px; flex-shrink: 0; color: var(--ink-3); }
-.sheet-item:active { background: var(--ctl-active); }
-.sheet-item.is-active svg { color: var(--accent); }
-.sheet-item.is-danger, .sheet-item.is-danger svg { color: var(--danger); }
-@keyframes sheet-up { from { transform: translateY(100%); } }
-@keyframes sheet-fade { from { opacity: 0; } }
-
-/* Chat rows on any touch screen: one "more" button, never four icons over the title */
-.sb-row-more { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; margin: -4px 0; color: var(--ink-3); }
-.sb-row-more svg { width: 18px; height: 18px; }
-.sb-folder-more { position: absolute; right: 4px; top: 50%; margin: 0; transform: translateY(-50%); }
-.sb-scrim { position: fixed; inset: 0; z-index: 45; background: rgb(0 0 0 / .55); opacity: 0; visibility: hidden; transition: opacity .25s ease-out, visibility 0s .25s; }
-.sb-scrim.is-open { opacity: 1; visibility: visible; transition: opacity .25s ease-out, visibility 0s; }
-
-/* Jump to the newest message */
-.messages-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.jump-latest {
-    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 5;
-    display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 16px 0 13px;
-    border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: var(--ink);
-    font-size: 13.5px; font-weight: 500; box-shadow: 0 6px 20px -6px rgb(0 0 0 / .5); cursor: pointer;
-}
-.jump-latest svg { width: 16px; height: 16px; }
-
-@media (max-width: 767.98px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
-    /* --- Page: no rubber-banding or pull-to-refresh under the app --- */
-    html, body { overscroll-behavior: none; }
-    .overflow-y-auto, .sidebar-scroll, .dlg-body { overscroll-behavior: contain; }
-
-    /* --- Toolbar: 44px buttons; a long title gets two lines instead of being
-       cut here and repeated, cut again, in the header below --- */
-    .app-toolbar { gap: 4px; min-height: 52px; padding: env(safe-area-inset-top) calc(4px + env(safe-area-inset-right)) 0 calc(4px + env(safe-area-inset-left)) !important; }
-    .app-toolbar .ctl-icon-md { width: 44px; height: 44px; }
-    .app-toolbar .ctl-icon-md svg { width: 20px; height: 20px; }
-    .app-toolbar .ctl-chip { width: 44px; height: 44px; min-height: 44px; padding: 0; }
-    .app-toolbar .ctl-chip svg { width: 19px; height: 19px; }
-    .app-toolbar-right { gap: 0; }
-    .app-toolbar-user { height: 44px; padding: 0 8px; }
-    .app-toolbar-user .app-avatar { width: 28px; height: 28px; font-size: 12px; }
-    .app-toolbar-user svg.app-chev { display: none; }
-    .app-toolbar-menu .ctl-pop-item { min-height: 44px; font-size: 14.5px; }
-    header .app-toolbar-crumbs { max-width: none; flex: 1; padding-left: 0; }
-    header .app-toolbar-crumbs .breadcrumb-item:last-of-type {
-        max-width: none !important; white-space: normal; font-size: 14.5px; line-height: 1.25; font-weight: 600;
-        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere;
-    }
-    header .breadcrumb-item:not(:last-of-type), header .breadcrumb-spacer, header .artifacts-toggle-label { display: none !important; }
-
-    /* --- Conversation header: one quiet line --- */
-    .convo-crumbs, .convo-title { display: none !important; }
-    .convo-head { align-items: center !important; padding-bottom: 0 !important; margin-bottom: 8px !important; border-bottom: 0 !important; }
-    .convo-meta { margin-top: 0 !important; font-size: 12.5px !important; }
-    .convo-head .ctl { width: 44px; height: 44px; border-color: transparent !important; background: transparent !important; }
-    .convo-head .ctl svg { width: 18px !important; height: 18px !important; }
-
-    /* --- Reading: the text column uses the whole width --- */
-    .messages-column { padding: 4px 14px 14px; padding-left: calc(14px + env(safe-area-inset-left)); padding-right: calc(14px + env(safe-area-inset-right)); }
-    .message-user { max-width: 88% !important; }
-    .message-assistant { max-width: 100% !important; }
-    .markdown-content .md-table-wrap { margin-left: 0; margin-right: 0; -webkit-overflow-scrolling: touch; }
-    .markdown-content .md-table-wrap th, .markdown-content .md-table-wrap td { padding: 8px 11px !important; }
-    .msg-attach-chip { min-height: 40px; }
-    .msg-collapse-btn { min-height: 40px !important; margin: -4px 0; }
-    .message-actions-row .ui-chip-btn { min-height: 44px !important; }
-    .code-block .code-header { height: 44px; padding-right: 2px; }
-    .code-hbtn { width: 42px !important; height: 42px !important; }
-    .code-hbtn svg { width: 16px; height: 16px; }
-    .chart-actions__btn { width: 40px !important; height: 40px !important; }
-    .artifact-card { padding: 6px 4px 6px 12px; }
-    .artifact-card .ui-icon-btn { width: 44px; height: 44px; }
-    .artifact-card .ui-icon-btn svg { width: 18px; height: 18px; }
-    .srcx-bar.bar-style, .tool-chip-header { min-height: 44px; }
-    .srcx-site a { min-height: 40px; align-items: center; }
-    .team-goal-more { min-height: 40px; }
-
-    /* --- Composer: compact, no status line unless the context runs full --- */
-    .composer-wrapper { padding: 6px 10px 8px; }
-    .input-area { padding-bottom: env(safe-area-inset-bottom) !important; padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
-    .kb-open .input-area, .kb-open .chat-empty-composer { padding-bottom: 0 !important; }
-    .composer-ctx { display: none !important; }
-    .composer-ctx.is-high { display: flex !important; }
-    .chat-composer-textarea { font-size: 16px !important; min-height: 40px !important; padding: 10px 12px 4px !important; }
-    .composer-bottom-row { padding: 2px 2px 2px 2px !important; gap: 2px !important; }
-    .composer-bottom-row button[aria-label="Attach files"],
-    .composer-bottom-row button[aria-label="Send"],
-    .composer-bottom-row button[aria-label="Queue message"],
-    .composer-bottom-row button[aria-label="Stop"] { width: 44px !important; height: 44px !important; }
-    .composer-bottom-row button svg { width: 18px; height: 18px; }
-    .composer-bottom-row .composer-chip-model svg { width: 7px; height: 7px; }
-    .composer-chip-model, .composer-chip-persona, .composer-chip-effort { height: 44px !important; }
-    .composer-chip-persona, .composer-chip-effort { min-width: 44px !important; justify-content: center; }
-    .composer-chip-caret { display: none; }
-    .composer-x { position: relative; }
-    .composer-x::after { content: ''; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
-    .chat-empty-stage { align-items: stretch !important; justify-content: flex-end !important; padding: 0 0 env(safe-area-inset-bottom) !important; }
-
-    /* --- Drawer --- */
-    .sb-drawer .sb-row { min-height: 48px; font-size: 15px; padding-right: 2px; gap: 4px; }
-    .sb-drawer .sb-row:hover .sb-row-title { padding-right: 0; }
-    .sb-drawer .sb-folder { height: 46px; font-size: 14.5px; }
-    .sb-drawer .sb-search { height: 44px; }
-    .sb-drawer .sb-search input, .sb-drawer .sb-inline-input { font-size: 16px; }
-    .sb-drawer .sb-inline-input { height: 40px; }
-    .sb-drawer .ctl-icon-xs { width: 44px; height: 44px; }
-    .sb-drawer .ctl-icon-xs svg { width: 17px; height: 17px; }
-    .sb-drawer .ctl-icon-md { width: 44px; height: 44px; }
-    .sb-drawer .ctl-icon-md svg { width: 20px; height: 20px; }
-    .sb-drawer .ctl-primary, .sb-drawer .ctl-secondary, .sb-drawer .ctl-ghost { height: 44px; font-size: 14.5px; }
-
-    /* --- Dialogs: settings and file preview take the whole screen, questions
-       sit where the thumb is --- */
-    .set-dlg, .preview-dlg { inset: 0 !important; width: 100% !important; max-width: none !important; height: var(--app-h, 100dvh) !important; max-height: none !important; border: 0; border-radius: 0; transform: none !important; }
-    .set-dlg { padding-top: env(safe-area-inset-top); }
-    .dlg-stage { padding: 0 !important; align-items: flex-start; }
-    .preview-dlg { padding-top: env(safe-area-inset-top); }
-    .dlg-header { padding: 0 4px 0 16px !important; }
-    .dlg .ui-icon-btn { width: 44px; height: 44px; }
-    .dlg .ui-icon-btn svg { width: 18px; height: 18px; }
-    .dlg-body { padding-bottom: calc(20px + env(safe-area-inset-bottom)) !important; }
-    .preview-dlg .dlg-body { padding: 12px !important; }
-    .confirm-stage { align-items: flex-end; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); }
-    .confirm-dlg .dlg-footer { padding: 4px 16px 16px; border-top: 0; background: transparent; }
-    .confirm-dlg .dlg-footer .ui-btn { flex: 1; height: 48px; font-size: 15px; --fs: 15px; justify-content: center; border-radius: 12px; }
-    .confirm-dlg .confirm-body > .ui-icon-btn { display: none; }
-
-    /* --- Settings --- */
-    .set-tab { flex: 1; justify-content: center; min-height: 48px; }
-    .set-range { height: 6px; margin: 12px 0; }
-    .set-range::-webkit-slider-thumb { width: 28px; height: 28px; }
-    .set-range::-moz-range-thumb { width: 24px; height: 24px; }
-    .set-input, .set-select { min-height: 44px; font-size: 16px !important; --fs: 16px; }
-    .set-seg-btn { min-height: 42px; }
-    .set-prompt-row { min-height: 60px; }
-    .set-editor > div:last-child { position: sticky; bottom: calc(-20px - env(safe-area-inset-bottom)); margin: 0 -14px -14px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: var(--surface); border-top: 1px solid var(--rule); border-radius: 0 0 12px 12px; }
-    .set-editor > div:last-child .ui-btn { flex: 1; height: 46px; justify-content: center; }
-
-    /* --- Artifacts: a full-screen page with one obvious way back --- */
-    .artifacts-panel { position: fixed !important; inset: 0 !important; width: 100% !important; max-width: none !important; height: var(--app-h, 100dvh) !important; z-index: 60 !important; border-left: 0 !important; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-    .artifacts-panel .ui-icon-btn { width: 44px; height: 44px; flex-shrink: 0; }
-    .artifacts-panel .ui-icon-btn svg { width: 19px; height: 19px; }
-    .artifacts-head { padding: 4px 4px 4px 16px !important; gap: 0 !important; }
-    .artifacts-kicker, .artifacts-version { display: none; }
-    .artifacts-tabs { padding: 0 4px !important; }
-    .artifacts-tabs > button { flex: 1; justify-content: center; height: 46px !important; --fs: 14px !important; }
-
-    /* --- Notices: under the toolbar, never over the composer --- */
-    .toast-stack { top: calc(58px + env(safe-area-inset-top)); bottom: auto; left: 10px; right: 10px; }
-    .toast-item { min-width: 0; max-width: none; }
-    .toast-item .toast-close { width: 44px; height: 44px; top: 0; right: 0; }
-
-    /* --- Picture viewer --- */
-    .img-lightbox-bar { top: calc(6px + env(safe-area-inset-top)); left: 16px; right: 6px; }
-    .img-lightbox-bar .ui-icon-btn { width: 44px; height: 44px; }
-    .img-lightbox-bar .ui-icon-btn svg { width: 20px; height: 20px; }
-    .img-lightbox-img { max-height: calc(100dvh - 110px); }
-
-    /* --- Sign in --- */
-    .auth-page { align-items: flex-start !important; padding: max(24px, 9vh) 0 24px; }
-    .auth-page .glass-card { padding: 20px !important; }
-    .auth-page .input-field { font-size: 16px; min-height: 46px; }
-    .auth-page .pw-eye { right: 0; width: 46px; height: 46px; display: grid; place-items: center; }
-    .auth-page button[type="submit"] { min-height: 48px; font-size: 15px; }
-}
-/* On its side the screen is short: give the height to the text. */
-@media (max-height: 500px) and (hover: none) and (pointer: coarse) {
-    .app-toolbar { min-height: 46px; }
-    .auth-page { padding-top: 16px; }
-    .auth-page .text-center.mb-8 { margin-bottom: 14px; }
-    .auth-page .w-16 { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-    .sheet, .sheet-scrim { animation: none; }
-    .sb-drawer, .sb-scrim { transition: none !important; }
-}
-/* Tablets: the desktop layout, with targets a finger can hit. */
-@media (min-width: 768px) and (min-height: 500.02px) and (hover: none) and (pointer: coarse) {
-    .app-toolbar .ctl-icon-md, .app-toolbar .ctl-chip { min-width: 40px; height: 40px; min-height: 40px; }
-    .composer-chip-persona, .composer-chip-model, .composer-chip-effort { height: 40px !important; }
-    .composer-chip-caret { display: none; }
-    .composer-bottom-row button[aria-label="Attach files"],
-    .composer-bottom-row button[aria-label="Send"],
-    .composer-bottom-row button[aria-label="Queue message"],
-    .composer-bottom-row button[aria-label="Stop"] { width: 40px !important; height: 40px !important; }
-    .msg-attach-chip, .srcx-bar.bar-style, .tool-chip-header { min-height: 40px; }
-    .code-block .code-header { height: 40px; }
-    .code-hbtn { width: 38px !important; height: 38px !important; }
-    .artifact-card .ui-icon-btn, .artifacts-panel .ui-icon-btn, .dlg .ui-icon-btn { width: 40px; height: 40px; }
-    .sb-row { min-height: 42px; }
-    .sb-row:hover .sb-row-title { padding-right: 0; }
-    .chat-composer-textarea, .sb-search input { font-size: 16px !important; }
-}

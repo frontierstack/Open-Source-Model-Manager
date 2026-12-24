@@ -1,0 +1,89 @@
+/* Phones: the page, the sizes every screen shares, touch areas, bottom sheets.
+   First of the style files after index.css; composer, nav, messages, blocks,
+   settings and panels each hold the rest of their own part of the screen.
+
+   `@screen phone` is PHONE_QUERY from utils/overlay.js (tailwind.config.js):
+   a narrow window, or a phone on its side. */
+
+/* The app fills the visible screen. 100vh on a phone includes the area under
+   the browser's own bars; --app-h (utils/viewport.js) also leaves out the
+   keyboard. On phones use var(--app-h) / var(--app-w) instead of vh / vw. */
+.app-shell { height: 100vh; height: var(--app-h, 100dvh); }
+
+:root {
+    --tap: 44px;   /* what a finger needs: an invisible area, never a drawn size */
+}
+
+/* A control is drawn at its own size; this adds the rest of --tap around it.
+   Zero specificity, so a control that is placed absolutely stays where it is.
+   A control with overflow: hidden cuts the area off: clip its label instead. */
+@media (pointer: coarse) {
+    :where(.tap, .ctl, .ui-btn, .ui-icon-btn, .ui-chip-btn, .code-hbtn) { position: relative; }
+    :where(.tap, .ctl, .ui-btn, .ui-icon-btn, .ui-chip-btn, .code-hbtn)::after {
+        content: ''; position: absolute; inset: min(0px, calc((100% - var(--tap)) / 2));
+    }
+}
+
+@screen phone {
+    html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+    .overflow-y-auto, .messages-scroll, .sidebar-scroll, .dlg-body { overscroll-behavior: contain; }
+
+    /* Drawn sizes of the shared control family (index.css, "Console control
+       system"). Every bar, row and card takes them from here. */
+    body {
+        --ctl-h-xs: 30px;    /* small icon buttons inside rows and cards */
+        --ctl-h-sm: 32px;    /* chips and small buttons */
+        --ctl-h-md: 36px;    /* icon buttons in bars, buttons in dialogs */
+        --ctl-h-lg: 42px;    /* list rows, search fields, main buttons */
+        --ctl-r-sm: 8px;
+        --ctl-r-md: 10px;
+        --ctl-r-lg: 12px;
+        --bar-h: 48px;       /* toolbar, dialog and panel headers */
+        --gutter: 16px;      /* space left and right of anything on the page */
+    }
+    .ctl-icon-xs svg { width: 16px; height: 16px; }
+    .ctl-icon-sm svg { width: 17px; height: 17px; }
+    .ctl-icon-md svg { width: 20px; height: 20px; }
+    .ctl-chip { font-size: 13.5px; }
+    .ctl-primary, .ctl-secondary, .ctl-ghost { height: var(--ctl-h-lg); font-size: 15px; }
+    .ctl-pop-item { min-height: 44px; font-size: 15px; }
+    .ui-icon-btn { width: 32px; height: 32px; }
+    .ui-icon-btn svg { width: 17px; height: 17px; }
+    .ui-chip-btn { min-height: 32px; font-size: 13px; --fs: 13px; }
+    .ui-chip-btn svg { width: 16px; height: 16px; }
+}
+/* On its side a phone is 700-930px wide and under 400px high. */
+@media (max-height: 500px) and (hover: none) and (pointer: coarse) {
+    body { --bar-h: 40px; }
+}
+
+/* Bottom sheet (components/Sheet.jsx) */
+.sheet-root { position: fixed; inset: 0; z-index: 200; }
+.sheet-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / .5); animation: sheet-fade .18s ease-out; }
+.sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; margin: 0 auto;
+    width: 100%; max-width: 520px; max-height: 82%;
+    display: flex; flex-direction: column; outline: none;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--rule); border-bottom: 0; border-radius: 22px 22px 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: sheet-up .22s cubic-bezier(.2, .8, .3, 1);
+}
+.sheet-head { position: relative; display: flex; align-items: center; gap: 8px; padding: 18px 12px 8px 20px; touch-action: none; flex-shrink: 0; }
+.sheet-head::before { content: ''; position: absolute; top: 7px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: color-mix(in oklab, var(--ink) 22%, transparent); }
+.sheet-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 600; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.sheet-head .ctl { width: 30px; height: 30px; border-radius: 50%; background: color-mix(in oklab, var(--ink) 8%, transparent); color: var(--ink-2); }
+.sheet-head .ctl svg { width: 16px; height: 16px; }
+.sheet-body { overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 12px; }
+.sheet-item {
+    display: flex; align-items: center; gap: 14px; width: 100%; min-height: 48px; padding: 6px 12px; border: 0; border-radius: 12px;
+    background: transparent; color: var(--ink); font: inherit; font-size: 15.5px; text-align: left; cursor: pointer;
+}
+.sheet-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet-item svg { width: 19px; height: 19px; flex-shrink: 0; color: var(--ink-3); }
+.sheet-item:active { background: var(--ctl-active); }
+.sheet-item.is-active svg { color: var(--accent); }
+.sheet-item.is-danger, .sheet-item.is-danger svg { color: var(--danger); }
+@keyframes sheet-up { from { transform: translateY(100%); } }
+@keyframes sheet-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .sheet, .sheet-scrim { animation: none; } }

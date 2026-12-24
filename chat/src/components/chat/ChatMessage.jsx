@@ -990,7 +990,6 @@ export default React.memo(function ChatMessage({
 }) {
     const [copied, setCopied] = useState(false);
     const [reasoningExpanded, setReasoningExpanded] = useState(false);
-    const [hovered, setHovered] = useState(false);
     const [previewAttachment, setPreviewAttachment] = useState(null);
     // Tool-call group collapse. Always rendered as a collapsible
     // summary — chips fold to a one-line "N tool calls · names"
@@ -1148,72 +1147,24 @@ export default React.memo(function ChatMessage({
         }
     };
 
+    // The writer's letter for layouts that show one: the model on a two-model
+    // turn (its name is in modelName), else the assistant.
+    const modelInitial = ((modelName || '').split('·').pop() || '').trim().charAt(0).toUpperCase();
+
     const timeStr = timestamp
         ? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         : '';
 
-    // Shared inline styles that use the design palette bridge.
-    const aiBubble = {
-        background: 'var(--bubble-ai-bg)',
-        color: 'var(--ink)',
-        border: 'var(--bubble-border)',
-        borderRadius: 'var(--bubble-radius)',
-        padding: 'var(--bubble-pad-y) var(--bubble-pad-x)',
-        boxShadow: 'var(--bubble-shadow)',
-        alignSelf: 'stretch',
-        maxWidth: '100%',
-        // Same overflow guard as the user bubble — a long unbroken token in
-        // prose can't wrap at a space and would push past the edge. Code
-        // blocks are unaffected (their own overflow-x container + white-space:
-        // pre override wrapping).
-        minWidth: 0,
-        overflowWrap: 'anywhere',
-        wordBreak: 'break-word',
-    };
-    // User bubble stays as a proper bubble even in flat-bubble mode
-    // so right-aligned user text reads as a message, not a highlight.
-    const userBubble = {
-        background: 'var(--bubble-user-bg)',
-        color: 'var(--bubble-user-ink)',
-        borderRadius: 16,
-        borderBottomRightRadius: 6,
-        padding: '10px 15px',
-        maxWidth: '78%',
-        alignSelf: 'flex-end',
-        // Long unbroken pastes (URLs, hashes, base64, file paths) have no
-        // space to wrap at, so without this they overflow the bubble's right
-        // edge. `anywhere` both breaks the run AND lets the box shrink to fit;
-        // `pre-wrap` on children preserves multi-line paste layout.
-        minWidth: 0,
-        overflowWrap: 'anywhere',
-        wordBreak: 'break-word',
-    };
-    const collapseBtn = {
-        transition: 'opacity .12s, background .12s, color .12s',
-        opacity: hovered || bodyCollapsed ? 1 : 0.4,
-    };
-    const actionsRow = {
-        transition: 'opacity .12s',
-        opacity: hovered ? 1 : 0,
-    };
-
     return (
         <div
-            style={{
-                gap: 6,
-                width: '100%',
-                marginBottom: 'var(--msg-gap)',
-            }}
-            className={`msg-root flex flex-col min-w-0 ${isUser ? 'items-end' : 'items-start'} ${isStreaming ? '' : 'animate-fade-in'}`}
-            onMouseEnter={() => setHovered(true)}
-            onMouseLeave={() => setHovered(false)}
+            className={`msg-root ${isUser ? 'is-user' : 'is-assistant'} ${isStreaming ? 'is-live' : 'animate-fade-in'}`}
         >
             {/* File attachments above user messages — clickable to open
                 FilePreviewModal. Only enable the click when the persisted
                 attachment carries previewable data (content / dataUrl /
                 sheets); old conversations may have only a filename stub. */}
             {isUser && attachments && attachments.length > 0 && (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 2, maxWidth: '85%', justifyContent: 'flex-end' }}>
+                <div className="msg-attachments">
                     {attachments.map((att, i) => {
                         const previewable = isAttachmentPreviewable(att);
                         if (!previewable) {
@@ -1239,17 +1190,12 @@ export default React.memo(function ChatMessage({
                 </div>
             )}
 
-            {/* Meta row: badge + name + time + collapse toggle */}
-            <div className="msg-meta" style={{
-                alignSelf: isUser ? 'flex-end' : 'flex-start',
-                flexDirection: isUser ? 'row-reverse' : 'row',
-                width: isUser ? undefined : '100%',
-            }}>
-                {isUser && (
-                    <div className="msg-badge msg-badge-user">
-                        <User strokeWidth={2.25} />
-                    </div>
-                )}
+            {/* Who wrote it, when, and the collapse button. Which of these a
+                layout shows is up to styles/messages.css. */}
+            <div className="msg-meta">
+                <span className={`msg-badge ${isUser ? 'msg-badge-user' : 'msg-badge-ai'}`} aria-hidden="true">
+                    {isUser ? <User strokeWidth={2.25} /> : (modelInitial || 'A')}
+                </span>
                 <span className="msg-name" title={!isUser ? (modelTitle || modelName || undefined) : undefined}>{isUser ? 'You' : (modelName ? modelName.replace(/[^·\s][^·]*$/, (m) => shortModel(m.trim())) : 'Assistant')}</span>
                 {!isUser && assistedBy && (
                     <span className="msg-time" title={`${assistedBy} prepared the brief and ran background jobs for this answer`}>
@@ -1261,7 +1207,6 @@ export default React.memo(function ChatMessage({
                     <button
                         onClick={() => toggleMessageCollapsed(collapseKey)}
                         className="message-collapse-btn msg-collapse-btn ui-chip-btn"
-                        style={collapseBtn}
                         title={bodyCollapsed ? 'Expand response' : 'Collapse response'}
                     >
                         <span style={{ display: 'inline-flex', transform: bodyCollapsed ? 'none' : 'rotate(180deg)', transition: 'transform .15s' }}>
@@ -1274,7 +1219,7 @@ export default React.memo(function ChatMessage({
 
             {/* Skip bubble entirely for user message with no content (paste-as-file case) */}
             {isUser && !displayContent ? null : (
-                <div style={isUser ? userBubble : aiBubble} className={isUser ? 'message-user' : `message-assistant${revised ? ' bubble-revised' : ''}`}>
+                <div className={isUser ? 'message-user' : `message-assistant${revised ? ' bubble-revised' : ''}`}>
                     {/* Reasoning / thinking dropdown */}
                     {displayReasoning && (
                         <div ref={reasoningRef} style={{ marginBottom: 10 }}>
@@ -1636,7 +1581,7 @@ export default React.memo(function ChatMessage({
 
             {/* Hover-revealed action row (assistant messages) */}
             {!isUser && displayContent && !isStreaming && (
-                <div className="message-actions-row" style={{ ...actionsRow, alignSelf: 'stretch', marginLeft: -8 }}>
+                <div className="message-actions-row">
                     <button
                         onClick={handleCopy}
                         className={`ui-chip-btn ${copied ? 'is-active' : ''}`}

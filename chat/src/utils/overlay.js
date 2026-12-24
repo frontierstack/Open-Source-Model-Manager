@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 // A phone in either orientation: a narrow window, or a short touch screen
 // (a phone on its side is 700-930px wide but only ~390px tall). Keep in step
-// with the "Phone layout" block at the end of index.css.
+// with `phone` in tailwind.config.js, which `@screen phone` in styles/*.css uses.
 export const PHONE_QUERY = '(max-width: 767.98px), (max-height: 500px) and (hover: none) and (pointer: coarse)';
 // Finger input, no mouse: an on-screen keyboard, no hover.
 export const TOUCH_QUERY = '(hover: none) and (pointer: coarse)';

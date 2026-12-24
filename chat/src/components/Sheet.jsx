@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useOverlay } from '../utils/overlay';
+import { pageZoom } from '../utils/viewport';
 
 /**
  * Bottom sheet for phones: dimmed page, title, 48px rows, closed by the scrim,
@@ -17,7 +18,7 @@ export default function Sheet({ open, onClose, title, children }) {
     const onStart = (e) => { drag.current = { y: e.touches[0].clientY, dy: 0 }; };
     const onMove = (e) => {
         if (!drag.current || !ref.current) return;
-        const dy = Math.max(0, e.touches[0].clientY - drag.current.y);
+        const dy = Math.max(0, e.touches[0].clientY - drag.current.y) / pageZoom();
         drag.current.dy = dy;
         ref.current.style.transform = `translateY(${dy}px)`;
     };

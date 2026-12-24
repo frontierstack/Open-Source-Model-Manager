@@ -1,0 +1,141 @@
+/* Messages: layouts, bubbles, reading column */
+
+/* Long chats: a message off screen is neither laid out nor painted. Browsers
+   without overflow-clip-margin (which keeps the bubble shadows and the timeline
+   line whole) also lack scroll anchoring, so they keep the plain layout. */
+@supports (overflow-clip-margin: 28px) {
+    .messages-column.is-long > .msg-root {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 260px;
+        overflow-clip-margin: 28px;
+    }
+}
+
+/* Jump to the newest message */
+.messages-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.jump-latest {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 5;
+    display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 16px 0 13px;
+    border: 1px solid var(--rule); border-radius: 999px; background: var(--surface); color: var(--ink);
+    font-size: 13.5px; font-weight: 500; box-shadow: 0 6px 20px -6px rgb(0 0 0 / .5); cursor: pointer;
+}
+.jump-latest svg { width: 16px; height: 16px; }
+
+/* ── The thread ──────────────────────────────────────────────────────────
+   `.messages-scroll` scrolls and names the layout (data-layout) and the text
+   width (data-width); utils/chatLayouts.js lists both. A layout is a set of
+   the variables below plus the few rules in its own block. Nothing here needs
+   !important: a component must not set its own width, side or bubble colour.
+
+     .messages-scroll[data-layout][data-width]
+       .messages-column
+         .msg-root.is-user       .msg-attachments? .msg-meta .message-user
+         .msg-root.is-assistant  .msg-meta .message-assistant .message-actions-row
+
+   Queries on `thread` follow the width the chat really has, so an open
+   sidebar or Artifacts panel counts and the window does not. */
+.messages-scroll {
+    --col: 860px;                       /* the thread never gets wider than this */
+    --edge: 28px;                       /* free space on both sides of it */
+    --turn: 30px;                       /* from an answer to the next question */
+    --pair: 18px;                       /* from a question to its answer */
+    --line: color-mix(in oklab, var(--ink) calc(var(--message-border-opacity, .1) * 100%), transparent); /* "Message borders" */
+    container: thread / inline-size;
+}
+.messages-scroll[data-layout="bubbles"]  { --col: 1280px; --turn: 20px; --pair: 12px; }
+.messages-scroll[data-layout="split"]    { --col: 1600px; --turn: 26px; }
+.messages-scroll[data-layout="timeline"] { --col: 1080px; --turn: 26px; }
+.messages-scroll[data-layout="compact"]  { --col: 100%; --turn: 4px; --pair: 4px; }
+.messages-scroll[data-layout="document"] { --col: 720px; --turn: 40px; --pair: 14px; }
+.messages-scroll[data-width="narrow"] { --col: 680px; }
+.messages-scroll[data-width="medium"] { --col: 860px; }
+.messages-scroll[data-width="wide"]   { --col: 1160px; }
+.messages-scroll[data-width="full"]   { --col: 100%; }
+
+.messages-column { width: 100%; min-width: 0; max-width: calc(var(--col) + 2 * var(--edge)); margin: 0 auto; padding: 24px var(--edge) 8px; }
+@container thread (min-width: 1200px) { .messages-column { --edge: 40px; } }
+@container thread (max-width: 640px)  { .messages-column { --edge: 18px; } }
+
+.msg-root { display: flex; flex-direction: column; gap: 6px; width: 100%; min-width: 0; margin-bottom: var(--turn); }
+.msg-root.is-user { align-items: flex-end; margin-bottom: var(--pair); }
+.msg-root.is-assistant { align-items: stretch; }
+/* A long run without a space (link, hash, path) wraps instead of sticking out. */
+.message-user, .message-assistant { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.message-user {
+    max-width: min(80%, 660px); padding: 10px 16px; border: 1px solid var(--line); border-radius: 18px 18px 6px 18px;
+    background: var(--bubble-user-bg); color: var(--bubble-user-ink); box-shadow: none;
+}
+.message-user:hover { background: var(--bubble-user-bg); box-shadow: none; }
+.message-assistant { border: 0; padding: 0; background: transparent; color: var(--ink); }
+
+.msg-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 85%; margin-bottom: 2px; }
+.is-user > .msg-meta { flex-direction: row-reverse; }
+.is-assistant > .msg-meta { width: 100%; }
+.msg-badge-ai { display: none !important; font-size: 11px; --fs: 11px; font-weight: 700; background: color-mix(in oklab, var(--ink) 12%, transparent); color: var(--ink-2); }
+.msg-collapse-btn { opacity: .4; transition: opacity .12s, background .12s, color .12s; }
+.message-actions-row { margin-left: -8px; opacity: 0; transition: opacity .12s; }
+.msg-root:hover > .message-actions-row, .msg-root:focus-within > .message-actions-row,
+.msg-root:hover > .msg-meta .msg-collapse-btn, .msg-collapse-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .message-actions-row, .msg-collapse-btn { opacity: 1; } }
+
+/* A second question answered next to the first */
+.parallel-turn { margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--accent); }
+.parallel-turn-note { margin: 2px 0 8px; font-size: 12px; color: var(--ink-4); }
+
+/* ── Bubbles: a messaging app. Both sides in bubbles, across the window ── */
+[data-layout="bubbles"] .message-user { max-width: min(72%, 760px); background: var(--accent); color: var(--accent-ink); border-color: transparent; border-radius: 20px 20px 6px 20px; }
+[data-layout="bubbles"] .message-assistant {
+    align-self: flex-start; width: fit-content; max-width: min(84%, 940px); padding: 12px 18px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 20px 20px 20px 6px;
+}
+[data-layout="bubbles"] .msg-meta .msg-badge-user, [data-layout="bubbles"] .is-user .msg-name { display: none; }
+
+/* ── Side by side: the question stays in view while its answer is read ─── */
+[data-layout="split"] .is-user { align-items: stretch; }
+[data-layout="split"] .is-user > .msg-meta { flex-direction: row; }
+[data-layout="split"] .is-user > .msg-attachments { justify-content: flex-start; max-width: 100%; }
+[data-layout="split"] .message-user { max-width: 100%; border-radius: 12px; border-left: 3px solid var(--accent); }
+@container thread (min-width: 980px) {
+    [data-layout="split"] .messages-column { display: grid; grid-template-columns: minmax(250px, 30%) minmax(0, 1fr); align-items: start; align-content: start; }
+    [data-layout="split"] .messages-column > * { grid-column: 1 / -1; }
+    [data-layout="split"] .messages-column > .msg-root { margin-bottom: 0; padding: var(--turn) 0; border-top: 1px solid var(--line); height: 100%; }
+    [data-layout="split"] .messages-column > .is-user { grid-column: 1; padding-right: 32px; }
+    [data-layout="split"] .messages-column > .is-assistant { grid-column: 2; }
+}
+
+/* ── Timeline: one line, a point for every message ─────────────────────── */
+[data-layout="timeline"] .msg-root { position: relative; align-items: stretch; margin-bottom: 0; padding: 0 0 var(--turn) 34px; }
+[data-layout="timeline"] .msg-root::before { content: ''; position: absolute; left: 7px; top: 10px; bottom: -10px; width: 2px; background: color-mix(in oklab, var(--accent) 28%, var(--line)); }
+[data-layout="timeline"] .msg-root::after { content: ''; position: absolute; left: 2px; top: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--bg); border: 2px solid var(--accent); }
+[data-layout="timeline"] .msg-root.is-user::after { background: var(--accent); }
+[data-layout="timeline"] .is-user > .msg-meta { flex-direction: row; }
+[data-layout="timeline"] .msg-badge { display: none; }
+[data-layout="timeline"] .is-user > .msg-attachments { justify-content: flex-start; max-width: 100%; }
+[data-layout="timeline"] .message-user { align-self: flex-start; max-width: min(100%, 760px); border-radius: 6px 14px 14px 14px; }
+
+/* ── Compact: names on the left, the most text on screen ───────────────── */
+[data-layout="compact"] .msg-root { position: relative; align-items: stretch; gap: 2px; padding: 8px 12px 8px 52px; border-radius: 10px; }
+[data-layout="compact"] .msg-root:hover { background: color-mix(in oklab, var(--ink) 3%, transparent); }
+[data-layout="compact"] .msg-root + .msg-root.is-user { box-shadow: 0 -1px 0 var(--line); }
+[data-layout="compact"] .is-user > .msg-meta { flex-direction: row; }
+[data-layout="compact"] .msg-meta { margin-bottom: 0; }
+[data-layout="compact"] .msg-meta .msg-badge { position: absolute; left: 12px; top: 10px; width: 28px; height: 28px; border-radius: 8px; display: grid !important; }
+[data-layout="compact"] .msg-meta .msg-badge svg { width: 14px; height: 14px; }
+[data-layout="compact"] .is-user > .msg-attachments { justify-content: flex-start; max-width: 100%; }
+[data-layout="compact"] .message-user { max-width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); }
+[data-layout="compact"] .message-actions-row { margin-top: 0; }
+
+/* ── Document: an article, the questions are its headings ──────────────── */
+[data-layout="document"] .is-user { align-items: stretch; }
+[data-layout="document"] .msg-root + .msg-root.is-user { padding-top: var(--turn); border-top: 1px solid var(--line); }
+[data-layout="document"] .is-user > .msg-attachments { justify-content: flex-start; max-width: 100%; }
+[data-layout="document"] .is-user > .msg-meta { display: none; }
+[data-layout="document"] .message-user { max-width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); }
+[data-layout="document"] .message-user .markdown-content > p:only-child { font-size: 1.28em; font-weight: 650; line-height: 1.35; margin: 0; }
+
+/* ── Phones ────────────────────────────────────────────────────────────── */
+@screen phone {
+    .messages-scroll { --turn: 26px; --pair: 14px; }
+    .messages-column { --edge: 16px; padding: 12px calc(var(--edge) + env(safe-area-inset-right)) 14px calc(var(--edge) + env(safe-area-inset-left)); }
+    .message-user { max-width: 84%; padding: 9px 14px; border-radius: 20px 20px 6px 20px; }
+}
