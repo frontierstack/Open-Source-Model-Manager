@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { MessageSquare, ArrowDown } from 'lucide-react';
+import { ArrowDown } from 'lucide-react';
 import ChatMessage from './ChatMessage';
 import { useChatStore } from '../../stores/useChatStore';
 import { usePhone } from '../../utils/overlay';
@@ -307,6 +307,10 @@ const ChatMessages = React.memo(function ChatMessages({
     const followRef = useRef(false);  // "Latest" was tapped while a reply streams
     const prevMessagesLengthRef = useRef(messages.length);
     const prevStreamingRef = useRef(isStreaming);
+    // Replies that were streamed here are on screen already; their saved copies
+    // must not fade in once more, not now and not when a later reply ends.
+    const streamedRef = useRef(new Set());
+    if (prevStreamingRef.current && !isStreaming && messages.length) streamedRef.current.add(messages[messages.length - 1].id);
 
     // Track if user manually scrolled up
     const handleScroll = () => {
@@ -419,6 +423,8 @@ const ChatMessages = React.memo(function ChatMessages({
                     // to all, every send re-rendered every message.
                     isLoading={(message.needsContinuation || message.isPartial) ? isLoading : false}
                     onOpenArtifacts={onOpenArtifacts}
+                    steered={!!message.steered}
+                    noFade={!!message.steered || streamedRef.current.has(message.id)}
                 />
             ))}
 
@@ -427,9 +433,8 @@ const ChatMessages = React.memo(function ChatMessages({
 
             {/* Parallel replies in flight — each gets its own live window */}
             {parallelTurns.map(turn => <ParallelTurn key={turn.id} turn={turn} />)}
-
-            <div ref={messagesEndRef} />
             </div>
+            <div ref={messagesEndRef} />
         </div>
     );
     if (!phone) return list;
@@ -439,7 +444,7 @@ const ChatMessages = React.memo(function ChatMessages({
             {awayFromEnd && (
                 <button
                     type="button"
-                    className="jump-latest"
+                    className="jump-latest tap"
                     onClick={() => { followRef.current = !!isStreaming; toEnd(); }}
                     aria-label="Jump to the latest message"
                 >
