@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, ChevronDown, Copy, Download, FileArchive, FileAudio, FileCode, FileSpreadsheet, FileText, FileVideo, Image as ImageIcon, PanelTop } from 'lucide-react';
 import Sheet from '../Sheet';
-import FilePage, { FileName, Segments } from './FilePage';
+import PhonePage, { FileName, Segments } from '../PhonePage';
 import HtmlFrame, { canFrame } from './HtmlFrame';
 import { hasText, useArtifact } from './useArtifact';
 import { describeArtifact, downloadArtifact, fmtBytes, fmtWhen, groupVersions } from '../../utils/artifacts';
@@ -67,7 +67,7 @@ function OpenPage({ artifacts, activeId, onSelect, onClose }) {
         </>
     );
     return (
-        <FilePage name={list ? 'All files' : file.name} meta={list ? '' : describe(active)} label="Artifacts"
+        <PhonePage name={list ? 'All files' : file.name} meta={list ? '' : describe(active)} label="Artifacts"
             tools={tools} actions={actions} closeLabel="Close artifacts panel" onClose={onClose}>
             {list ? <FileList groups={groups} current={file} currentId={active.id} onPick={show} />
                 : tab === 'source' ? <pre className="file-source">{text || (fileSource?.error ? 'This file could not be loaded.' : 'Loading…')}</pre>
@@ -80,7 +80,7 @@ function OpenPage({ artifacts, activeId, onSelect, onClose }) {
                     </button>
                 ))}
             </Sheet>
-        </FilePage>
+        </PhonePage>
     );
 }
 
@@ -101,15 +101,15 @@ function Preview({ active, name, text, source, onDownload }) {
 
 function FileList({ groups, current, currentId, onPick }) {
     return (
-        <div className="file-list">
+        <div className="page-rows">
             {groups.map(g => {
                 const newest = g.versions[g.versions.length - 1];
                 const Icon = iconFor(describeArtifact(newest));
                 const open = g === current;
                 return (
-                    <button key={g.key} type="button" className="file-row" aria-current={open || undefined} onClick={() => onPick(open ? currentId : newest.id)}>
-                        <span className="file-tile"><Icon strokeWidth={1.75} /></span>
-                        <span className="file-row-text">
+                    <button key={g.key} type="button" className="page-row" aria-current={open || undefined} onClick={() => onPick(open ? currentId : newest.id)}>
+                        <span className="page-tile"><Icon strokeWidth={1.75} /></span>
+                        <span className="page-row-text">
                             <FileName name={g.name} />
                             <small>{describe(newest)}{g.versions.length > 1 && ` · ${g.versions.length} versions`}</small>
                         </span>

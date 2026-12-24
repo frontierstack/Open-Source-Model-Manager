@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, FileText, Image as ImageIcon, FileCode, FileSpreadsheet, FileArchive, Mail } from 'lucide-react';
-import FilePage from './FilePage';
+import PhonePage from '../PhonePage';
 import PdfView from './PdfView';
 import ZoomPicture from './ZoomPicture';
 import { CodeView, CsvView, DocView, MailView, PlainText, Problem, SheetTabs, SheetView, Waiting } from './FileViews';
@@ -121,7 +121,7 @@ function Preview({ attachment, onClose }) {
         onClose,
     };
     const body = <PreviewBody attachment={attachment} stored={stored} sheet={sheet} phone={phone} />;
-    if (phone) return <FilePage {...frame} tools={frame.tabs} closeLabel="Close preview">{body}</FilePage>;
+    if (phone) return <PhonePage {...frame} tools={frame.tabs} closeLabel="Close preview">{body}</PhonePage>;
     return <Dialog {...frame} icon={<PreviewIcon type={type} filename={filename} />}>{frame.tabs}{body}</Dialog>;
 }
 

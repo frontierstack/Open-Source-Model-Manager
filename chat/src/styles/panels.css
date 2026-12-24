@@ -1,6 +1,7 @@
 /* Files over the chat: artifacts, the preview of a sent file, the picture
    viewer. A computer shows them in a side panel (ArtifactsPanel) or a dialog
-   (FilePreviewModal); a phone gives a file the whole screen (FilePage).
+   (FilePreviewModal); a phone gives a file the whole screen (PhonePage, which
+   the automation editor uses too).
    `--fs` next to a font-size: inside .dlg and .artifacts-panel the size comes
    from it (index.css, "Type-scale guard"). */
 
@@ -108,104 +109,113 @@
 }
 
 @screen phone {
-    /* ---- A file takes the whole screen (FilePage) ---- */
-    .file-page {
+    /* ---- One thing takes the whole screen (PhonePage) ---- */
+    .phone-page {
         --t-body: max(12px, calc(13px * var(--fs-scale, 1)));
         position: fixed; top: 0; left: 0; right: 0; height: var(--app-h, 100%); z-index: 120;
         display: flex; flex-direction: column; outline: none;
         background: var(--bg); color: var(--ink);
         padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
-        animation: file-in .18s ease-out;
+        animation: page-in .18s ease-out;
     }
-    .file-head {
+    .page-head {
         display: grid; grid-template: "title actions" var(--bar-h) "tools tools" auto / minmax(0, 1fr) auto;
         align-items: center; column-gap: 8px; padding: 0 8px 0 var(--gutter); flex-shrink: 0;
         border-bottom: 1px solid var(--rule);
     }
-    .file-title { grid-area: title; min-width: 0; line-height: 1.25; }
+    .page-title { grid-area: title; display: flex; align-items: center; gap: 10px; min-width: 0; line-height: 1.25; }
+    .page-title > div { min-width: 0; }
     .file-name { display: flex; min-width: 0; font-size: 15.5px; font-weight: 600; white-space: pre; }
     .file-name > :first-child { overflow: hidden; text-overflow: ellipsis; }
     .file-name > :last-child { flex-shrink: 0; }
     .file-name > :only-child { flex-shrink: 1; }
-    .file-title small { display: block; color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .file-actions { grid-area: actions; display: flex; align-items: center; gap: 6px; }
-    .file-actions .ctl-icon-md { color: var(--ink-2); }
-    .file-actions .is-done { color: var(--ok); }
+    .page-title small { display: block; color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .page-actions { grid-area: actions; display: flex; align-items: center; gap: 6px; }
+    .page-actions .ctl-icon-md { color: var(--ink-2); }
+    .page-actions .is-done { color: var(--ok); }
     .fv-none .ui-btn { height: var(--ctl-h-lg); padding: 0 24px; border-radius: 12px; font-size: 15px; font-weight: 600; }
-    .file-close { width: 30px; height: 30px; margin: 0 4px; border-radius: 50%; background: color-mix(in oklab, var(--ink) 8%, transparent); color: var(--ink-2); }
-    .file-close svg { width: 16px; height: 16px; }
+    .page-close { width: 30px; height: 30px; margin: 0 4px; border-radius: 50%; background: color-mix(in oklab, var(--ink) 8%, transparent); color: var(--ink-2); }
+    .page-close svg { width: 16px; height: 16px; }
 
-    .file-tools { grid-area: tools; display: flex; align-items: center; gap: 8px; min-width: 0; margin-right: 8px; padding-bottom: 8px; }
-    .file-seg { flex: 1; display: flex; gap: 2px; min-width: 0; height: 36px; padding: 2px; border: 1px solid var(--rule); border-radius: 10px; background: color-mix(in oklab, var(--ink) 4%, transparent); }
-    .file-seg button { flex: 1; min-width: 0; border: 0; border-radius: 7px; background: transparent; color: var(--ink-2); font: inherit; font-size: 13.5px; font-weight: 500; white-space: nowrap; }
-    .file-seg button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-    .file-seg button:disabled { color: var(--ink-4); }
+    .page-tools { grid-area: tools; display: flex; align-items: center; gap: 8px; min-width: 0; margin-right: 8px; padding-bottom: 8px; }
+    .page-seg { flex: 1; display: flex; gap: 2px; min-width: 0; height: 36px; padding: 2px; border: 1px solid var(--rule); border-radius: 10px; background: color-mix(in oklab, var(--ink) 4%, transparent); }
+    .page-seg button { flex: 1; min-width: 0; border: 0; border-radius: 7px; background: transparent; color: var(--ink-2); font: inherit; font-size: 13.5px; font-weight: 500; white-space: nowrap; }
+    .page-seg button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .page-seg button:disabled { color: var(--ink-4); }
     .file-version { gap: 3px; height: 36px; padding: 0 8px 0 12px; border: 1px solid var(--rule); border-radius: 10px; color: var(--ink-2); font-size: 13.5px; font-weight: 500; }
     .file-version svg { width: 15px; height: 15px; color: var(--ink-3); }
 
-    .file-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-bottom: env(safe-area-inset-bottom); }
-    .file-body :is(button, a, summary):focus-visible, .file-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .page-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-bottom: env(safe-area-inset-bottom); }
+    .page-foot { display: flex; gap: 8px; flex-shrink: 0; padding: 10px var(--gutter) calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule); }
+    .page-foot > * { flex: 1; }
+    html.kb-open .page-foot { padding-bottom: 10px; } /* the keyboard covers the home bar */
+    .page-search { flex: 1; min-width: 0; height: var(--ctl-h-lg); padding: 0 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--bg-2); color: var(--ink); font: inherit; font-size: 16px; outline: none; }
+    .page-search:focus { border-color: var(--accent); }
+    .page-search::placeholder { color: var(--ink-3); }
+    .page-body :is(button, a, summary):focus-visible, .page-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-    /* ---- All files of the chat ---- */
-    .file-list { padding: 8px; }
-    .file-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px; border: 0; border-radius: 12px; background: transparent; color: var(--ink); font: inherit; text-align: left; }
-    .file-row:active { background: var(--ctl-active); }
-    .file-row[aria-current] { background: var(--accent-soft); }
-    .file-row > svg { flex-shrink: 0; width: 19px; height: 19px; margin-right: 6px; color: var(--accent); }
-    .file-row-text { flex: 1; min-width: 0; line-height: 1.3; }
-    .file-row .file-name { font-size: 15px; font-weight: 500; }
-    .file-row small { display: block; margin-top: 1px; color: var(--ink-3); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .file-tile { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 10px; background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink-2); }
-    .file-tile svg { width: 19px; height: 19px; }
+    /* ---- Rows of a list: files, automations, steps, runs ---- */
+    .page-rows { margin: 0; padding: 8px; list-style: none; }
+    .page-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px; border: 0; border-radius: 12px; background: transparent; color: var(--ink); font: inherit; text-align: left; }
+    .page-row:active { background: var(--ctl-active); }
+    .page-row[aria-current] { background: var(--accent-soft); }
+    .page-row > svg { flex-shrink: 0; width: 19px; height: 19px; margin-right: 6px; color: var(--accent); }
+    .page-row-text { flex: 1; min-width: 0; line-height: 1.3; }
+    .page-row :is(.file-name, b) { font-size: 15px; font-weight: 500; }
+    .page-row b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .page-row small { display: block; margin-top: 1px; color: var(--ink-3); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .page-row-end { flex-shrink: 0; color: var(--ink-3); font-size: 13px; font-variant-numeric: tabular-nums; }
+    .page-tile { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 10px; background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink-2); }
+    .page-tile svg { width: 19px; height: 19px; }
     .file-versions-item { min-height: 56px; }
     .file-versions-item small { display: block; color: var(--ink-3); font-size: 13px; }
 
     /* ---- The file itself: no frame of its own, the page is the frame ---- */
     .file-source { box-sizing: border-box; min-height: 100%; width: max-content; min-width: 100%; margin: 0; padding: 14px var(--gutter); color: var(--ink-2); font-family: var(--font-mono); font-size: var(--t-body); line-height: 1.55; white-space: pre; tab-size: 4; }
-    .file-page :is(.fv-text, .fv-code, .fv-doc, .fv-mail-head) { border: 0; border-radius: 0; background: transparent; }
+    .phone-page :is(.fv-text, .fv-code, .fv-doc, .fv-mail-head) { border: 0; border-radius: 0; background: transparent; }
     /* index.css paints every <pre> grey in the light theme, with !important. */
-    .file-page :is(.fv-text, .fv-code pre, .run-out pre, .file-source) { background: transparent !important; }
-    .file-page .fv-text { padding: 14px var(--gutter); font-size: var(--t-body); }
-    .file-page .fv-code pre { padding: 14px 0; font-size: var(--t-body); }
-    .file-page .fv-line { width: max-content; min-width: 100%; padding-right: var(--gutter); }
-    .file-page .fv-ln { position: sticky; left: 0; width: 44px; padding-right: 10px; background: var(--bg); font-size: 12px; }
-    .file-page .fv-doc { padding: var(--gutter); }
+    .phone-page :is(.fv-text, .fv-code pre, .run-out pre, .file-source) { background: transparent !important; }
+    .phone-page .fv-text { padding: 14px var(--gutter); font-size: var(--t-body); }
+    .phone-page .fv-code pre { padding: 14px 0; font-size: var(--t-body); }
+    .phone-page .fv-line { width: max-content; min-width: 100%; padding-right: var(--gutter); }
+    .phone-page .fv-ln { position: sticky; left: 0; width: 44px; padding-right: 10px; background: var(--bg); font-size: 12px; }
+    .phone-page .fv-doc { padding: var(--gutter); }
 
-    .file-page .fv-table { max-height: none; overflow: visible; width: max-content; min-width: 100%; border: 0; border-radius: 0; }
-    .file-page .fv-table table { font-size: var(--t-body); border-collapse: separate; border-spacing: 0; }
-    .file-page .fv-table thead tr { z-index: 2; }
-    .file-page .fv-table th { padding: 9px 12px; }
-    .file-page .fv-table td { padding: 8px 12px; }
-    .file-page .fv-table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; padding: 0 10px; border-right: 1px solid var(--rule-2); background: var(--bg-2); color: var(--ink-3); font: 12px var(--font-mono); text-align: right; }
-    .file-page .fv-more { position: sticky; left: var(--gutter); margin: 12px var(--gutter); }
-    .file-page .fv-note { position: sticky; left: 0; width: var(--app-w, 100%); box-sizing: border-box; margin: 0; padding: 10px var(--gutter); font-size: 13px; }
+    .phone-page .fv-table { max-height: none; overflow: visible; width: max-content; min-width: 100%; border: 0; border-radius: 0; }
+    .phone-page .fv-table table { font-size: var(--t-body); border-collapse: separate; border-spacing: 0; }
+    .phone-page .fv-table thead tr { z-index: 2; }
+    .phone-page .fv-table th { padding: 9px 12px; }
+    .phone-page .fv-table td { padding: 8px 12px; }
+    .phone-page .fv-table :is(th, td):first-child { position: sticky; left: 0; z-index: 1; padding: 0 10px; border-right: 1px solid var(--rule-2); background: var(--bg-2); color: var(--ink-3); font: 12px var(--font-mono); text-align: right; }
+    .phone-page .fv-more { position: sticky; left: var(--gutter); margin: 12px var(--gutter); }
+    .phone-page .fv-note { position: sticky; left: 0; width: var(--app-w, 100%); box-sizing: border-box; margin: 0; padding: 10px var(--gutter); font-size: 13px; }
 
     /* Scrolls from edge to edge; the padding above and below keeps the touch areas whole. */
-    .file-tools .fv-sheets { flex: 1; flex-wrap: nowrap; gap: 6px; min-width: 0; margin: -6px calc(-1 * var(--gutter)); padding: 6px var(--gutter); overflow-x: auto; scrollbar-width: none; }
-    .file-tools .fv-sheets::-webkit-scrollbar { display: none; }
+    .page-tools .fv-sheets { flex: 1; flex-wrap: nowrap; gap: 6px; min-width: 0; margin: -6px calc(-1 * var(--gutter)); padding: 6px var(--gutter); overflow-x: auto; scrollbar-width: none; }
+    .page-tools .fv-sheets::-webkit-scrollbar { display: none; }
     .fv-sheets button { flex-shrink: 0; height: 32px; padding: 0 12px; border-color: var(--rule); border-radius: 999px; background: transparent; font-size: 13.5px; }
     .fv-sheets button[aria-selected="true"] { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
 
-    .file-page .fv-mail { gap: 0; }
-    .file-page .fv-mail-head { padding: var(--gutter) var(--gutter) 14px; border-bottom: 1px solid var(--rule); }
-    .file-page .fv-mail-subject { font-size: 18px; }
-    .file-page .fv-mail-fields { gap: 5px 12px; font-size: 14px; }
-    .file-page .fv-mail-links > div { font-size: 13px; letter-spacing: 0; text-transform: none; }
-    .file-page .fv-mail-links ul { gap: 0; }
-    .file-page .fv-mail-links li { font-size: 14px; }
-    .file-page .fv-mail-links a { display: block; padding: 8px 0; overflow: hidden; text-overflow: ellipsis; }
-    .file-page .fv-mail-links li.is-more { font-size: 13px; }
-    .file-page .fv-mail > .fv-text { font-family: inherit; font-size: calc(15px * var(--fs-scale, 1)); }
-    .file-page .fv-mail details { border-top: 1px solid var(--rule); font-size: 13px; }
-    .file-page .fv-mail summary { padding: 12px var(--gutter); }
-    .file-page .fv-mail details .fv-text { margin: 0; padding-top: 0; }
+    .phone-page .fv-mail { gap: 0; }
+    .phone-page .fv-mail-head { padding: var(--gutter) var(--gutter) 14px; border-bottom: 1px solid var(--rule); }
+    .phone-page .fv-mail-subject { font-size: 18px; }
+    .phone-page .fv-mail-fields { gap: 5px 12px; font-size: 14px; }
+    .phone-page .fv-mail-links > div { font-size: 13px; letter-spacing: 0; text-transform: none; }
+    .phone-page .fv-mail-links ul { gap: 0; }
+    .phone-page .fv-mail-links li { font-size: 14px; }
+    .phone-page .fv-mail-links a { display: block; padding: 8px 0; overflow: hidden; text-overflow: ellipsis; }
+    .phone-page .fv-mail-links li.is-more { font-size: 13px; }
+    .phone-page .fv-mail > .fv-text { font-family: inherit; font-size: calc(15px * var(--fs-scale, 1)); }
+    .phone-page .fv-mail details { border-top: 1px solid var(--rule); font-size: 13px; }
+    .phone-page .fv-mail summary { padding: 12px var(--gutter); }
+    .phone-page .fv-mail details .fv-text { margin: 0; padding-top: 0; }
 
     .zoom-pic { box-sizing: border-box; display: grid; place-items: center; width: 100%; height: 100%; overflow: hidden; }
     .zoom-pic img { max-width: 100%; max-height: 100%; min-width: 0; min-height: 0; object-fit: contain; background: #fff; }
     .zoom-pic.is-big { display: block; overflow: auto; overscroll-behavior: contain; }
     .zoom-pic.is-big img { max-width: none; max-height: none; }
-    .file-page .zoom-pic { background: var(--bg-2); }
-    .file-page .zoom-pic:not(.is-big) { padding: 12px; }
+    .phone-page .zoom-pic { background: var(--bg-2); }
+    .phone-page .zoom-pic:not(.is-big) { padding: 12px; }
 
     .pdf-pages { position: relative; height: 100%; overflow: auto; overscroll-behavior: contain; background: var(--bg-2); touch-action: pan-x pan-y pinch-zoom; }
     .pdf-page { margin: 0 auto 8px; background: #fff; }
@@ -221,29 +231,29 @@
     .fv-media { display: grid; place-items: center; height: 100%; background: #000; }
     .fv-media video { display: block; width: 100%; max-height: 100%; }
     .fv-none { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 100%; box-sizing: border-box; padding: 24px; color: var(--ink-2); font-size: 15px; text-align: center; }
-    .fv-none .file-tile { width: 60px; height: 60px; border-radius: 16px; }
-    .fv-none .file-tile svg { width: 28px; height: 28px; }
+    .fv-none .page-tile { width: 60px; height: 60px; border-radius: 16px; }
+    .fv-none .page-tile svg { width: 28px; height: 28px; }
     .fv-none p { margin: 0; }
     .fv-none audio { width: 100%; max-width: 420px; }
-    .file-page .fv-wait { padding: 80px 24px; }
-    .file-page .fv-wait span { font-size: 13px; }
-    .file-page .fv-problem { padding: 24px var(--gutter); font-size: 14px; }
-    .file-page .fv-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 100%; box-sizing: border-box; padding: 24px; font-size: 15px; }
-    .file-page .fv-empty a { max-width: 100%; box-sizing: border-box; padding: 11px 24px; border-radius: 12px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+    .phone-page .fv-wait { padding: 80px 24px; }
+    .phone-page .fv-wait span { font-size: 13px; }
+    .phone-page .fv-problem { padding: 24px var(--gutter); font-size: 14px; }
+    .phone-page .fv-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 100%; box-sizing: border-box; padding: 24px; font-size: 15px; }
+    .phone-page .fv-empty a { max-width: 100%; box-sizing: border-box; padding: 11px 24px; border-radius: 12px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 
-    .file-page .run-view { display: flex; flex-direction: column; padding: 0; }
-    .file-page .run-head { margin: 0; padding: 10px var(--gutter); border-bottom: 1px solid var(--rule); }
-    .file-page .run-where { font-family: inherit; font-size: 13px; }
-    .file-page .run-head .ui-btn { height: 36px; padding: 0 16px; border-radius: 10px; font-size: 14px; }
-    .file-page .run-busy { margin: 0; padding: 12px var(--gutter); font-size: 13px; }
-    .file-page .run-out { margin: 0; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; background: var(--bg-2); }
-    .file-page .run-out-head { padding: 10px var(--gutter) 0; font-family: inherit; font-size: 13px; }
-    .file-page .run-out pre { padding: 8px var(--gutter) 14px; font-size: var(--t-body); }
-    .file-page .run-timeout { padding: 10px var(--gutter); font-size: 13px; }
-    .file-page .run-files { padding: 12px var(--gutter); }
-    .file-page .run-file { font-family: inherit; font-size: 13px; }
-    .file-page .run-file a { padding: 8px 0; }
-    .file-page .run-view > .fv-code { order: 1; }
+    .phone-page .run-view { display: flex; flex-direction: column; padding: 0; }
+    .phone-page .run-head { margin: 0; padding: 10px var(--gutter); border-bottom: 1px solid var(--rule); }
+    .phone-page .run-where { font-family: inherit; font-size: 13px; }
+    .phone-page .run-head .ui-btn { height: 36px; padding: 0 16px; border-radius: 10px; font-size: 14px; }
+    .phone-page .run-busy { margin: 0; padding: 12px var(--gutter); font-size: 13px; }
+    .phone-page .run-out { margin: 0; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; background: var(--bg-2); }
+    .phone-page .run-out-head { padding: 10px var(--gutter) 0; font-family: inherit; font-size: 13px; }
+    .phone-page .run-out pre { padding: 8px var(--gutter) 14px; font-size: var(--t-body); }
+    .phone-page .run-timeout { padding: 10px var(--gutter); font-size: 13px; }
+    .phone-page .run-files { padding: 12px var(--gutter); }
+    .phone-page .run-file { font-family: inherit; font-size: 13px; }
+    .phone-page .run-file a { padding: 8px 0; }
+    .phone-page .run-view > .fv-code { order: 1; }
 
     /* ---- Picture viewer ---- */
     .img-lightbox { bottom: auto; height: var(--app-h, 100%); justify-content: flex-start; padding: 0; background: rgb(0 0 0 / calc(1 - var(--fade, 0))); animation: sheet-fade .16s ease-out; }
@@ -270,14 +280,17 @@
 
 /* A phone on its side: one 40px bar, the tabs move up into it. */
 @media (max-height: 500px) and (hover: none) and (pointer: coarse) {
-    .file-head { grid-template: "title tools actions" var(--bar-h) / minmax(0, 1fr) auto auto; column-gap: 12px; }
-    .file-title small { display: none; }
-    .file-tools { max-width: calc(var(--app-w, 100vw) * .6); margin: 0; padding: 0; }
-    .file-seg { height: 32px; }
-    .file-seg button { padding: 0 14px; }
+    .page-head { grid-template: "title tools actions" var(--bar-h) / minmax(0, 1fr) auto auto; column-gap: 12px; }
+    .page-title small { display: none; }
+    .page-tools { max-width: calc(var(--app-w, 100vw) * .6); margin: 0; padding: 0; }
+    .page-foot { padding: 6px calc(var(--gutter) + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)); justify-content: flex-end; }
+    .page-foot > * { flex: 0 1 160px; }
+    .page-search { width: 240px; height: 32px; }
+    .page-seg { height: 32px; }
+    .page-seg button { padding: 0 14px; }
     .file-version { height: 32px; }
     .img-lightbox-bar .ui-icon-btn { width: 32px; height: 32px; }
 }
 
-@keyframes file-in { from { opacity: 0; transform: translateY(12px); } }
-@media (prefers-reduced-motion: reduce) { .file-page, .img-lightbox { animation: none; } }
+@keyframes page-in { from { opacity: 0; transform: translateY(12px); } }
+@media (prefers-reduced-motion: reduce) { .phone-page, .img-lightbox { animation: none; } }
