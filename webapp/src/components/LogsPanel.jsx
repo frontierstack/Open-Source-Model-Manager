@@ -344,7 +344,7 @@ function LogRow({ entry, level = 'info', meta, isLight, showBadge, onPickSource 
     // Default text fades to off-white on dark surfaces and slate on the
     // light surface; the saturated error/success/warning hues read fine
     // on either.
-    const baseTextColor = level === 'error' ? (isLight ? '#dc2626' : '#f87171')
+    const baseTextColor = level === 'error' ? (isLight ? 'var(--t-bad, #dc2626)' : '#f87171')
         : level === 'success' ? (isLight ? '#15803d' : '#4ade80')
         : level === 'warning' ? (isLight ? '#b45309' : '#fbbf24')
         : isEngine ? `var(--t-dim, ${isLight ? 'rgba(15,23,42,0.5)' : 'rgba(255,255,255,0.42)'})`

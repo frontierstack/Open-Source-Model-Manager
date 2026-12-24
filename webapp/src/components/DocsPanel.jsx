@@ -101,6 +101,8 @@ const DOC_SECTIONS = [
 ];
 
 function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToClipboard, apiKeys, isMobile }) {
+    // Heading inside the Endpoint list; a sheet on phones styles it as a label.
+    const group = (name) => (isMobile ? name : `─── ${name} ───`);
     const [activeDocSection, setActiveDocSection] = useKept('docs.activeDocSection', () => {
         const saved = localStorage.getItem('docsActiveSection');
         // api-permissions was folded into api-endpoints — redirect any
@@ -375,7 +377,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         onChange={(e) => setApiBuilderEndpoint(e.target.value)}
                                         label="Endpoint"
                                     >
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Chat & Completion ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Chat & Completion')}</MenuItem>
                                         <MenuItem value="/api/chat">POST /api/chat - Simple Chat</MenuItem>
                                         <MenuItem value="/api/chat/stream">POST /api/chat/stream - Streaming Chat (SSE)</MenuItem>
                                         <MenuItem value="/api/chat/upload">POST /api/chat/upload - Upload File for Chat</MenuItem>
@@ -385,7 +387,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/chat/continuation/:conversationId">GET /api/chat/continuation/:id - Get Continuation Queue</MenuItem>
                                         <MenuItem value="/api/chat/continuation/:conversationId/delete">DELETE /api/chat/continuation/:id - Clear Continuation Queue</MenuItem>
                                         <MenuItem value="/api/chat/capacity">GET /api/chat/capacity - Free Slots per Loaded Model</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Authentication ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Authentication')}</MenuItem>
                                         <MenuItem value="/api/auth/has-users">GET /api/auth/has-users - Check If Users Exist</MenuItem>
                                         <MenuItem value="/api/auth/register">POST /api/auth/register - Register User</MenuItem>
                                         <MenuItem value="/api/auth/login">POST /api/auth/login - Login</MenuItem>
@@ -394,7 +396,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/auth/password">PUT /api/auth/password - Change Password</MenuItem>
                                         <MenuItem value="/api/auth/reset-password">POST /api/auth/reset-password - Reset Password (Self-Service)</MenuItem>
                                         <MenuItem value="/api/me/preferences">GET/PUT /api/me/preferences - Per-User UI Preferences</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Models ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Models')}</MenuItem>
                                         <MenuItem value="/api/models">GET /api/models - List Models</MenuItem>
                                         <MenuItem value="/api/models/pull">POST /api/models/pull - Download Model</MenuItem>
                                         <MenuItem value="/api/models/:name/load">POST /api/models/:modelName/load - Load Model</MenuItem>
@@ -424,12 +426,12 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/huggingface/search">GET /api/huggingface/search - Search HuggingFace</MenuItem>
                                         <MenuItem value="/api/huggingface/files/:owner/:repo">GET /api/huggingface/files/:owner/:repo - List HuggingFace Files</MenuItem>
                                         <MenuItem value="/api/huggingface/repo-size/:owner/:repo">GET /api/huggingface/repo-size/:owner/:repo - HF Repo Size</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Downloads ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Downloads')}</MenuItem>
                                         <MenuItem value="/api/downloads">GET /api/downloads - List Active Downloads</MenuItem>
                                         <MenuItem value="/api/downloads/:downloadId">DELETE /api/downloads/:id - Cancel Download</MenuItem>
                                         <MenuItem value="/api/downloads/partial">GET /api/downloads/partial - List Incomplete Downloads</MenuItem>
                                         <MenuItem value="/api/models/:name/partial">DELETE /api/models/:modelName/partial - Discard Incomplete Download</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Instances ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Instances')}</MenuItem>
                                         <MenuItem value="/api/sglang/instances">GET /api/sglang/instances - List sglang Instances</MenuItem>
                                         <MenuItem value="/api/sglang/instances/:name">DELETE /api/sglang/instances/:modelName - Stop sglang Instance</MenuItem>
                                         <MenuItem value="/api/sglang/instances/:name/slots">GET /api/sglang/instances/:modelName/slots - Get KV Cache Slots</MenuItem>
@@ -437,12 +439,12 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/instances/live-stats">GET /api/instances/live-stats - Live Model Statistics</MenuItem>
                                         <MenuItem value="/api/llamacpp/instances">GET /api/llamacpp/instances - List llama.cpp Instances</MenuItem>
                                         <MenuItem value="/api/llamacpp/instances/:name">DELETE /api/llamacpp/instances/:modelName - Stop llama.cpp Instance</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── System Prompts ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('System Prompts')}</MenuItem>
                                         <MenuItem value="/api/system-prompts">GET /api/system-prompts - List System Prompts</MenuItem>
                                         <MenuItem value="/api/system-prompts/:modelName">GET /api/system-prompts/:name - Get System Prompt</MenuItem>
                                         <MenuItem value="/api/system-prompts/:modelName/update">PUT /api/system-prompts/:name - Update System Prompt</MenuItem>
                                         <MenuItem value="/api/system-prompts/:modelName/delete">DELETE /api/system-prompts/:name - Delete System Prompt</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── System ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('System')}</MenuItem>
                                         <MenuItem value="/api/system/resources">GET /api/system/resources - System Hardware Info</MenuItem>
                                         <MenuItem value="/api/model-roles">GET /api/model-roles - Two-Model Roles (server default)</MenuItem>
                                         <MenuItem value="/api/model-roles/update">PUT /api/model-roles - Set Two-Model Roles (Admin)</MenuItem>
@@ -462,7 +464,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/v1/completions">POST /v1/completions - OpenAI-Compatible Text Completion</MenuItem>
                                         <MenuItem value="/v1/models">GET /v1/models - Loaded Models + Concurrency</MenuItem>
                                         <MenuItem value="/v1/capacity">GET /v1/capacity - Parallel Slots per Model (for agent harnesses)</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Search & Web Scraping ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Search & Web Scraping')}</MenuItem>
                                         <MenuItem value="/api/search">GET /api/search - Web Search</MenuItem>
                                         <MenuItem value="/api/url/fetch">POST /api/url/fetch - Fetch URLs (Chat Feature)</MenuItem>
                                         <MenuItem value="/api/playwright/fetch">POST /api/playwright/fetch - Fetch Webpage (Playwright)</MenuItem>
@@ -470,7 +472,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/playwright/status">GET /api/playwright/status - Playwright Status</MenuItem>
                                         <MenuItem value="/api/link-preview">GET /api/link-preview - Page Preview Image</MenuItem>
                                         <MenuItem value="/api/browser-agent/shots/:runId/:file">GET /api/browser-agent/shots/:runId/:file - Browser Agent Screenshot</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Conversations ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Conversations')}</MenuItem>
                                         <MenuItem value="/api/conversations">GET /api/conversations - List Conversations</MenuItem>
                                         <MenuItem value="/api/conversations/create">POST /api/conversations - Create Conversation</MenuItem>
                                         <MenuItem value="/api/conversations/:id">GET /api/conversations/:id - Get Conversation</MenuItem>
@@ -493,12 +495,12 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/conversations/:id/turns">POST /api/conversations/:id/turns - Start a Parallel Turn</MenuItem>
                                         <MenuItem value="/api/conversations/:id/turns/list">GET /api/conversations/:id/turns - List Parallel Turns</MenuItem>
                                         <MenuItem value="/api/conversations/:id/turns/:jobId">DELETE /api/conversations/:id/turns/:jobId - Claim / Cancel Parallel Turn</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Apps Management ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Apps Management')}</MenuItem>
                                         <MenuItem value="/api/apps">GET /api/apps - List Apps</MenuItem>
                                         <MenuItem value="/api/apps/:name/start">POST /api/apps/:name/start - Start App</MenuItem>
                                         <MenuItem value="/api/apps/:name/stop">POST /api/apps/:name/stop - Stop App</MenuItem>
                                         <MenuItem value="/api/apps/:name/restart">POST /api/apps/:name/restart - Restart App</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Agents ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Agents')}</MenuItem>
                                         <MenuItem value="/api/agents">GET /api/agents - List Agents</MenuItem>
                                         <MenuItem value="/api/agents/create">POST /api/agents - Create Agent</MenuItem>
                                         <MenuItem value="/api/agents/:id">GET /api/agents/:id - Get Agent</MenuItem>
@@ -506,7 +508,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/agents/:id/delete">DELETE /api/agents/:id - Delete Agent</MenuItem>
                                         <MenuItem value="/api/agents/:id/regenerate-key">POST /api/agents/:id/regenerate-key - Regenerate Agent Key</MenuItem>
                                         <MenuItem value="/api/agent-permissions">GET/PUT /api/agent-permissions - Manage Agent Permissions</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Skills ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Skills')}</MenuItem>
                                         <MenuItem value="/api/skills">GET /api/skills - List Skills</MenuItem>
                                         <MenuItem value="/api/skills/create">POST /api/skills - Create Skill</MenuItem>
                                         <MenuItem value="/api/skills/:id">GET /api/skills/:id - Get Skill</MenuItem>
@@ -516,25 +518,25 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/agents/skills/available">GET /api/agents/skills/available - Available Skills</MenuItem>
                                         <MenuItem value="/api/agents/skills/discover">GET /api/agents/skills/discover - Discover Skills</MenuItem>
                                         <MenuItem value="/api/agents/skills/recommend">POST /api/agents/skills/recommend - Recommend Skills</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Markdown Skills ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Markdown Skills')}</MenuItem>
                                         <MenuItem value="/api/markdown-skills">GET /api/markdown-skills - List Markdown Skills</MenuItem>
                                         <MenuItem value="/api/markdown-skills/create">POST /api/markdown-skills - Create Markdown Skill</MenuItem>
                                         <MenuItem value="/api/markdown-skills/:id">GET /api/markdown-skills/:id - Get Markdown Skill</MenuItem>
                                         <MenuItem value="/api/markdown-skills/:id/update">PUT /api/markdown-skills/:id - Update Markdown Skill</MenuItem>
                                         <MenuItem value="/api/markdown-skills/:id/delete">DELETE /api/markdown-skills/:id - Delete Markdown Skill</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Tasks ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Tasks')}</MenuItem>
                                         <MenuItem value="/api/tasks">GET /api/tasks - List Tasks</MenuItem>
                                         <MenuItem value="/api/tasks/create">POST /api/tasks - Create Task</MenuItem>
                                         <MenuItem value="/api/tasks/:id">GET /api/tasks/:id - Get Task</MenuItem>
                                         <MenuItem value="/api/tasks/:id/update">PUT /api/tasks/:id - Update Task</MenuItem>
                                         <MenuItem value="/api/tasks/:id/delete">DELETE /api/tasks/:id - Delete Task</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── File Operations ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('File Operations')}</MenuItem>
                                         <MenuItem value="/api/agent/file/read">POST /api/agent/file/read - Read File</MenuItem>
                                         <MenuItem value="/api/agent/file/write">POST /api/agent/file/write - Write File</MenuItem>
                                         <MenuItem value="/api/agent/file/delete">POST /api/agent/file/delete - Delete File</MenuItem>
                                         <MenuItem value="/api/agent/file/list">POST /api/agent/file/list - List Directory</MenuItem>
                                         <MenuItem value="/api/agent/file/move">POST /api/agent/file/move - Move/Rename File</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── User Management (Admin) ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('User Management (Admin)')}</MenuItem>
                                         <MenuItem value="/api/users">GET /api/users - List Users</MenuItem>
                                         <MenuItem value="/api/users/create">POST /api/users - Create User</MenuItem>
                                         <MenuItem value="/api/users/invite">POST /api/users/invite - Invite User by Email</MenuItem>
@@ -543,7 +545,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/users/:id/enable">PUT /api/users/:id/enable - Enable User</MenuItem>
                                         <MenuItem value="/api/users/:id/delete">DELETE /api/users/:id - Delete User</MenuItem>
                                         <MenuItem value="/api/users/:username/reset-password">POST /api/users/:username/reset-password - Admin Reset Password</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── API Keys (Admin) ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('API Keys (Admin)')}</MenuItem>
                                         <MenuItem value="/api/api-keys">GET /api/api-keys - List API Keys</MenuItem>
                                         <MenuItem value="/api/api-keys/create">POST /api/api-keys - Create API Key</MenuItem>
                                         <MenuItem value="/api/api-keys/:id">PUT /api/api-keys/:id - Update API Key</MenuItem>
@@ -551,7 +553,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/api-keys/:id/delete">DELETE /api/api-keys/:id - Delete API Key</MenuItem>
                                         <MenuItem value="/api/api-keys/:id/clear-usage">POST /api/api-keys/:id/clear-usage - Clear Usage Stats</MenuItem>
                                         <MenuItem value="/api/api-keys/:id/stats">GET /api/api-keys/:id/stats - Get Key Stats</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── omp (Terminal Agent) ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('omp (Terminal Agent)')}</MenuItem>
                                         <MenuItem value="/api/omp/install">GET /api/omp/install - omp auto-installer (curl | bash)</MenuItem>
                                         <MenuItem value="/api/omp/install.ps1">GET /api/omp/install.ps1 - omp auto-installer for native Windows (PowerShell, no WSL)</MenuItem>
                                         <MenuItem value="/api/omp/extension/modelserver.ts">GET /api/omp/extension/modelserver.ts - omp extension source</MenuItem>
@@ -560,13 +562,13 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/omp/assistant/jobs">POST /api/omp/assistant/jobs - Hand Jobs to the Assistant Model</MenuItem>
                                         <MenuItem value="/api/omp/assistant/jobs/get">GET /api/omp/assistant/jobs - Poll / Await Assistant Results</MenuItem>
                                         <MenuItem value="/api/omp/summarize">POST /api/omp/summarize - Compaction Summary on the Fast Model</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Sandbox Workspaces ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Sandbox Workspaces')}</MenuItem>
                                         <MenuItem value="/api/agent-workspaces">GET /api/agent-workspaces - List Sandbox Workspaces</MenuItem>
                                         <MenuItem value="/api/agent-workspaces/file">GET/POST /api/agent-workspaces/file - Download / Upload Workspace File</MenuItem>
                                         <MenuItem value="/api/agent-workspaces/inventory">GET /api/agent-workspaces/inventory - Workspace File Inventory</MenuItem>
                                         <MenuItem value="/api/agent-workspaces/:owner/:bucket">DELETE /api/agent-workspaces/:owner/:bucket - Delete Workspace</MenuItem>
                                         <MenuItem value="/api/agent-workspaces/clear">DELETE /api/agent-workspaces - Clear All Workspaces</MenuItem>
-                                        <MenuItem disabled sx={{ fontWeight: 600, opacity: 1 }}>─── Automation & Chips ───</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Automation & Chips')}</MenuItem>
                                         <MenuItem value="/api/automations">GET/POST /api/automations - List / Create Automation</MenuItem>
                                         <MenuItem value="/api/automations/:id">GET /api/automations/:id - Get Automation</MenuItem>
                                         <MenuItem value="/api/automations/:id/update">PUT /api/automations/:id - Update Automation</MenuItem>

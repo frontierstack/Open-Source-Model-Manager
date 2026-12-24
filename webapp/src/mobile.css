@@ -47,7 +47,7 @@
            themes. Components name these with the desktop's colour as fallback. */
         --t-accent: color-mix(in oklab, var(--accent-primary) 60%, var(--text-primary));
         --t-ok: color-mix(in oklab, var(--success) 60%, var(--text-primary));
-        --t-warn: color-mix(in oklab, var(--warning) 54%, var(--text-primary));
+        --t-warn: color-mix(in oklab, var(--warning) 50%, var(--text-primary));
         --t-bad: color-mix(in oklab, var(--error) 80%, var(--text-primary));
         --t-dim: var(--text-tertiary);
     }
@@ -532,6 +532,7 @@
     .doc__scopes .MuiChip-root { flex: none; width: 84px; }
     body .doc .MuiChip-root { color: var(--text-secondary); }
     body .doc .doc__tag { background: var(--bg-tertiary); }
+    body .MuiPopover-paper .MuiMenuItem-root.doc__group { min-height: 36px; margin-top: 8px; font-size: 13px; color: var(--text-tertiary); opacity: 1; }
     body .doc__builder { padding: 0; border: 0; background: none; }
     body .doc__code { padding: 11px 12px; border: 1px solid var(--border-primary); border-radius: var(--r-ctl); background: var(--bg-primary); color: var(--text-secondary); font-size: 12.5px; line-height: 1.6; white-space: pre; overflow-x: auto; }
 
@@ -585,8 +586,9 @@
     .mtable td[data-label]::before { content: attr(data-label); flex: none; color: var(--text-tertiary); font-size: 13px; }
 
     /* ---- 13. Sign in ---- */
-    body .auth { height: var(--app-h, 100dvh); min-height: 0; padding: calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; background: var(--bg-primary); }
-    body .auth__card { max-width: 380px; margin: auto; padding: 0; gap: 14px; border: 0; background: none; box-shadow: none; }
+    body .auth { justify-content: flex-start; height: var(--app-h, 100dvh); min-height: 0; padding: calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; background: var(--bg-primary); }
+    .auth::before, .auth::after { content: ''; margin: auto; } /* in the middle, or from the top when it is taller */
+    body .auth__card { flex: none; max-width: 380px; margin: 0; padding: 0; gap: 14px; border: 0; background: none; box-shadow: none; }
     body .auth__card h1 { margin: 0; font-size: 22px; letter-spacing: -.01em; }
     .auth__card h1 + p { margin: -10px 0 10px; }
     body .auth .MuiLink-root { color: var(--accent-hover, var(--accent-primary)); font-weight: 500; }
