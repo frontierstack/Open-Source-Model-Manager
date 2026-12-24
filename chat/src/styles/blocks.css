@@ -504,7 +504,7 @@ button.bagent-head { width: 100%; border: 0; background: none; color: inherit; f
     .artifact-card .ui-icon-btn svg { width: 19px; height: 19px; }
 
     /* ── Browser agent ── */
-    .bagent-live-wrap { max-width: none; }
+    .bagent { max-width: none; }
     .bagent-live-wrap .bagent, .msg-notes-browser .bagent { border-radius: 14px; box-shadow: none; }
     .bagent .bagent-head { display: grid; grid-template-columns: 32px minmax(0, 1fr) 16px; align-items: start; gap: 1px 10px; padding: 11px 12px; }
     .bagent .bagent-head:hover { background: none; }
@@ -524,19 +524,18 @@ button.bagent-head { width: 100%; border: 0; background: none; color: inherit; f
     .bagent-dots { display: none; }
     .bagent .bagent-bar { padding: 6px 8px; }
     .bagent .bagent-url { padding: 3px 11px; font-size: 12.5px; --fs: 12.5px; }
-    .bagent .bagent-view { max-height: calc(var(--app-h, 100vh) * .42); }
+    .bagent .bagent-view { max-height: max(130px, calc(var(--app-h, 100vh) * .28)); }
     .bagent-nav { width: 32px; height: 32px; }
     .bagent-nav::before { content: ''; position: absolute; inset: -7px; }
     .bagent-nav svg { width: 18px; height: 18px; }
     .bagent-live, .bagent-badge { padding: 3px 10px; font-size: 12px; --fs: 12px; }
     .bagent .bagent-detail { padding: 11px 12px 2px; }
     .bagent-detail-line { gap: 9px; }
-    .bagent .bagent-detail-action { -webkit-line-clamp: 3; font-size: 14px; --fs: 14px; }
+    .bagent .bagent-detail-action { font-size: 14px; --fs: 14px; }
     .bagent-n { min-width: 21px; height: 20px; font-size: 12px; --fs: 12px; }
     .bagent-at { font-size: 12.5px; --fs: 12.5px; color: var(--quiet); }
     .bagent-note, .bagent-errline { margin-left: 30px; font-size: 13.5px; --fs: 13.5px; }
     .bagent-page { margin-left: 30px; font-size: 13px; --fs: 13px; }
-    .bagent:not(.is-running) .bagent-detail > .is-empty { display: none; }
     .bagent .bagent-note, .bagent .bagent-page { color: var(--quiet); }
     .bagent-code { margin-left: 30px; }
     .bagent-code summary { position: relative; padding: 6px 0; font-size: 13px; --fs: 13px; color: var(--quiet); }
@@ -621,6 +620,7 @@ button.bagent-head { width: 100%; border: 0; background: none; color: inherit; f
     .media-grid.is-videos.is-one, .media-inline { max-width: 460px; }
     .is-one > .artifact-image, .is-one > .artifact-image img { width: auto; }
     .markdown-content .md-img { width: auto; }
+    .bagent { max-width: 480px; }
     .bagent-lightbox .bagent-view { max-height: calc(var(--app-h, 100vh) - 108px); }
     .bagent-lightbox-bar, .bagent-lightbox-nav { padding: 6px 14px; }
 }

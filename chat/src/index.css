@@ -4741,8 +4741,9 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
    ignored, which is why the first version rendered every line at 15px).
    No inner scroll boxes: the step list opens inline, the step strip scrolls
    sideways only. */
-.bagent { --fs: 12.5px; position: relative; border: 1px solid var(--border-primary); border-radius: 12px; overflow: hidden; background: var(--bg-secondary); margin: 2px 0 8px; min-width: 0; }
-.bagent-live-wrap { margin: 8px 0 12px; max-width: 760px; min-width: 0; }
+/* A window inside the reply, not a page of its own: the picture opens full size on a click. */
+.bagent { --fs: 12.5px; position: relative; max-width: 480px; border: 1px solid var(--border-primary); border-radius: 12px; overflow: hidden; background: var(--bg-secondary); margin: 2px 0 8px; min-width: 0; }
+.bagent-live-wrap { margin: 8px 0 12px; min-width: 0; }
 .bagent-head { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px 9px; min-width: 0; }
 .bagent-icon { flex: none; width: 26px; height: 26px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in oklab, var(--accent-primary) 16%, transparent); color: var(--accent-primary); }
 .bagent-icon svg { width: 15px; height: 15px; }
@@ -4764,7 +4765,7 @@ body .msg-notes-text .markdown-content :is(p, li, td, th, blockquote, span:not(.
 .bagent-dots { display: inline-flex; gap: 4px; flex: none; }
 .bagent-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--border-primary); display: block; }
 .bagent-url { --fs: 11.5px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono, ui-monospace, monospace); color: var(--text-secondary); background: var(--bg-primary); border: 1px solid var(--border-primary); border-radius: 6px; padding: 1px 8px; line-height: 1.6; }
-.bagent-view { position: relative; width: 100%; max-height: min(400px, 40vh); background: var(--bg-primary); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.bagent-view { position: relative; width: 100%; max-height: min(290px, 34vh); background: var(--bg-primary); overflow: hidden; display: flex; align-items: center; justify-content: center; }
 /* The shot box keeps the screenshot's own ratio inside a height-capped view,
    so click markers (percent of the viewport) land on the image, not the letterbox. */
 .bagent-shot { position: relative; display: block; height: 100%; width: auto; max-width: 100%; aspect-ratio: inherit; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
@@ -4935,6 +4936,7 @@ html:has(> body.theme-light), html:has(> body.theme-research) { color-scheme: on
 
 /* Step detail + strip + report: consistent 12px gutters, hairline separators. */
 .bagent .bagent-detail { padding: 10px 12px 2px; }
+.bagent:not(.is-running) .bagent-detail > .is-empty { display: none; }
 .bagent .bagent-detail-action { color: var(--ink); }
 .bagent .bagent-n { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink-2); }
 .bagent .bagent-note, .bagent .bagent-page { color: var(--ink-3); }

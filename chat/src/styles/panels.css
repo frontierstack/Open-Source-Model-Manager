@@ -273,7 +273,7 @@
     .bagent-lightbox-title { font-size: 15px; font-weight: 600; }
     .bagent-lightbox-bar a { padding: 12px 4px; font-size: 13.5px; }
     .bagent-lightbox-bar button { width: 36px; height: 36px; padding: 0; border-radius: 50%; background: color-mix(in oklab, var(--ink) 8%, transparent); }
-    .bagent-lightbox .bagent-view { flex: 1; min-height: 0; max-height: none; }
+    .bagent-lightbox .bagent-view { flex: 0 1 auto; min-height: 0; max-height: none; margin: auto 0; } /* its own shape, in the middle: never stretched */
     .bagent-lightbox-nav button { height: 36px; padding: 0 14px; border-radius: 10px; font-size: 13.5px; }
     .bagent-lightbox-url { font-size: 12px; }
 }

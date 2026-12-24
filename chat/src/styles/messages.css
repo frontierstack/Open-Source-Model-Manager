@@ -387,7 +387,7 @@ body.font-size-large { --read: 17px; }
 [data-layout="document"] :is(.convo-head, .msg-ask, .msg-meta, .message-actions-row, .streaming-status-chip) { width: 100%; max-width: var(--text); margin-left: auto; margin-right: auto; }
 [data-layout="document"] .message-assistant > :not(.markdown-content) { width: 100%; max-width: var(--text); margin-left: auto; margin-right: auto; }
 [data-layout="document"] .markdown-content > * { margin-left: auto; margin-right: auto; }
-[data-layout="document"] .message-assistant > :is(.msg-figures, .bagent-live-wrap) { max-width: 100%; }
+[data-layout="document"] .message-assistant > .msg-figures { max-width: 100%; }
 [data-layout="document"] .msg-ask { align-items: stretch; padding-top: 46px; border-top: 1px solid var(--line); }
 [data-layout="document"] .message-user { max-width: 100%; padding: 0; border: 0; border-radius: 0; }
 [data-layout="document"] .message-user[data-length="short"] { --read-scale: 1.6; --read-line: 1.28; font-weight: 680; letter-spacing: -.018em; }
