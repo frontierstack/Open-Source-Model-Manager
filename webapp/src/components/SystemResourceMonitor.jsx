@@ -4,6 +4,7 @@ import MemoryIcon from '@mui/icons-material/Memory';
 import BoltIcon from '@mui/icons-material/Bolt';
 import DeveloperBoardIcon from '@mui/icons-material/DeveloperBoard';
 import SpeedIcon from '@mui/icons-material/Speed';
+import { usePhone } from './shared/phone';
 
 /**
  * SystemResourceMonitor
@@ -23,10 +24,7 @@ const SPARKLINE_HEIGHT = 38;
 // range (percentages). We normalize and map to SVG coordinates.
 // `color` is any CSS color string — we accept "var(--accent-primary)" so
 // the strokes follow the active accent picker.
-function Sparkline({ values, color, gradientId, fillOpacity = 0.15 }) {
-    const width = SPARKLINE_WIDTH;
-    const height = SPARKLINE_HEIGHT;
-
+function Sparkline({ values, color, gradientId, fillOpacity = 0.15, width = SPARKLINE_WIDTH, height = SPARKLINE_HEIGHT }) {
     // Need at least 2 points to draw a line
     if (!values || values.length < 2) {
         return (
@@ -140,6 +138,67 @@ function StatCard({ icon, label, valueText, percent, accent, tintBg, series, spa
     );
 }
 
+// Phone: one line per CPU, RAM and GPU, all of them in view at once.
+function PhoneRow({ id, label, value, series, subline }) {
+    return (
+        <li className="mlist__static mres">
+            <span className="mlist__name">{label}</span>
+            <Sparkline values={series} color="var(--accent-hover, var(--accent-primary))" gradientId={`srm-row-${id}`} width={76} height={24} />
+            <b>{value}</b>
+            {subline && <span className="mlist__facts">{subline}</span>}
+        </li>
+    );
+}
+
+function PhoneMonitor({ cpu, mem, gpus, gpuError, models, cpuSeries, memSeries, gpuSeriesByIndex }) {
+    const pct = (v) => (v != null ? `${Math.round(v)}%` : '—');
+    return (
+        <div>
+            <ul className="mlist">
+                <PhoneRow id="cpu" label="CPU" value={pct(cpu?.percent)} series={cpuSeries} subline={cpu ? `${cpu.cores} cores` : 'Waiting for data…'} />
+                <PhoneRow id="ram" label="RAM" value={pct(mem?.percent)} series={memSeries} subline={mem ? `${formatBytes(mem.usedBytes)} of ${formatBytes(mem.totalBytes)}` : null} />
+                {gpus.map((gpu) => (
+                    <PhoneRow
+                        key={gpu.index}
+                        id={`gpu-${gpu.index}`}
+                        label={`GPU ${gpu.index}`}
+                        value={pct(gpu.utilizationPct)}
+                        series={gpuSeriesByIndex.get(gpu.index)?.util || []}
+                        subline={gpu.utilizationPct == null ? 'Live metrics unavailable' : [
+                            `${(gpu.vramUsedMb / 1024).toFixed(1)} of ${(gpu.vramTotalMb / 1024).toFixed(1)} GB`,
+                            gpu.temperatureC != null && `${gpu.temperatureC}°C`,
+                            gpu.powerW != null && `${gpu.powerW.toFixed(0)} W`,
+                        ].filter(Boolean).join(' · ')}
+                    />
+                ))}
+            </ul>
+            {gpuError && <p className="mnote mt-3" data-tone="warn">{gpuError}</p>}
+            {!gpuError && cpu && gpus.length === 0 && <p className="mfoot">No NVIDIA GPU found.</p>}
+            {gpus.length > 0 && <p className="mfoot">{[...new Set(gpus.map((g) => g.name))].join(', ')}</p>}
+            {models.length > 0 && (
+                <>
+                    <h2 className="mhead">Loaded models</h2>
+                    <ul className="mlist">
+                        {models.map((m) => (
+                            <li key={m.name} className="mlist__static">
+                                <span className="mlist__text">
+                                    <span className="mlist__name">{m.name}</span>
+                                    <span className="mlist__facts">
+                                        <span data-tone={m.status === 'running' ? 'ok' : undefined}>{m.status}</span>
+                                        <span>{m.backend}</span>
+                                        <span>{m.contextSize ? `${Math.round(m.contextSize / 1024)}K context` : 'context unknown'}</span>
+                                        <span>port {m.port}</span>
+                                    </span>
+                                </span>
+                            </li>
+                        ))}
+                    </ul>
+                </>
+            )}
+        </div>
+    );
+}
+
 function formatBytes(bytes) {
     if (!bytes && bytes !== 0) return '—';
     const gb = bytes / (1024 ** 3);
@@ -178,6 +237,7 @@ function SystemResourceMonitor({ current, history }) {
     const gpus = current?.gpus || [];
     const gpuError = current?.gpuError || null;
     const models = current?.models || [];
+    if (usePhone()) return <PhoneMonitor {...{ cpu, mem, gpus, gpuError, models, cpuSeries, memSeries, gpuSeriesByIndex }} />;
 
     // All cards share the active accent so the panel responds to the
     // user's accent picker. Hue separation between CPU/RAM/GPU is gone —

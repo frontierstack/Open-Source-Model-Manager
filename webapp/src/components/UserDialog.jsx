@@ -1,10 +1,12 @@
 import React from 'react';
+import Button from '@mui/material/Button';
 import TextField from '@mui/material/TextField';
 import FormControl from '@mui/material/FormControl';
 import InputLabel from '@mui/material/InputLabel';
 import Select from '@mui/material/Select';
 import MenuItem from '@mui/material/MenuItem';
 import Modal, { ModalBody } from './Modal';
+import { usePhone } from './shared/phone';
 
 // User dialog — first port off MUI Dialog onto the Tailwind Modal
 // primitive. TextField + Select stay MUI for now since Phase 3
@@ -21,6 +23,8 @@ const TITLES = {
     invite: 'Invite User by Email',
     resetPassword: 'Reset Password',
 };
+// The bar of a phone has room for the action, the account comes below it.
+const PHONE_TITLES = { create: 'New user', edit: 'Edit user', invite: 'Invite by email', resetPassword: 'Reset password' };
 
 function isValid(mode, data) {
     if (mode === 'create') {
@@ -44,11 +48,13 @@ export default function UserDialog({
     onInvite,
     onResetPassword,
 }) {
-    const title = mode === 'edit' && selectedUser
-        ? `Edit User: ${selectedUser.username}`
-        : mode === 'resetPassword' && selectedUser
-            ? `Reset Password: ${selectedUser.username}`
-            : (TITLES[mode] || 'User');
+    const phone = usePhone();
+    const title = phone ? PHONE_TITLES[mode]
+        : mode === 'edit' && selectedUser
+            ? `Edit User: ${selectedUser.username}`
+            : mode === 'resetPassword' && selectedUser
+                ? `Reset Password: ${selectedUser.username}`
+                : (TITLES[mode] || 'User');
 
     const submit = () => {
         if (mode === 'create') return onCreate?.();
@@ -70,7 +76,7 @@ export default function UserDialog({
             onClose={onClose}
             title={title}
             size="md"
-            footer={
+            footer={phone ? <Button variant="contained" onClick={submit} disabled={!isValid(mode, formData)}>{submitLabel}</Button> : (
                 <>
                     <button
                         type="button"
@@ -100,10 +106,11 @@ export default function UserDialog({
                         {submitLabel}
                     </button>
                 </>
-            }
+            )}
         >
             <ModalBody>
-                <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-3 phone:gap-[18px]">
+                    {phone && selectedUser && <div className="mabout"><h3>{selectedUser.username}</h3>{mode === 'resetPassword' && <p>{selectedUser.email}</p>}</div>}
                     {mode === 'create' && (
                         <TextField
                             label="Username"

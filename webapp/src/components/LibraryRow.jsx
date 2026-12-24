@@ -1,14 +1,12 @@
 import React, { useState } from 'react';
 import CircularProgress from '@mui/material/CircularProgress';
-import Menu from '@mui/material/Menu';
-import MenuItem from '@mui/material/MenuItem';
 import { Copy, MoreVertical, Trash2 } from 'lucide-react';
+import ActionSheet from './shared/ActionSheet';
 
 // Phone: one downloaded model. The main action is a labelled button; deleting
-// sits in the menu, away from it.
+// sits in the sheet, away from it.
 export default function LibraryRow({ name, state, facts, action, onCopy, onDelete, children }) {
-    const [anchor, setAnchor] = useState(null);
-    const pick = (fn) => () => { setAnchor(null); fn(); };
+    const [open, setOpen] = useState(false);
     return (
         <div className="lib__row">
             <div className="lib__main">
@@ -24,15 +22,20 @@ export default function LibraryRow({ name, state, facts, action, onCopy, onDelet
                         {action.busy ? <CircularProgress size={16} color="inherit" /> : action.label}
                     </button>
                 )}
-                <button type="button" className="lib__more" aria-label={`More actions for ${name}`} aria-haspopup="menu" aria-expanded={!!anchor} onClick={(e) => setAnchor(e.currentTarget)}>
+                <button type="button" className="lib__more" aria-label={`More actions for ${name}`} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
                     <MoreVertical size={18} strokeWidth={1.75} />
                 </button>
             </div>
             {children}
-            <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)}>
-                {onCopy && <MenuItem onClick={pick(onCopy)}><Copy size={16} strokeWidth={1.75} style={{ marginRight: 12 }} />Run another copy</MenuItem>}
-                <MenuItem onClick={pick(onDelete)} sx={{ color: 'error.main' }}><Trash2 size={16} strokeWidth={1.75} style={{ marginRight: 12 }} />Delete from disk</MenuItem>
-            </Menu>
+            <ActionSheet
+                open={open}
+                title={name}
+                onClose={() => setOpen(false)}
+                actions={[
+                    onCopy && { icon: Copy, label: 'Run another copy', note: 'On another GPU, with its own settings', onClick: onCopy },
+                    { icon: Trash2, label: 'Delete from disk', danger: true, onClick: onDelete },
+                ]}
+            />
         </div>
     );
 }

@@ -4,11 +4,13 @@ import {
     Dialog, DialogTitle, DialogContent, DialogActions, LinearProgress, FormControlLabel, Switch,
     Menu, ListItemIcon, ListItemText, Divider,
 } from '@mui/material';
-import { Cpu, MoreHorizontal, History, RotateCcw, Trash2, Layers, Download, PackageX } from 'lucide-react';
-import useMediaQuery from '@mui/material/useMediaQuery';
+import { Cpu, MoreHorizontal, MoreVertical, History, RotateCcw, Trash2, Layers, Download, PackageX } from 'lucide-react';
 import ModelsSection from './ModelsSection';
+import ActionSheet from './shared/ActionSheet';
+import DialogHead from './shared/DialogHead';
 import pollVisible from './shared/pollVisible';
-import useBackClose, { PHONE_QUERY } from './shared/useBackClose';
+import { usePhone } from './shared/phone';
+import useBackClose from './shared/useBackClose';
 
 // One line in a load dialog: which engine the router picked and why.
 export function EngineHint({ modelName, hfRepoId, format }) {
@@ -111,7 +113,7 @@ function UpgradeDialog({ open, onClose, engine, busy, onStart }) {
     const [version, setVersion] = useState(engine.latest || '');
     const [force, setForce] = useState(false);
     const [showNotes, setShowNotes] = useState(false);
-    const isPhone = useMediaQuery(PHONE_QUERY);
+    const isPhone = usePhone();
     useBackClose(open, onClose);
     useEffect(() => {
         if (!open) return undefined;
@@ -135,9 +137,9 @@ function UpgradeDialog({ open, onClose, engine, busy, onStart }) {
             : `${engine.label} ${chosen || ''} is downloaded and checked, then installed.`];
     return (
         <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth fullScreen={isPhone}>
-            <DialogTitle sx={{ pb: 1 }}>{engine.installed ? 'Upgrade' : 'Install'} {engine.label}</DialogTitle>
+            <DialogHead onClose={onClose} sx={{ pb: 1 }}>{engine.installed ? 'Upgrade' : 'Install'} {engine.label}</DialogHead>
             <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
-                <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Box className="mm-version" sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
                     <Typography variant="body2" sx={{ color: 'text.secondary' }}>{engine.version || 'Not installed'} →</Typography>
                     <Select size="small" value={chosen || ''} onChange={e => setVersion(e.target.value)} sx={{ minWidth: 200, fontSize: '0.85rem' }}>
                         {!sel && version && <MenuItem value={version}>{version}</MenuItem>}
@@ -171,7 +173,7 @@ function UpgradeDialog({ open, onClose, engine, busy, onStart }) {
                 {isCurrent && <Alert severity="info" sx={{ py: 0 }}>{chosen} is already installed.</Alert>}
             </DialogContent>
             <DialogActions>
-                <Button onClick={onClose} sx={{ textTransform: 'none' }}>Cancel</Button>
+                {!isPhone && <Button onClick={onClose} sx={{ textTransform: 'none' }}>Cancel</Button>}
                 <Button variant="contained" disabled={busy || !version || isCurrent}
                     onClick={() => onStart({ version: chosen, force, unload: engine.id === 'strata' })}
                     sx={{ textTransform: 'none' }}>
@@ -357,7 +359,7 @@ function UpgradeToolbar({ data, upgrades, isAdmin, onRefresh, reloadUpgrades, sh
     };
     return (
         <div className="mm-upgrade-bar">
-            <div className="min-w-0 flex-1 text-xs" style={{ color: 'var(--text-tertiary)' }}>
+            <div className="mm-upgrade-bar__text min-w-0 flex-1 text-xs" style={{ color: 'var(--text-tertiary)' }}>
                 {busyEngine
                     ? (upgrades?.all ? `Upgrading every engine with a newer release${busyEngine !== 'all' ? ` · now ${(data.engines.find(e => e.id === busyEngine) || {}).label || busyEngine}` : ''}` : 'An engine upgrade is running')
                     : available.length ? `${available.length} engine update${available.length > 1 ? 's' : ''} available` : 'Every engine that is on is on its latest release'}
@@ -475,6 +477,7 @@ function RemoveDialog({ open, scope, engine, onClose, onDone, showSnackbar }) {
 function ImageEngineCard({ engine, isAdmin, showSnackbar, onChanged }) {
     const [busy, setBusy] = useState(false);
     const [confirmRemove, setConfirmRemove] = useState(false);
+    const isPhone = usePhone();
     useBackClose(confirmRemove, () => setConfirmRemove(false));
     const running = engine.running.length;
     const building = !!engine.building;
@@ -494,6 +497,15 @@ function ImageEngineCard({ engine, isAdmin, showSnackbar, onChanged }) {
     else if (!engine.installed) status = <StatusBadge tone="muted">Not installed</StatusBadge>;
     else if (running) status = <StatusBadge tone="ok">Running · {running}</StatusBadge>;
     else status = <StatusBadge>Installed</StatusBadge>;
+    const remove = isAdmin && engine.installed && !building && (
+        <Tooltip title={running ? 'Stop the running image model first.' : 'Remove the engine from this server. Downloaded models stay.'}>
+            <span>
+                <Button size="small" variant={isPhone ? 'text' : 'outlined'} disabled={busy || !!running} onClick={() => setConfirmRemove(true)} sx={{ ...SMALL_BTN, px: 0.75 }} aria-label="Remove the image engine">
+                    <Trash2 size={isPhone ? 17 : 15} />
+                </Button>
+            </span>
+        </Tooltip>
+    );
     return (
         <div className={`mm-ecard ${building ? 'is-busy' : ''}`}>
             <div className="mm-ecard__head">
@@ -510,6 +522,7 @@ function ImageEngineCard({ engine, isAdmin, showSnackbar, onChanged }) {
                         {' · built here'}
                     </div>
                 </div>
+                {isPhone && remove}
             </div>
             <div className="mm-ecard__summary">{engine.summary}</div>
             <div className="mm-ecard__formats">
@@ -522,8 +535,8 @@ function ImageEngineCard({ engine, isAdmin, showSnackbar, onChanged }) {
                 </div>
             )}
             {engine.buildError && !building && <Alert severity="error" sx={{ py: 0 }}>The build failed: {engine.buildError}</Alert>}
-            <div className="mm-ecard__actions">
-                <div className="flex-1" />
+            <div className="mm-ecard__actions empty:hidden">
+                {!isPhone && <div className="flex-1" />}
                 {isAdmin && !building && (!engine.installed || engine.needsRebuild) && (
                     <Tooltip title={running ? 'Stop the running image model first.' : engine.installed ? 'Rebuilds the engine from the current sources. Takes seconds unless its libraries changed.' : 'Builds the engine on this server. The first build downloads a few GB of libraries (about 10 minutes).'}>
                         <span>
@@ -533,15 +546,7 @@ function ImageEngineCard({ engine, isAdmin, showSnackbar, onChanged }) {
                         </span>
                     </Tooltip>
                 )}
-                {isAdmin && engine.installed && !building && (
-                    <Tooltip title={running ? 'Stop the running image model first.' : 'Remove the engine from this server. Downloaded models stay.'}>
-                        <span>
-                            <Button size="small" variant="outlined" disabled={busy || !!running} onClick={() => setConfirmRemove(true)} sx={{ ...SMALL_BTN, px: 0.75 }} aria-label="Remove the image engine">
-                                <Trash2 size={15} />
-                            </Button>
-                        </span>
-                    </Tooltip>
-                )}
+                {!isPhone && remove}
             </div>
             <Dialog open={confirmRemove} onClose={() => setConfirmRemove(false)} maxWidth="xs" fullWidth>
                 <DialogTitle sx={{ fontSize: '1rem' }}>Remove the image engine?</DialogTitle>
@@ -559,7 +564,9 @@ function ImageEngineCard({ engine, isAdmin, showSnackbar, onChanged }) {
 
 function EngineCard({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onInstall, showSnackbar, onChanged }) {
     const running = engine.running.length;
+    const isPhone = usePhone();
     const [menuAnchor, setMenuAnchor] = useState(null);
+    const [menuOpen, setMenuOpen] = useState(false); // phones: the same actions in a sheet
     const [dialogOpen, setDialogOpen] = useState(false);
     const [showHistory, setShowHistory] = useState(false);
     const [showImages, setShowImages] = useState(false);
@@ -585,15 +592,27 @@ function EngineCard({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onIn
         onInstall(engine.id);
     };
     const rollback = () => {
-        setMenuAnchor(null);
         postJson(`/api/engines/${engine.id}/rollback`).then((j) => { showSnackbar?.(j.message || j.error, j.ok ? 'info' : 'error'); reloadUpgrades(); }).catch(e => showSnackbar?.(e.message, 'error'));
     };
-    const menuItem = (icon, text, onClick, opts = {}) => (
-        <MenuItem dense disabled={opts.disabled} onClick={() => { setMenuAnchor(null); onClick(); }} sx={opts.danger ? { color: '#ef4444' } : undefined}>
-            <ListItemIcon sx={{ minWidth: 30, color: 'inherit' }}>{icon}</ListItemIcon>
-            <ListItemText primary={text} secondary={opts.secondary} primaryTypographyProps={{ fontSize: '0.82rem' }} secondaryTypographyProps={{ fontSize: '0.7rem' }} />
-        </MenuItem>
-    );
+    const actions = [
+        {
+            icon: Download, label: engine.installed ? 'Choose version…' : 'Install…',
+            onClick: () => (engine.installed || engine.source === 'build' ? setDialogOpen(true) : install()),
+            disabled: upgrading || !!otherBusy, note: engine.installed ? 'Upgrade, reinstall or move to an older release' : undefined,
+        },
+        { icon: RotateCcw, label: rollbackTo ? `Roll back to ${rollbackTo}` : 'Roll back', onClick: rollback, disabled: !upgrade?.rollbackAvailable || upgrading || !!busyEngine },
+        { icon: History, label: showHistory ? 'Hide upgrade history' : `Upgrade history${upgrade?.history?.length ? ` · ${upgrade.history.length}` : ''}`, onClick: () => setShowHistory(v => !v) },
+        { icon: Layers, label: showImages ? 'Hide images' : 'Show images', onClick: () => setShowImages(v => !v), disabled: images.length === 0 },
+        {
+            icon: Trash2, label: 'Remove older versions', onClick: () => setRemove('old'), divided: true,
+            disabled: olderImages.length === 0 || upgrading,
+            note: olderImages.length ? `${olderImages.length} image${olderImages.length > 1 ? 's' : ''}, keeps the one in use` : 'Nothing to remove',
+        },
+        {
+            icon: PackageX, label: 'Uninstall…', onClick: () => setRemove('all'), danger: true,
+            disabled: images.length === 0 || upgrading, note: running ? 'Stop its models first' : 'Removes every image and turns it off',
+        },
+    ];
 
     let status;
     if (!engine.installed) status = <StatusBadge tone="muted">Not installed</StatusBadge>;
@@ -614,7 +633,7 @@ function EngineCard({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onIn
                         {engine.installed ? (engine.version || 'version unknown') : 'Not on this server'}
                         {engine.diskBytes > 0 && ` · ${fmtBytes(engine.diskBytes)}`}
                         {images.length > 1 && ` · ${images.length} images`}
-                        {` · ${engine.source === 'build' ? 'built here' : 'downloaded'}`}
+                        {!isPhone && ` · ${engine.source === 'build' ? 'built here' : 'downloaded'}`}
                     </div>
                 </div>
                 {isAdmin && (
@@ -624,6 +643,11 @@ function EngineCard({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onIn
                         <span><Switch size="small" checked={enabled} disabled={toggling || upgrading} onChange={e => toggle(e.target.checked)} inputProps={{ 'aria-label': `${engine.label} on` }} /></span>
                     </Tooltip>
                 )}
+                {isPhone && isAdmin && (
+                    <button type="button" className="mm-icon-btn" aria-haspopup="dialog" aria-label={`${engine.label} actions`} onClick={() => setMenuOpen(true)}>
+                        <MoreVertical size={18} strokeWidth={1.75} />
+                    </button>
+                )}
             </div>
 
             <div className="mm-ecard__summary">{engine.summary}</div>
@@ -631,7 +655,8 @@ function EngineCard({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onIn
                 {(engine.formats || []).filter(f => f !== 'unknown').map(f => <span key={f} className="mm-ecard__fmt">{f}</span>)}
             </div>
 
-            <div className="mm-ecard__actions">
+            {isPhone && <ActionSheet open={menuOpen} title={engine.label} onClose={() => setMenuOpen(false)} actions={actions} />}
+            {(!isPhone || upgrading || engine.updateAvailable || !engine.installed) && <div className="mm-ecard__actions">
                 {!upgrading && engine.updateAvailable && engine.installed && !isAdmin && (
                     <StatusBadge tone="warn">{engine.latest} available</StatusBadge>
                 )}
@@ -653,31 +678,25 @@ function EngineCard({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onIn
                         </span>
                     </Tooltip>
                 )}
-                {isAdmin && (
+                {!isPhone && isAdmin && (
                     <Tooltip title="More">
                         <span>
-                            <Button size="small" variant="outlined" onClick={e => setMenuAnchor(e.currentTarget)} sx={{ ...SMALL_BTN, px: 0.75 }} aria-label={`${engine.label} actions`}>
+                            <Button size="small" variant="outlined" aria-haspopup="menu" onClick={e => setMenuAnchor(e.currentTarget)} sx={{ ...SMALL_BTN, px: 0.75 }} aria-label={`${engine.label} actions`}>
                                 <MoreHorizontal size={16} />
                             </Button>
                         </span>
                     </Tooltip>
                 )}
                 <Menu anchorEl={menuAnchor} open={!!menuAnchor} onClose={() => setMenuAnchor(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
-                    {menuItem(<Download size={15} />, engine.installed ? 'Choose version…' : 'Install…', () => (engine.installed || engine.source === 'build' ? setDialogOpen(true) : install()), { disabled: upgrading || !!otherBusy, secondary: engine.installed ? 'Upgrade, reinstall or move to an older release' : undefined })}
-                    {menuItem(<RotateCcw size={15} />, rollbackTo ? `Roll back to ${rollbackTo}` : 'Roll back', rollback, { disabled: !upgrade?.rollbackAvailable || upgrading || !!busyEngine })}
-                    {menuItem(<History size={15} />, showHistory ? 'Hide upgrade history' : `Upgrade history${upgrade?.history?.length ? ` · ${upgrade.history.length}` : ''}`, () => setShowHistory(v => !v))}
-                    {menuItem(<Layers size={15} />, showImages ? 'Hide images' : 'Show images', () => setShowImages(v => !v), { disabled: images.length === 0 })}
-                    <Divider />
-                    {menuItem(<Trash2 size={15} />, 'Remove older versions', () => setRemove('old'), {
-                        disabled: olderImages.length === 0 || upgrading,
-                        secondary: olderImages.length ? `${olderImages.length} image${olderImages.length > 1 ? 's' : ''}, keeps the one in use` : 'Nothing to remove',
-                    })}
-                    {menuItem(<PackageX size={15} />, 'Uninstall…', () => setRemove('all'), {
-                        danger: true, disabled: images.length === 0 || upgrading,
-                        secondary: running ? 'Stop its models first' : 'Removes every image and turns it off',
-                    })}
+                    {actions.map(({ icon: Icon, label, note, onClick, disabled, danger, divided }) => [
+                        divided && <Divider key="divider" />,
+                        <MenuItem key={label} dense disabled={disabled} onClick={() => { setMenuAnchor(null); onClick(); }} sx={danger ? { color: '#ef4444' } : undefined}>
+                            <ListItemIcon sx={{ minWidth: 30, color: 'inherit' }}><Icon size={15} /></ListItemIcon>
+                            <ListItemText primary={label} secondary={note} primaryTypographyProps={{ fontSize: '0.82rem' }} secondaryTypographyProps={{ fontSize: '0.7rem' }} />
+                        </MenuItem>,
+                    ])}
                 </Menu>
-            </div>
+            </div>}
 
             {showImages && images.length > 0 && (
                 <ul className="mm-imglist mm-imglist--stack">
@@ -704,8 +723,8 @@ function EngineCard({ engine, upgrade, busyEngine, reloadUpgrades, isAdmin, onIn
 
 function Field({ label, children }) {
     return (
-        <label className="flex min-w-0 flex-col gap-1.5">
-            <span className="text-[0.7rem] font-medium" style={{ color: 'var(--text-tertiary)' }}>{label}</span>
+        <label className="mm-field flex min-w-0 flex-col gap-1.5">
+            <span className="mm-field__label text-[0.7rem] font-medium" style={{ color: 'var(--text-tertiary)' }}>{label}</span>
             {children}
         </label>
     );
@@ -727,6 +746,7 @@ function ToggleCard({ title, description, checked, onChange, disabled }) {
 // machine, and the controls for loading it. Every other model is routed from
 // its own load dialog.
 export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
+    const isPhone = usePhone();
     const [data, setData] = useState(null);
     const [plan, setPlan] = useState(null);
     const [size, setSize] = useState('q2_0');
@@ -825,8 +845,10 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
                     {data.engines.map(e => e.kind === 'image' ? <ImageEngineCard key={e.id} engine={e} isAdmin={isAdmin} showSnackbar={showSnackbar} onChanged={refresh} /> : <EngineCard key={e.id} engine={e} upgrade={upgrades?.engines?.[e.id]} busyEngine={upgrades?.busy} reloadUpgrades={loadUpgrades} isAdmin={isAdmin} onInstall={install} showSnackbar={showSnackbar} onChanged={() => { refresh(); loadUpgrades(); }} />)}
                 </div>
 
+                {isPhone && <p className="mfoot">Turn an engine off to freeze it: it gets no updates, and models are not sent to it by themselves.</p>}
+
                 <div className="mm-panel">
-                    <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+                    <div className="mb-4 flex flex-wrap items-start justify-between gap-2 phone:mb-0 phone:flex-nowrap">
                         <div>
                             <div className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Load a model with Strata</div>
                             <div className="mt-0.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
@@ -835,7 +857,8 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
                         </div>
                         {loaded && <StatusBadge tone="ok">Loaded</StatusBadge>}
                     </div>
-                    <div className="mm-fields">
+                    {/* While a model is loaded, phones find these settings under Running */}
+                    {!(isPhone && loaded) && <><div className="mm-fields phone:mt-4">
                         <Field label="Model">
                             <Select size="small" value={size} onChange={(e) => { setSize(e.target.value); const d = data.flashNextSizes[e.target.value]?.defaultKv; if (d) setKv(d); }} disabled={loaded} sx={SELECT_SX}>
                                 {Object.entries(data.flashNextSizes).map(([k, v]) => (
@@ -870,12 +893,12 @@ export default function EnginesCard({ isAdmin, showSnackbar, onChanged }) {
                             description="Compress older messages once a chat fills most of the context."
                             checked={compressMemory} onChange={setCompressMemory} disabled={loaded}
                         />
-                    </div>
+                    </div></>}
                     {!loaded && strata && !strata.viable && <Alert severity="error" sx={{ mt: 2 }}>{strata.reasons[strata.reasons.length - 1]}</Alert>}
                     {!loaded && strata?.warnings?.map(w => <Alert key={w} severity="warning" sx={{ mt: 2 }}>{w}</Alert>)}
                     {!loaded && (
                         <div className="mt-4 flex justify-end">
-                            <Button variant="contained" size="small" disabled={blocked || busy || !isAdmin} onClick={load} sx={{ textTransform: 'none', px: 2.5 }}>
+                            <Button className="phone:w-full" variant="contained" size={isPhone ? 'medium' : 'small'} disabled={blocked || busy || !isAdmin} onClick={load} sx={{ textTransform: 'none', px: 2.5 }}>
                                 {busy ? 'Starting…' : 'Load model'}
                             </Button>
                         </div>
@@ -917,7 +940,7 @@ export function StrataCopyDialog({ open, source, onClose, onStarted, showSnackba
         }).catch(() => {});
     }, [open, source]);
 
-    const isPhone = useMediaQuery(PHONE_QUERY);
+    const isPhone = usePhone();
     useBackClose(!!open, () => { if (!busy) onClose(); });
 
     const sizeInfo = engines && cfg ? Object.values(engines.flashNextSizes || {}).find(v => v.label === cfg.strataSize) : null;
@@ -947,7 +970,7 @@ export function StrataCopyDialog({ open, source, onClose, onStarted, showSnackba
 
     return (
         <Dialog open={!!open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth fullScreen={isPhone}>
-            <DialogTitle sx={{ pb: 0.5 }}>Run another copy</DialogTitle>
+            <DialogHead onClose={onClose} disabled={busy} sx={{ pb: 0.5 }}>Run another copy</DialogHead>
             <DialogContent>
                 <div className="mb-3 text-xs leading-relaxed" style={{ color: 'var(--text-tertiary)' }}>
                     Starts <strong style={{ color: 'var(--text-secondary)' }}>{source}</strong> again on another GPU. Requests are spread across all copies by the router — no setup needed. Settings start from the running copy.
@@ -996,7 +1019,7 @@ export function StrataCopyDialog({ open, source, onClose, onStarted, showSnackba
                 {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
             </DialogContent>
             <DialogActions sx={{ px: 3, pb: 2 }}>
-                <Button onClick={onClose} disabled={busy} sx={{ textTransform: 'none' }}>Cancel</Button>
+                {!isPhone && <Button onClick={onClose} disabled={busy} sx={{ textTransform: 'none' }}>Cancel</Button>}
                 <Button variant="contained" onClick={start} disabled={busy || !anyFits} sx={{ textTransform: 'none', px: 2.5 }}>
                     {busy ? 'Starting…' : 'Start copy'}
                 </Button>
@@ -1009,9 +1032,11 @@ export function StrataCopyDialog({ open, source, onClose, onStarted, showSnackba
 // GET /api/models/:name/engines; an engine that cannot run it is shown with
 // the reason and cannot be picked.
 export function EnginePicker({ engines, recommended, value, onChange, disabled }) {
+    const isPhone = usePhone();
     if (!engines) return <LinearProgress sx={{ my: 1 }} />;
+    const why = (e) => (!e.installed ? 'not installed' : e.off ? 'turned off' : 'can’t run this');
     return (
-        <div>
+        <div className="mm-engine-picker">
             <div className="mb-1.5 text-[0.7rem] font-medium" style={{ color: 'var(--text-tertiary)' }}>Inference engine</div>
             <div className="mm-engine-pick" role="radiogroup">
                 {engines.map(e => (
@@ -1027,7 +1052,7 @@ export function EnginePicker({ engines, recommended, value, onChange, disabled }
                             >
                                 <span className="mm-engine-opt__name">{e.label}</span>
                                 {e.id === recommended && <span className="mm-engine-opt__badge">Best</span>}
-                                {!e.viable && <span className="mm-engine-opt__why">{!e.installed ? 'not installed' : e.off ? 'turned off' : 'can’t run this'}</span>}
+                                {!e.viable && !isPhone && <span className="mm-engine-opt__why">{why(e)}</span>}
                             </button>
                         </span>
                     </Tooltip>
@@ -1039,6 +1064,11 @@ export function EnginePicker({ engines, recommended, value, onChange, disabled }
                 return (
                     <>
                         {cur.summary && <div className="mt-1.5 text-[0.72rem]" style={{ color: 'var(--text-tertiary)' }}>{cur.summary}</div>}
+                        {isPhone && engines.some(e => !e.viable) && (
+                            <div className="mt-1 text-[0.72rem]" style={{ color: 'var(--text-tertiary)' }}>
+                                {engines.filter(e => !e.viable).map(e => `${e.label} ${why(e)}`).join(', ')}.
+                            </div>
+                        )}
                         {(cur.warnings || []).map(w => <Alert key={w} severity="warning" sx={{ mt: 1, py: 0 }}>{w}</Alert>)}
                     </>
                 );

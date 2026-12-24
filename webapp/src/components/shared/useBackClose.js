@@ -1,7 +1,5 @@
 import { useEffect, useRef } from 'react';
-
-export const PHONE_QUERY = '(max-width: 899.95px)';
-export const isPhoneWidth = () => typeof window !== 'undefined' && window.matchMedia(PHONE_QUERY).matches;
+import { isPhone } from './phone';
 
 // Open sheets and dialogs, newest last. Together they own ONE history entry:
 // history.back() is asynchronous, so an entry per layer broke whenever one
@@ -36,7 +34,7 @@ export default function useBackClose(open, onClose) {
     const close = useRef(onClose);
     close.current = onClose;
     useEffect(() => {
-        if (!open || !isPhoneWidth()) return undefined;
+        if (!open || !isPhone()) return undefined;
         layers.push(close);
         sync();
         return () => {

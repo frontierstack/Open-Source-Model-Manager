@@ -12,7 +12,10 @@ import {
     RotateCcw as RevertIcon,
     MessageSquareWarning as CorrectedIcon,
     HelpCircle as ChanceIcon,
+    Info as InfoIcon,
+    ChevronDown as DownIcon,
 } from 'lucide-react';
+import { usePhone } from './shared/phone';
 
 // Memory tab → Stats. Is core memory making the work better? Shows what is
 // improving or getting worse (each with its evidence), response times, every
@@ -20,9 +23,11 @@ import {
 // how a theme's Nth task compares with its typical one, and what happened
 // after each memory update. Data: GET /api/memories/stats.
 
-const GOOD = '#10b981';
-const BAD = '#ef4444';
+const GOOD = 'var(--t-ok, #10b981)';
+const BAD = 'var(--t-bad, #ef4444)';
+const OPEN = 'var(--t-warn, #f59e0b)';
 const ACCENT = 'var(--accent-primary)';
+const ACCENT_TEXT = 'var(--t-accent, var(--accent-primary))';
 const MUTED = 'var(--text-tertiary)';
 const RULE = 'var(--border-primary)';
 
@@ -73,6 +78,11 @@ function useWidth(min = 240) {
         return () => ro.disconnect();
     }, [min]);
     return [ref, width];
+}
+
+// Text size of a chart's axes and the room left of it; small text needs more on phones.
+function useAxis(pad) {
+    return usePhone() ? [12, pad + 10, 12] : [10, pad, 9];
 }
 
 function niceTicks(max, count = 4) {
@@ -315,20 +325,37 @@ function Tile({ label, value, sub, extra, num = null, format = null, chart = nul
     );
 }
 
+// On phones the explanation of a card opens with the "i" beside its title.
 function Card({ title, hint, children, right, className = '' }) {
+    const phone = usePhone();
+    const [told, setTold] = React.useState(false);
     return (
-        <div className={`min-w-0 rounded-lg border p-3.5 ${className}`} style={{ borderColor: RULE, backgroundColor: 'var(--bg-secondary)' }}>
-            <div className="mb-0.5 flex flex-wrap items-baseline justify-between gap-2">
-                <div className="text-sm font-semibold">{title}</div>
+        <div className={`ms-card min-w-0 rounded-lg border p-3.5 ${className}`} style={{ borderColor: RULE, backgroundColor: 'var(--bg-secondary)' }}>
+            <div className="ms-card__head mb-0.5 flex flex-wrap items-baseline justify-between gap-2">
+                <div className="ms-card__title text-sm font-semibold">
+                    {title}
+                    {phone && hint && (
+                        <button type="button" aria-label={`About: ${title}`} aria-expanded={told} onClick={() => setTold((v) => !v)}><InfoIcon size={16} strokeWidth={1.75} /></button>
+                    )}
+                </div>
                 {right}
             </div>
-            {hint && <div className="mb-3 text-xs leading-relaxed" style={{ color: MUTED }}>{hint}</div>}
+            {hint && (!phone || told) && <div className="mb-3 text-xs leading-relaxed" style={{ color: MUTED }}>{hint}</div>}
             {children}
         </div>
     );
 }
 
 function Segmented({ options, value, onChange }) {
+    const phone = usePhone();
+    if (phone) {
+        const many = options.length > 3;
+        return (
+            <div className={many ? 'mchips mchips--line' : 'mseg'}>
+                {options.map(([k, l]) => <button key={k} type="button" className={many ? 'mchip' : undefined} aria-pressed={value === k} onClick={() => onChange(k)}>{l}</button>)}
+            </div>
+        );
+    }
     return (
         <div className="inline-flex flex-wrap overflow-hidden rounded-md border text-xs" style={{ borderColor: RULE }}>
             {options.map(([k, l]) => (
@@ -394,13 +421,14 @@ function bucketTitle(key, unit) {
 function WeeklyChart({ data, metric, height = 180, unit = 'week' }) {
     const [hover, setHover] = React.useState(null);
     const [ref, w] = useWidth();
+    const [axis, padL] = useAxis(44);
     const field = metric.key;
     const pts = data.filter((d) => d[field] != null);
     if (!pts.length) return <div ref={ref}><Empty>No data for this measure yet.</Empty></div>;
     const values = pts.map((d) => d[field]).concat(metric.band ? pts.map((d) => d[metric.band]).filter((v) => v != null) : []);
     const max = Math.max(...values);
     const { top, ticks } = metric.pctAxis ? niceTicks(Math.min(1, Math.max(0.05, max)), 4) : niceTicks(max, 4);
-    const padL = 44, padR = 10, padT = 10, padB = 22, h = height;
+    const padR = 10, padT = 10, padB = 22, h = height;
     const plotW = w - padL - padR, plotH = h - padT - padB;
     const slot = plotW / data.length;
     const x = (i) => padL + slot * i + slot / 2;
@@ -419,7 +447,7 @@ function WeeklyChart({ data, metric, height = 180, unit = 'week' }) {
                 {ticks.map((t) => (
                     <g key={t}>
                         <line x1={padL} x2={w - padR} y1={y(t)} y2={y(t)} stroke={RULE} strokeWidth={t === 0 ? 1 : 0.5} opacity={t === 0 ? 1 : 0.6} />
-                        <text x={padL - 6} y={y(t) + 3} textAnchor="end" fontSize="10" fill={MUTED}>{tickFmt(t)}</text>
+                        <text x={padL - 6} y={y(t) + 3} textAnchor="end" fontSize={axis} fill={MUTED}>{tickFmt(t)}</text>
                     </g>
                 ))}
                 {metric.kind === 'bar' && data.map((dd, i) => {
@@ -445,7 +473,7 @@ function WeeklyChart({ data, metric, height = 180, unit = 'week' }) {
                 )))}
                 {hover != null && metric.kind === 'line' && <line x1={x(hover)} x2={x(hover)} y1={padT} y2={y(0)} stroke={MUTED} strokeWidth="1" strokeDasharray="3 3" />}
                 {data.map((dd, i) => (i % labelEvery === 0 ? (
-                    <text key={`l${dd.week}`} x={x(i)} y={h - 6} textAnchor="middle" fontSize="10" fill={MUTED}>{bucketLabel(dd.week, unit)}</text>
+                    <text key={`l${dd.week}`} x={x(i)} y={h - 6} textAnchor="middle" fontSize={axis} fill={MUTED}>{bucketLabel(dd.week, unit)}</text>
                 ) : null))}
                 {data.map((dd, i) => (
                     <rect key={`h${dd.week}`} x={padL + slot * i} y={padT} width={slot} height={plotH} fill="transparent"
@@ -480,6 +508,7 @@ const ROLL = 9;
 function TaskTimeline({ tasks, field, height = 210, freshSince = 0 }) {
     const [hover, setHover] = React.useState(null);
     const [ref, w] = useWidth();
+    const [axis, padL] = useAxis(44);
     const get = field === 'seconds' ? (t) => t.s : (t) => t.c;
     const pts = tasks.filter((t) => get(t) != null);
     if (pts.length < 3) return <div ref={ref}><Empty>Not enough tasks with this measure yet.</Empty></div>;
@@ -490,7 +519,7 @@ function TaskTimeline({ tasks, field, height = 210, freshSince = 0 }) {
     const sorted = pts.map(get).sort((a, b) => a - b);
     const cap = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
     const { top, ticks } = niceTicks(Math.max(cap, ...rolling), 4);
-    const padL = 44, padR = 10, padT = 10, padB = 22, h = height;
+    const padR = 10, padT = 10, padB = 22, h = height;
     const plotW = w - padL - padR, plotH = h - padT - padB;
     const x = (i) => padL + (pts.length === 1 ? plotW / 2 : (i / (pts.length - 1)) * plotW);
     const y = (v) => padT + plotH - (Math.min(v, top) / top) * plotH;
@@ -506,14 +535,14 @@ function TaskTimeline({ tasks, field, height = 210, freshSince = 0 }) {
                 onMouseLeave={() => setHover(null)}
                 onMouseMove={(e) => {
                     const r = e.currentTarget.getBoundingClientRect();
-                    const px = e.clientX - r.left;
+                    const px = ((e.clientX - r.left) / r.width) * w;
                     const i = Math.round(((px - padL) / plotW) * (pts.length - 1));
                     setHover(Math.max(0, Math.min(pts.length - 1, i)));
                 }}>
                 {ticks.map((tk) => (
                     <g key={tk}>
                         <line x1={padL} x2={w - padR} y1={y(tk)} y2={y(tk)} stroke={RULE} strokeWidth={tk === 0 ? 1 : 0.5} opacity={tk === 0 ? 1 : 0.6} />
-                        <text x={padL - 6} y={y(tk) + 3} textAnchor="end" fontSize="10" fill={MUTED}>{fmt(tk)}</text>
+                        <text x={padL - 6} y={y(tk) + 3} textAnchor="end" fontSize={axis} fill={MUTED}>{fmt(tk)}</text>
                     </g>
                 ))}
                 {pts.map((p, i) => {
@@ -534,7 +563,7 @@ function TaskTimeline({ tasks, field, height = 210, freshSince = 0 }) {
                 <polyline key={`r${field}`} points={roll} pathLength="1" className="ms-draw ms-draw--slow" fill="none" stroke="var(--text-primary)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" opacity="0.85" />
                 {hover != null && <line x1={x(hover)} x2={x(hover)} y1={padT} y2={y(0)} stroke={MUTED} strokeWidth="1" strokeDasharray="3 3" />}
                 {labelIdx.map((i) => (
-                    <text key={i} x={x(i)} y={h - 6} textAnchor={i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle'} fontSize="10" fill={MUTED}>{shortDate(pts[i].t)}</text>
+                    <text key={i} x={x(i)} y={h - 6} textAnchor={i === 0 ? 'start' : i === pts.length - 1 ? 'end' : 'middle'} fontSize={axis} fill={MUTED}>{shortDate(pts[i].t)}</text>
                 ))}
             </svg>
             <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
@@ -644,11 +673,12 @@ function ImpactRows({ rows, fromLabel, toLabel }) {
 function CurveChart({ data, field, height = 170 }) {
     const [hover, setHover] = React.useState(null);
     const [ref, w] = useWidth(200);
+    const [axis, padL, small] = useAxis(36);
     const pts = data.filter((d) => d[field] != null);
     if (pts.length < 2) return <div ref={ref}><Empty>Needs themes with 8+ tasks.</Empty></div>;
     const max = Math.max(1.2, ...pts.map((d) => d[field]));
     const { top, ticks } = niceTicks(max, 4);
-    const padL = 36, padR = 8, padT = 10, padB = 34, h = height;
+    const padR = 8, padT = 10, padB = 34, h = height;
     const plotW = w - padL - padR, plotH = h - padT - padB;
     const slot = plotW / data.length;
     const x = (i) => padL + slot * i + slot / 2;
@@ -660,7 +690,7 @@ function CurveChart({ data, field, height = 170 }) {
                 {ticks.map((t) => (
                     <g key={t}>
                         <line x1={padL} x2={w - padR} y1={y(t)} y2={y(t)} stroke={RULE} strokeWidth={t === 0 ? 1 : 0.5} opacity={t === 0 ? 1 : 0.6} />
-                        <text x={padL - 6} y={y(t) + 3} textAnchor="end" fontSize="10" fill={MUTED}>{`${t}×`}</text>
+                        <text x={padL - 6} y={y(t) + 3} textAnchor="end" fontSize={axis} fill={MUTED}>{`${t}×`}</text>
                     </g>
                 ))}
                 {data.map((d, i) => {
@@ -674,11 +704,11 @@ function CurveChart({ data, field, height = 170 }) {
                         fill={ACCENT} opacity={hover == null || hover === i ? 1 : 0.55} />;
                 })}
                 <line x1={padL} x2={w - padR} y1={y(1)} y2={y(1)} stroke="var(--text-primary)" strokeWidth="1.2" strokeDasharray="4 3" opacity="0.7" />
-                <text x={w - padR} y={y(1) - 4} textAnchor="end" fontSize="10" fill="var(--text-secondary)">typical task</text>
+                <text x={w - padR} y={y(1) - 4} textAnchor="end" fontSize={axis} fill="var(--text-secondary)">typical task</text>
                 {data.map((d, i) => (
                     <g key={`l${d.label}`}>
-                        <text x={x(i)} y={h - 18} textAnchor="middle" fontSize="10" fill={MUTED}>{d.label}</text>
-                        <text x={x(i)} y={h - 6} textAnchor="middle" fontSize="9" fill={MUTED}>{d.tasks ? `${d.tasks} tasks` : ''}</text>
+                        <text x={x(i)} y={h - 18} textAnchor="middle" fontSize={axis} fill={MUTED}>{d.label}</text>
+                        <text x={x(i)} y={h - 6} textAnchor="middle" fontSize={small} fill={MUTED}>{d.tasks ? `${d.tasks} tasks` : ''}</text>
                     </g>
                 ))}
                 {data.map((d, i) => (
@@ -705,11 +735,12 @@ function CurveChart({ data, field, height = 170 }) {
 function HistChart({ bins, height = 170 }) {
     const [hover, setHover] = React.useState(null);
     const [ref, w] = useWidth(200);
+    const [axis, padL] = useAxis(30);
     const total = bins.reduce((n, b) => n + b.tasks, 0);
     if (!total) return <div ref={ref}><Empty>No timed tasks yet.</Empty></div>;
     const max = Math.max(...bins.map((b) => b.tasks));
     const { top, ticks } = niceTicks(max, 4);
-    const padL = 30, padR = 8, padT = 10, padB = 22, h = height;
+    const padR = 8, padT = 10, padB = 22, h = height;
     const plotW = w - padL - padR, plotH = h - padT - padB;
     const slot = plotW / bins.length;
     const x = (i) => padL + slot * i + slot / 2;
@@ -722,7 +753,7 @@ function HistChart({ bins, height = 170 }) {
                 {ticks.map((t) => (
                     <g key={t}>
                         <line x1={padL} x2={w - padR} y1={y(t)} y2={y(t)} stroke={RULE} strokeWidth={t === 0 ? 1 : 0.5} opacity={t === 0 ? 1 : 0.6} />
-                        <text x={padL - 6} y={y(t) + 3} textAnchor="end" fontSize="10" fill={MUTED}>{t}</text>
+                        <text x={padL - 6} y={y(t) + 3} textAnchor="end" fontSize={axis} fill={MUTED}>{t}</text>
                     </g>
                 ))}
                 {bins.map((b, i) => {
@@ -735,7 +766,7 @@ function HistChart({ bins, height = 170 }) {
                         fill={ACCENT} opacity={hover == null || hover === i ? 1 : 0.55} />;
                 })}
                 {bins.map((b, i) => (
-                    <text key={`l${i}`} x={x(i)} y={h - 6} textAnchor="middle" fontSize="10" fill={MUTED}>{label(b)}</text>
+                    <text key={`l${i}`} x={x(i)} y={h - 6} textAnchor="middle" fontSize={axis} fill={MUTED}>{label(b)}</text>
                 ))}
                 {bins.map((b, i) => (
                     <rect key={`h${i}`} x={padL + slot * i} y={padT} width={slot} height={plotH} fill="transparent"
@@ -832,7 +863,7 @@ function themeStatus({ th, rows, cov, SC }) {
     if (better.length) return { tone: 'good', text: 'Improving', detail: null };
     return { tone: 'muted', text: 'Steady', detail: rows.some((r) => notable(r.lately) || notable(r.overall)) ? 'changes so far could be chance' : null };
 }
-const TONE = { accent: ACCENT, bad: BAD, good: GOOD, muted: MUTED };
+const TONE = { accent: ACCENT_TEXT, bad: BAD, good: GOOD, muted: MUTED };
 
 function ChangeBoard({ F, coverage, SC, labelOf, showWeak }) {
     const byTheme = new Map();
@@ -925,7 +956,7 @@ function ToolUsageCard({ U }) {
                 <>
                     <div className="mb-2 text-xs" style={{ color: MUTED }}>{U.tasks} task{U.tasks === 1 ? '' : 's'} with per-tool records · {U.timedTasks || 0} with tool timing</div>
                     <div className="overflow-x-auto">
-                        <table className="w-full text-left text-sm" style={{ minWidth: 560 }}>
+                        <table className="mtable w-full text-left text-sm min-w-[560px] phone:min-w-0">
                             <thead>
                                 <tr className="text-[0.66rem] uppercase tracking-wide" style={{ color: MUTED }}>
                                     <th className="pb-1 font-semibold">Tool</th>
@@ -941,11 +972,11 @@ function ToolUsageCard({ U }) {
                                 {list.map((t) => (
                                     <tr key={t.tool} className="border-t" style={{ borderColor: RULE }}>
                                         <td className="py-1.5 pr-2 font-mono text-xs">{t.tool}</td>
-                                        <td className="py-1.5 text-right tabular-nums">{t.calls}</td>
-                                        <td className="py-1.5 text-right tabular-nums">{t.tasks}</td>
-                                        <td className="py-1.5 text-right tabular-nums" style={{ color: t.failedShare >= 0.2 ? BAD : undefined }}>{pct(t.failedShare, 0)}</td>
-                                        <td className="py-1.5 text-right tabular-nums">{fmtShortSecs(t.perCall)}</td>
-                                        <td className="py-1.5 pl-3">
+                                        <td data-label="Calls" className="py-1.5 text-right tabular-nums">{t.calls}</td>
+                                        <td data-label="Tasks" className="py-1.5 text-right tabular-nums">{t.tasks}</td>
+                                        <td data-label="Failed" className="py-1.5 text-right tabular-nums" style={{ color: t.failedShare >= 0.2 ? BAD : undefined }}>{pct(t.failedShare, 0)}</td>
+                                        <td data-label="Per call" className="py-1.5 text-right tabular-nums">{fmtShortSecs(t.perCall)}</td>
+                                        <td data-label="Share of time" data-wide="" className="py-1.5 pl-3">
                                             {t.timeShare != null ? (
                                                 <div className="flex items-center gap-2">
                                                     <div className="h-1.5 flex-1 rounded-full" style={{ backgroundColor: 'var(--bg-hover)' }}>
@@ -955,7 +986,7 @@ function ToolUsageCard({ U }) {
                                                 </div>
                                             ) : <span style={{ color: MUTED }}>—</span>}
                                         </td>
-                                        <td className="py-1.5 pl-2">
+                                        <td data-label="Trend" data-wide="" data-empty={!t.trend || undefined} className="py-1.5 pl-2">
                                             {t.trend ? <Change value={t.trend.change} kind="relative" metric="toolWait" evidence={t.trend.evidence} small /> : <span className="text-xs" style={{ color: MUTED }}>needs 8 timed tasks</span>}
                                         </td>
                                     </tr>
@@ -988,7 +1019,7 @@ function feedItem(ev, labelOf) {
             if (t.f) bits.push(`${t.f} failed`);
             const tags = [];
             if (ev.newBest) tags.push(['new best', GOOD]);
-            if (t.rt) tags.push([t.fo === false ? 'memory not followed' : 'used memory', t.fo === false ? MUTED : ACCENT]);
+            if (t.rt) tags.push([t.fo === false ? 'memory not followed' : 'used memory', t.fo === false ? MUTED : ACCENT_TEXT]);
             if (t.rough) tags.push(['repeated failures', BAD]);
             return { icon: ActivityIcon, color: ACCENT, title: `${L(ev.theme)} task`, detail: t.title || '', meta: bits.join(' · '), tags };
         }
@@ -999,7 +1030,7 @@ function feedItem(ev, labelOf) {
             const c = ev.check || {};
             const acted = (c.considered || []).filter((x) => x.decision === 'act');
             if (!acted.length && !(c.judged || []).length) return null;   // quiet checks stay in the card's log
-            return { icon: FixIcon, color: '#f59e0b', title: 'Self-check', detail: [...(c.judged || []).map((j) => `verdict on ${j.label}: ${STATUS_TEXT[j.status] || j.status}`), ...acted.map((x) => `${x.label}: ${x.reason}`)].join(' · ') };
+            return { icon: FixIcon, color: OPEN, title: 'Self-check', detail: [...(c.judged || []).map((j) => `verdict on ${j.label}: ${STATUS_TEXT[j.status] || j.status}`), ...acted.map((x) => `${x.label}: ${x.reason}`)].join(' · ') };
         }
         case 'self_correct': {
             const a = ev.action || {};
@@ -1011,7 +1042,7 @@ function feedItem(ev, labelOf) {
                 return { icon: a.status === 'rolled_back' ? RevertIcon : a.status === 'helped' ? SteadyIcon : FixIcon, color: col,
                     title: `Self-correction ${STATUS_TEXT[a.status] || a.status}`, detail: `${L(ev.theme)} · ${a.metricLabel || ''}` };
             }
-            return { icon: a.kind === 'revert' ? RevertIcon : FixIcon, color: '#f59e0b', title: `Self-correcting ${L(ev.theme)}`, detail: a.why || '',
+            return { icon: a.kind === 'revert' ? RevertIcon : FixIcon, color: OPEN, title: `Self-correcting ${L(ev.theme)}`, detail: a.why || '',
                 meta: a.kind === 'revert' ? `restored playbook${a.toVersion ? ` → v${a.toVersion}` : ''}` : 'playbook rewritten against the slow tasks' };
         }
         default: return null;
@@ -1065,7 +1096,7 @@ function ActivityFeed({ items, labelOf, now, live }) {
 function LiveBadge({ live }) {
     const on = live === 'live';
     const label = on ? 'Live' : live === 'connecting' ? 'Connecting' : 'Reconnecting';
-    const color = on ? GOOD : '#f59e0b';
+    const color = on ? GOOD : OPEN;
     return (
         <span className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[0.7rem] font-semibold uppercase tracking-wide"
             style={{ borderColor: `color-mix(in oklab, ${color} 40%, transparent)`, color }}>
@@ -1077,7 +1108,7 @@ function LiveBadge({ live }) {
 // ------------------------------------------------------- self-correction
 
 const STATUS_TEXT = { active: 'in progress', helped: 'helped', no_effect: 'had no clear effect', worse: 'made it worse', rolled_back: 'rolled back' };
-const STATUS_COLOR = { active: '#f59e0b', helped: GOOD, no_effect: MUTED, worse: BAD, rolled_back: BAD };
+const STATUS_COLOR = { active: OPEN, helped: GOOD, no_effect: MUTED, worse: BAD, rolled_back: BAD };
 
 // The playbook text before and after a correction.
 function PlaybookDiff({ a }) {
@@ -1085,7 +1116,7 @@ function PlaybookDiff({ a }) {
     if (!a.fromText && !a.toText) return null;
     return (
         <div className="mt-2">
-            <button type="button" onClick={() => setOpen((v) => !v)} className="text-xs font-medium hover:underline" style={{ color: ACCENT }} aria-expanded={open}>
+            <button type="button" onClick={() => setOpen((v) => !v)} className="text-xs font-medium hover:underline" style={{ color: ACCENT_TEXT }} aria-expanded={open}>
                 {open ? 'Hide' : 'Show'} what changed in the playbook{a.fromVersion != null ? ` (v${a.fromVersion} → v${a.toVersion})` : ''}
             </button>
             {open && (
@@ -1103,8 +1134,8 @@ function PlaybookDiff({ a }) {
 }
 
 const DECISION = {
-    act: { label: 'acted', color: '#f59e0b' },
-    wait: { label: 'waiting', color: ACCENT },
+    act: { label: 'acted', color: OPEN },
+    wait: { label: 'waiting', color: ACCENT_TEXT },
     skip: { label: 'not acted on', color: MUTED },
 };
 
@@ -1162,7 +1193,7 @@ function ChecksLog({ checks, now }) {
                 ))}
             </ul>
             {checks.length > 1 && (
-                <button type="button" onClick={() => setAll((v) => !v)} className="mt-1.5 text-xs hover:underline" style={{ color: ACCENT }}>
+                <button type="button" onClick={() => setAll((v) => !v)} className="mt-1.5 text-xs hover:underline" style={{ color: ACCENT_TEXT }}>
                     {all ? 'Show only the latest check' : `Show ${checks.length - 1} earlier check${checks.length === 2 ? '' : 's'}`}
                 </button>
             )}
@@ -1192,7 +1223,7 @@ function CorrectionTracker({ a, evalTasks, now }) {
                 <span className="text-sm"><b className="font-medium">{a.label}</b><span style={{ color: 'var(--text-secondary)' }}> · {a.metricLabel}</span></span>
                 <span className="text-[0.7rem] tabular-nums" style={{ color: MUTED }}>started {ago(a.t, now)}</span>
             </div>
-            <div className="mt-0.5 flex items-center gap-2 text-xs" style={{ color: '#f59e0b' }}>
+            <div className="mt-0.5 flex items-center gap-2 text-xs" style={{ color: OPEN }}>
                 <span className="ms-status-dot is-on" style={{ backgroundColor: '#f59e0b' }} />
                 {a.kind === 'revert' ? `Restored playbook v${a.toVersion != null ? a.toVersion : ''}${a.basis ? '' : ''}` : `Playbook rewritten (v${a.toVersion})`} — {a.why}
             </div>
@@ -1279,7 +1310,7 @@ function SelfCorrection({ data, now }) {
         const last = actions.find((a) => a.th === w.scope);
         if (last && now - Date.parse(last.t) < (SC.cooldownHours || 6) * 3600e3) return { text: `Last attempt ${STATUS_TEXT[last.status] || last.status} · next try after the cooldown`, color: MUTED };
         if (!w.actionable) return { text: `Watching · ${w.reason}`, color: MUTED };
-        return { text: 'Will act at the next check', color: ACCENT, on: true };
+        return { text: 'Will act at the next check', color: ACCENT_TEXT, on: true };
     };
     return (
         <Card title="Self-correction"
@@ -1289,7 +1320,7 @@ function SelfCorrection({ data, now }) {
             {/* Capped side by side: this card sets the row height, so unbounded it left Live activity mostly empty. */}
             <div className="min-h-0 flex-1 xl:overflow-y-auto xl:pr-1">
             <div className="mb-3 grid grid-cols-3 gap-2">
-                {[['Correcting', active.length, '#f59e0b'], ['Helped', helped, GOOD], ['Rolled back / worse', rolled, BAD]].map(([l, v, c]) => (
+                {[['Correcting', active.length, OPEN], ['Helped', helped, GOOD], ['Rolled back / worse', rolled, BAD]].map(([l, v, c]) => (
                     <div key={l} className="rounded-md border px-2.5 py-2" style={{ borderColor: RULE }}>
                         <div className="text-[0.65rem] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>{l}</div>
                         <div className="text-lg font-semibold tabular-nums" style={{ color: v ? c : 'var(--text-primary)' }}><Counter value={v} /></div>
@@ -1396,12 +1427,12 @@ function RepeatTasksCard({ R, labelOf }) {
     return (
         <Card title="Doing the same kind of task again" hint={hint}>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                <div className="ms-box rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
                     <div className="text-xs" style={{ color: MUTED }}>Typical repeat ({R.tasks} task{R.tasks === 1 ? '' : 's'})</div>
                     <div className="mt-0.5 text-lg font-semibold tabular-nums" style={{ color: tone(R.medianRatio) }}>{ratioText(R.medianRatio)}</div>
                     <div className="text-xs" style={{ color: MUTED }}><b>{R.leaner}</b> leaner · <b>{R.same}</b> same · <b>{R.heavier}</b> heavier than the earlier task</div>
                 </div>
-                <div className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                <div className="ms-box rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
                     <div className="text-xs" style={{ color: MUTED }}>Is it getting better?</div>
                     {T ? (
                         <>
@@ -1414,7 +1445,7 @@ function RepeatTasksCard({ R, labelOf }) {
                         </>
                     ) : <div className="mt-0.5 text-xs" style={{ color: MUTED }}>needs 10+ repeat tasks</div>}
                 </div>
-                <div className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                <div className="ms-box rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
                     <div className="text-xs" style={{ color: MUTED }}>With memory vs without</div>
                     <div className="mt-0.5 text-sm tabular-nums">
                         <span style={{ color: tone(R.withMemory && R.withMemory.medianRatio) }}>{R.withMemory ? `${R.withMemory.medianRatio}×` : '—'}</span>
@@ -1437,7 +1468,7 @@ function RepeatTasksCard({ R, labelOf }) {
             )}
             {R.recent && R.recent.length > 0 && (
                 <div className="mt-3">
-                    <button type="button" className="text-xs hover:underline" style={{ color: ACCENT }} onClick={() => setOpen((v) => !v)}>
+                    <button type="button" className="text-xs hover:underline" style={{ color: ACCENT_TEXT }} onClick={() => setOpen((v) => !v)}>
                         {open ? 'Hide' : 'Show'} recent repeats
                     </button>
                     {open && (
@@ -1479,7 +1510,7 @@ function ExperimentCard({ E }) {
             {E.overall && E.overall.length > 0 && (
                 <div className="mb-3 flex flex-wrap gap-2">
                     {E.overall.map((o) => (
-                        <div key={o.metric} className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                        <div key={o.metric} className="ms-box rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
                             <div className="text-xs" style={{ color: MUTED }}>{o.metricLabel}, with memory vs without</div>
                             <div className="mt-0.5 text-lg font-semibold tabular-nums"><Change value={o.change} kind="relative" metric={o.metric} /></div>
                             <div className="text-xs" style={{ color: MUTED }}>across {o.themes} kind{o.themes === 1 ? '' : 's'} of work, each against itself</div>
@@ -1491,7 +1522,7 @@ function ExperimentCard({ E }) {
                 {themes.map((t) => {
                     const v = VERDICT[t.verdict] || VERDICT.collecting;
                     return (
-                        <div key={t.theme} className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                        <div key={t.theme} className="ms-box rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
                             <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                                 <div className="text-sm font-medium">{t.label}</div>
                                 <div className="text-xs" style={{ color: v.color }}>
@@ -1532,7 +1563,7 @@ function KnowledgeCard({ K, Eff }) {
                     const e = effOf(k.theme);
                     const flagged = new Map((k.notable || []).map(n => [n.tool, n.kind]));
                     return (
-                        <div key={k.theme} className="rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
+                        <div key={k.theme} className="ms-box rounded-md border px-3 py-2" style={{ borderColor: RULE }}>
                             <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                                 <div className="text-sm font-medium">{k.label}</div>
                                 {k.recallMode === 'lean' && <span className="text-xs" style={{ color: BAD }}>playbook set aside · measured facts only</span>}
@@ -1594,6 +1625,7 @@ const RANGES = [['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days'], ['90d
 const RANGE_TEXT = { '24h': 'the last 24 hours', '7d': 'the last 7 days', '30d': 'the last 30 days', '90d': 'the last 90 days', '1y': 'the last year', all: 'all time' };
 
 export default function MemoryStats({ userId = null }) {
+    const phone = usePhone();
     const [data, setData] = React.useState(null);
     const [error, setError] = React.useState(null);
     const [loading, setLoading] = React.useState(true);
@@ -1721,7 +1753,16 @@ export default function MemoryStats({ userId = null }) {
     const corrTracked = (data.tasks || []).filter((t) => typeof t.cor === 'boolean');
     const corrRate = corrTracked.length ? corrTracked.filter((t) => t.cor).length / corrTracked.length : null;
 
-    const scopeSelect = (
+    const scopeSelect = phone ? (
+        <label className="mchip mchip--select" data-active={scope !== 'all'}>
+            <span>{scope === 'all' ? 'All themes' : labelOf.get(scope) || scope}</span>
+            <DownIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+            <select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Theme">
+                <option value="all">All themes</option>
+                {themes.map((t) => <option key={t.theme} value={t.theme}>{t.label}</option>)}
+            </select>
+        </label>
+    ) : (
         <select value={scope} onChange={(e) => setScope(e.target.value)} className="rounded-md border px-2 py-1 text-xs"
             style={{ borderColor: RULE, backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)' }} aria-label="Theme">
             <option value="all">All themes</option>
@@ -1730,12 +1771,12 @@ export default function MemoryStats({ userId = null }) {
     );
 
     return (
-        <div className={`ms-root min-h-0 flex-1 space-y-4 overflow-y-auto pb-6 pr-1 ${switching ? 'is-switching' : ''}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className={`ms-root min-h-0 flex-1 space-y-4 overflow-y-auto pb-6 pr-1 phone:space-y-3 phone:overflow-visible phone:pr-0 ${switching ? 'is-switching' : ''}`}>
+            <div className="ms-top flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                     <LiveBadge live={live} />
                     <span className="text-xs tabular-nums" style={{ color: MUTED }}>
-                        {updatedAt ? `updated ${ago(updatedAt, now)}` : ''}{live !== 'live' ? ' · refreshing every 30 s' : ''}
+                        {updatedAt ? `updated ${ago(updatedAt, now)}` : ''}<span className="phone:hidden">{live !== 'live' ? ' · refreshing every 30 s' : ''}</span>
                     </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5">
@@ -1765,7 +1806,7 @@ export default function MemoryStats({ userId = null }) {
                 <Tile label="Answers you corrected" value={pct(corrRate, 0)} num={corrRate} format={(v) => pct(v, 0)}
                     sub={corrTracked.length ? `${corrTracked.filter((t) => t.cor).length} of ${corrTracked.length} tracked tasks` : 'tracked from today on: a "that\'s wrong / I said…" reply counts against the answer'} />
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 ms-pair">
+            <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
                 <Tile label={range === 'all' ? 'Tasks learned from' : 'Tasks in range'} value={L.tasks || 0} num={L.tasks || 0} format={(v) => String(Math.round(v))} lowerIsBetter={false}
                     sub={`across ${themes.length} theme${themes.length === 1 ? '' : 's'}${data.since ? ` since ${shortDate(data.since)}` : ''}`} />
                 <Tile label="Memory recalled" value={pct(L.recallRate)} num={L.recallRate} format={(v) => pct(v)} lowerIsBetter={false} sub={`${L.recalled || 0} tasks started from a theme memory`} />
@@ -1889,7 +1930,7 @@ export default function MemoryStats({ userId = null }) {
                             </div>
                         </div>
                         <div className="overflow-x-auto">
-                            <table className="w-full text-sm" style={{ minWidth: 620 }}>
+                            <table className="mtable mtable--pairs w-full text-sm min-w-[620px] phone:min-w-0">
                                 <thead>
                                     <tr className="text-left text-[0.68rem] uppercase tracking-wide" style={{ color: MUTED }}>
                                         <th className="py-1.5 pr-3 font-semibold">Update</th>
@@ -1914,9 +1955,9 @@ export default function MemoryStats({ userId = null }) {
                                                 </span>
                                             </td>
                                             <td className="py-1.5 pr-3 text-xs" style={{ color: MUTED }}>{shortDate(e.t)}</td>
-                                            <td className="py-1.5 pr-3 text-right tabular-nums">{e.seconds ? `${fmtSecs(e.seconds.from)} → ${fmtSecs(e.seconds.to)}` : '—'}</td>
+                                            <td data-label="Time" className="py-1.5 pr-3 text-right tabular-nums">{e.seconds ? `${fmtSecs(e.seconds.from)} → ${fmtSecs(e.seconds.to)}` : '—'}</td>
                                             <td className="py-1.5 pr-3">{e.seconds ? <Change value={e.seconds.change} metric="seconds" evidence={e.seconds.evidence} small /> : null}</td>
-                                            <td className="py-1.5 pr-3 text-right tabular-nums">{e.callsChange ? `${n1(e.callsChange.from)} → ${n1(e.callsChange.to)}` : '—'}</td>
+                                            <td data-label="Calls" className="py-1.5 pr-3 text-right tabular-nums">{e.callsChange ? `${n1(e.callsChange.from)} → ${n1(e.callsChange.to)}` : '—'}</td>
                                             <td className="py-1.5">{e.callsChange ? <Change value={e.callsChange.change} metric="calls" evidence={e.callsChange.evidence} small /> : null}</td>
                                         </tr>
                                     ))}
@@ -1930,7 +1971,7 @@ export default function MemoryStats({ userId = null }) {
             {/* Per theme */}
             <Card title="By theme" hint="Trends compare a theme's earliest and latest third of tasks in the range (median). Green or red only when the difference is probably real; grey with a ? could be chance. The line is the rolling median of the same tasks. Trends use the theme's current model only. Follow rate = recalled tasks that used the approach of a similar past task.">
                 <div className="overflow-x-auto">
-                    <table className="w-full text-sm" style={{ minWidth: 900 }}>
+                    <table className="mtable w-full text-sm min-w-[900px] phone:min-w-0">
                         <thead>
                             <tr className="text-left text-[0.68rem] uppercase tracking-wide" style={{ color: MUTED }}>
                                 <th className="py-1.5 pr-3 font-semibold">Theme</th>
@@ -1950,21 +1991,21 @@ export default function MemoryStats({ userId = null }) {
                                 <tr key={t.theme} className="border-t" style={{ borderColor: RULE }}>
                                     <td className="py-2 pr-3 font-medium">
                                         <button type="button" className="text-left hover:underline" onClick={() => setScope(t.theme)} title="Show this theme in the charts">{t.label}</button>
-                                        {!t.enabled && <span className="ml-1.5 text-xs" style={{ color: '#f59e0b' }}>paused</span>}
+                                        {!t.enabled && <span className="ml-1.5 text-xs" style={{ color: OPEN }}>paused</span>}
                                     </td>
-                                    <td className="py-2 pr-3 text-right tabular-nums">{t.lifetimeTasks}</td>
-                                    <td className="py-2 pr-3 text-right tabular-nums">{fmtSecs(t.logged && t.logged.medianSeconds)}</td>
-                                    <td className="py-2 pr-3" title={t.secondsTrend ? `${fmtSecs(t.secondsTrend.from)} → ${fmtSecs(t.secondsTrend.to)} (${t.secondsTrend.nFrom} vs ${t.secondsTrend.nTo} tasks, ${EVIDENCE[t.secondsTrend.evidence].label})` : ''}>
+                                    <td data-label="Tasks" className="py-2 pr-3 text-right tabular-nums">{t.lifetimeTasks}</td>
+                                    <td data-label="Typical time" className="py-2 pr-3 text-right tabular-nums">{fmtSecs(t.logged && t.logged.medianSeconds)}</td>
+                                    <td data-label="Time trend" data-wide="" data-empty={!t.secondsTrend || undefined} className="py-2 pr-3" title={t.secondsTrend ? `${fmtSecs(t.secondsTrend.from)} → ${fmtSecs(t.secondsTrend.to)} (${t.secondsTrend.nFrom} vs ${t.secondsTrend.nTo} tasks, ${EVIDENCE[t.secondsTrend.evidence].label})` : ''}>
                                         {t.secondsTrend ? <Change value={t.secondsTrend.change} metric="seconds" evidence={t.secondsTrend.evidence} small /> : <span className="text-xs" style={{ color: MUTED }}>too few</span>}
                                     </td>
-                                    <td className="py-2 pr-3 text-right tabular-nums">{n1(t.lifetimeAvgCalls)}</td>
-                                    <td className="py-2 pr-3" title={t.callsTrend ? `median ${n1(t.callsTrend.from)} → ${n1(t.callsTrend.to)} calls (${t.callsTrend.nFrom} vs ${t.callsTrend.nTo} tasks, ${EVIDENCE[t.callsTrend.evidence].label})` : ''}>
+                                    <td data-label="Calls" className="py-2 pr-3 text-right tabular-nums">{n1(t.lifetimeAvgCalls)}</td>
+                                    <td data-label="Calls trend" data-wide="" data-empty={!t.callsTrend || undefined} className="py-2 pr-3" title={t.callsTrend ? `median ${n1(t.callsTrend.from)} → ${n1(t.callsTrend.to)} calls (${t.callsTrend.nFrom} vs ${t.callsTrend.nTo} tasks, ${EVIDENCE[t.callsTrend.evidence].label})` : ''}>
                                         {t.callsTrend ? <Change value={t.callsTrend.change} metric="calls" evidence={t.callsTrend.evidence} small /> : <span className="text-xs" style={{ color: MUTED }}>too few</span>}
                                     </td>
-                                    <td className="py-2 pr-3"><Spark values={(t.seriesSeconds || []).map((p) => p.y)} label="response time" /></td>
-                                    <td className="py-2 pr-3 text-right tabular-nums">{t.recalled}</td>
-                                    <td className="py-2 pr-3 text-right tabular-nums">{pct(t.followRate)}</td>
-                                    <td className="py-2 text-right tabular-nums">v{t.playbookVersion}</td>
+                                    <td data-label="Over time" data-wide="" data-empty={(t.seriesSeconds || []).length < 2 || undefined} className="py-2 pr-3"><Spark values={(t.seriesSeconds || []).map((p) => p.y)} label="response time" /></td>
+                                    <td data-label="Recalled" className="py-2 pr-3 text-right tabular-nums">{t.recalled}</td>
+                                    <td data-label="Followed" className="py-2 pr-3 text-right tabular-nums">{pct(t.followRate)}</td>
+                                    <td data-label="Playbook" className="py-2 text-right tabular-nums">v{t.playbookVersion}</td>
                                 </tr>
                             ))}
                         </tbody>

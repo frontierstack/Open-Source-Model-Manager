@@ -9,6 +9,13 @@ module.exports = {
                      // MUI is removed.
     theme: {
         extend: {
+            // `@screen phone { … }` in CSS and `phone:` / `desk:` in class names.
+            // The same condition as PHONE_QUERY in src/components/shared/phone.js
+            // and breakpoints.up('md') in src/theme.js; keep the three in step.
+            screens: {
+                phone: { raw: '(max-width: 899.95px), (max-height: 500px) and (hover: none) and (pointer: coarse)' },
+                desk: { raw: '(min-width: 900px) and (min-height: 500.02px), (min-width: 900px) and (hover: hover), (min-width: 900px) and (pointer: fine)' },
+            },
             colors: {
                 primary: {
                     50: 'rgba(var(--primary-rgb), 0.05)',

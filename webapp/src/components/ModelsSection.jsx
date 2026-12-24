@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
+import React, { useContext, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
+
+// Phones show one section at a time: the id chosen with the tabs of
+// MyModelsPanel. Null on the desktop, where sections fold instead.
+export const PhoneSection = React.createContext(null);
 
 const STORAGE_KEY = 'modelsPageSections';
 
@@ -11,7 +15,9 @@ function readStored() {
 // so the page reads as one structured list; each remembers its open state.
 // `count` shows a small badge next to the title; the section is reachable from
 // the page header's jump links via the element id `models-section-<id>`.
-export default function ModelsSection({ id, icon: Icon, title, summary, count, actions, defaultOpen = true, onOpenChange, children }) {
+// `note` replaces `summary` on phones.
+export default function ModelsSection({ id, icon: Icon, title, summary, note, count, actions, defaultOpen = true, onOpenChange, children }) {
+    const phoneSection = useContext(PhoneSection);
     const [open, setOpen] = useState(() => {
         const stored = readStored();
         return typeof stored[id] === 'boolean' ? stored[id] : defaultOpen;
@@ -23,27 +29,36 @@ export default function ModelsSection({ id, icon: Icon, title, summary, count, a
             return next;
         });
     };
+    const visible = phoneSection ? phoneSection === id : open;
     // Animate open/close: the body stays mounted once it has been opened
     // and its height eases between 0 and auto via a grid-row transition.
-    const [mounted, setMounted] = useState(open);
-    const [shown, setShown] = useState(open);
+    const [mounted, setMounted] = useState(visible);
+    const [shown, setShown] = useState(visible);
     React.useEffect(() => {
-        if (open) {
+        if (visible) {
             setMounted(true);
             const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
             return () => cancelAnimationFrame(raf);
         }
         setShown(false);
         return undefined;
-    }, [open]);
+    }, [visible]);
     // Lets the owner stop polling for a section nobody is looking at.
-    React.useEffect(() => { onOpenChange?.(open); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+    React.useEffect(() => { onOpenChange?.(visible); }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
     React.useEffect(() => {
         // A jump link from the page header opens the section it points at.
         const onOpen = (e) => { if (e.detail === id) setOpen(true); };
         window.addEventListener('models-section-open', onOpen);
         return () => window.removeEventListener('models-section-open', onOpen);
     }, [id]);
+    if (phoneSection) {
+        return (
+            <section id={`models-section-${id}`} className="msec" aria-label={title} hidden={!visible}>
+                {(note || actions) && <div className="msec__head"><p>{note}</p>{actions}</div>}
+                {mounted && children}
+            </section>
+        );
+    }
     return (
         <section
             id={`models-section-${id}`}

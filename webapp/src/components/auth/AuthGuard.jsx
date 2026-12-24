@@ -29,12 +29,13 @@ export function AuthGuard({ children }) {
     if (loading) {
         return (
             <Box
+                className="auth"
                 sx={{
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    minHeight: { xs: '100dvh', md: '100vh' },
+                    minHeight: '100vh',
                     backgroundColor: 'background.default'
                 }}
             >

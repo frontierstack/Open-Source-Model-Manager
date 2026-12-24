@@ -1,4 +1,5 @@
 import React from 'react';
+import Button from '@mui/material/Button';
 import {
     BookMarked as MemoryIcon,
     Trash2 as DeleteIcon,
@@ -9,12 +10,15 @@ import {
     Play as PlayIcon,
     Plus as PlusIcon,
     ChevronLeft,
+    ChevronRight,
+    ArrowRight,
     History as HistoryIcon,
     FlaskConical as TestIcon,
 } from 'lucide-react';
-import useMediaQuery from '@mui/material/useMediaQuery';
 import MemoryStats from './MemoryStats';
-import useBackClose, { PHONE_QUERY } from './shared/useBackClose';
+import ask from './shared/ask';
+import { scrollToTop, usePhone } from './shared/phone';
+import useBackClose from './shared/useBackClose';
 
 // Memory tab — CORE MEMORY: one living memory per THEME of work (research,
 // coding, data analysis, documents, media, security analysis, automations).
@@ -57,10 +61,10 @@ function fmtSeconds(sec) {
 function Chip({ children, tone = 'muted', title }) {
     const tones = {
         muted: { backgroundColor: 'var(--bg-hover)', color: 'var(--text-tertiary)' },
-        accent: { backgroundColor: 'var(--accent-muted)', color: 'var(--accent-primary)' },
-        warn: { backgroundColor: '#f59e0b1a', color: '#f59e0b' },
-        success: { backgroundColor: '#10b9811a', color: '#10b981' },
-        danger: { backgroundColor: '#ef44441a', color: '#ef4444' },
+        accent: { backgroundColor: 'var(--accent-muted)', color: 'var(--t-accent, var(--accent-primary))' },
+        warn: { backgroundColor: '#f59e0b1a', color: 'var(--t-warn, #f59e0b)' },
+        success: { backgroundColor: '#10b9811a', color: 'var(--t-ok, #10b981)' },
+        danger: { backgroundColor: '#ef44441a', color: 'var(--t-bad, #ef4444)' },
         outline: { backgroundColor: 'transparent', color: 'var(--text-tertiary)', boxShadow: 'inset 0 0 0 1px var(--border-primary)' },
     };
     return (
@@ -75,9 +79,9 @@ const SOURCE_TONE = { auto: 'muted', refined: 'outline', model: 'success', user:
 
 function Section({ title, hint, children, right }) {
     return (
-        <div className="mt-4">
-            <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <div className="text-[0.72rem] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>{title}</div>
+        <div className="mt-4 phone:mt-6">
+            <div className="mb-1.5 flex items-baseline justify-between gap-2 phone:mb-0.5">
+                <div className="text-[0.72rem] font-semibold uppercase tracking-wide text-[color:var(--text-tertiary)] phone:text-[15px] phone:text-[color:var(--text-primary)]">{title}</div>
                 {right}
             </div>
             {hint && <div className="mb-2 text-xs" style={{ color: 'var(--text-tertiary)' }}>{hint}</div>}
@@ -103,8 +107,89 @@ function renderSteps(steps) {
     }).join(' → ');
 }
 
+// Answer of the recall test: which memory a question would bring back.
+function RecallResult({ result }) {
+    if (result.error) return <span style={{ color: 'var(--t-bad, #ef4444)' }}>{result.error}</span>;
+    const { theme, label, recalled } = result;
+    return (
+        <>
+            {!theme
+                ? <span>No theme matches this ask{recalled ? '.' : ' — nothing would be recalled.'} </span>
+                : <span>Theme: <b>{label}</b>. </span>}
+            {recalled && recalled.theme
+                ? <span>The {recalled.label} core memory would be recalled ({recalled.runs} task{recalled.runs === 1 ? '' : 's'}, ~{recalled.tokens} tokens).</span>
+                : theme && !recalled
+                    ? <span>That theme has no memory yet, and no past task is similar enough, so nothing would be injected.</span>
+                    : recalled
+                        ? <span>Only similar past tasks would be recalled (~{recalled.tokens} tokens).</span>
+                        : null}
+            {recalled?.similar?.length ? (
+                <div className="mt-1.5">
+                    <div className="mb-1 text-[0.66rem] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>Similar past tasks</div>
+                    <ul className="space-y-1">
+                        {recalled.similar.map((m, i) => (
+                            <li key={i} className="flex items-baseline gap-1.5">
+                                <Chip tone="accent" title="Similarity to this ask">{`${Math.round(m.score * 100)}%`}</Chip>
+                                <span className="min-w-0 flex-1 truncate" title={m.task}>{m.task}</span>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            ) : recalled ? (
+                <div className="mt-1" style={{ color: 'var(--text-tertiary)' }}>No past task is similar enough to add.</div>
+            ) : null}
+        </>
+    );
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// Phone: a theme opens on its own page.
+function PhoneThemes({ rows, onOpen }) {
+    const list = (part) => (
+        <ul className="mlist">
+            {part.map((r) => {
+                const s = r.rec?.stats;
+                return (
+                    <li key={r.key}>
+                        <button type="button" onClick={() => onOpen(r.key)}>
+                            <span className="mlist__text">
+                                <span className="mlist__name">{r.theme.label}</span>
+                                {r.rec && (
+                                    <span className="mlist__facts">
+                                        <span>{plural(s?.runs || 0, 'task')}</span>
+                                        {s?.bestCalls != null && <span>best {plural(s.bestCalls, 'call')}</span>}
+                                        <span>{relativeTime(s?.lastRunAt || r.rec.updatedAt)}</span>
+                                        {r.rec.enabled === false && <span data-tone="warn">paused</span>}
+                                        {r.ownerName && <span>{r.ownerName}</span>}
+                                    </span>
+                                )}
+                                <span className="mlist__one">{r.rec?.playbook || r.theme.description}</span>
+                            </span>
+                            <ChevronRight size={18} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                    </li>
+                );
+            })}
+        </ul>
+    );
+    const started = rows.filter((r) => r.rec);
+    const fresh = rows.filter((r) => !r.rec);
+    return (
+        <>
+            {started.length > 0 && list(started)}
+            {fresh.length > 0 && (
+                <>
+                    {started.length > 0 && <h2 className="mhead">Not started</h2>}
+                    {list(fresh)}
+                </>
+            )}
+        </>
+    );
+}
+
 export default function MemoryPanel() {
-    const isPhone = useMediaQuery(PHONE_QUERY);
+    const isPhone = usePhone();
     const [memories, setMemories] = React.useState([]);
     const [themes, setThemes] = React.useState([]);
     const [isAdmin, setIsAdmin] = React.useState(false);
@@ -253,7 +338,7 @@ export default function MemoryPanel() {
 
     const resetTheme = async () => {
         if (!selected?.rec) return;
-        if (!window.confirm(`Reset the ${selected.theme.label} core memory? Its tasks, playbook, lessons and your guidance are removed. This cannot be undone.`)) return;
+        if (!await ask(`Reset the ${selected.theme.label} core memory? Its tasks, playbook, lessons and your guidance are removed. This cannot be undone.`, 'Reset')) return;
         try {
             await jsonFetch(`/api/memories/${selected.rec.id}`, { method: 'DELETE' });
             await loadMemories({ silent: true });
@@ -262,7 +347,7 @@ export default function MemoryPanel() {
     };
 
     const clearAll = async () => {
-        if (!window.confirm('Clear ALL of your core memories? This cannot be undone.')) return;
+        if (!await ask('Clear ALL of your core memories? This cannot be undone.', 'Clear all')) return;
         try {
             await jsonFetch('/api/memories', { method: 'DELETE' });
             setSelectedKey(null);
@@ -282,15 +367,212 @@ export default function MemoryPanel() {
     const refreshAll = () => { loadMemories(); setStatsKey((k) => k + 1); };
     const showDetail = isPhone && view !== 'stats' && !!selected;
     useBackClose(showDetail, () => setSelectedKey(null));
-    React.useEffect(() => { if (showDetail) window.scrollTo(0, 0); }, [showDetail]);
+    React.useEffect(() => { if (showDetail) scrollToTop(); }, [showDetail]);
 
     const ownCount = rows.filter((r) => !r.ownerName && r.rec).length;
     const rec = selected?.rec || null;
     const stats = rec?.stats || null;
     const notesDirty = (notes || '') !== (rec?.notes || '');
 
+    // One theme: its own page on phones, the right half of the desktop.
+    const detail = !selected ? (
+        <div className="flex h-full flex-col items-center justify-center gap-2 text-sm" style={{ color: 'var(--text-tertiary)' }}>
+            <div>Select a theme to see its core memory.</div>
+            <div className="text-xs" style={{ maxWidth: '48ch', textAlign: 'center' }}>
+                A theme starts once the model completes a task of that kind. You can add guidance to a theme before that.
+            </div>
+        </div>
+    ) : (
+        <>
+            <div className="flex items-start justify-between gap-3 phone:block">
+                <div className="min-w-0">
+                    <div className="text-[1rem] font-semibold tracking-tight phone:text-[17px]">{selected.theme.label}</div>
+                    <div className="mt-0.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                        {selected.theme.description}
+                        {selected.ownerName ? ` · ${selected.ownerName}` : ''}
+                    </div>
+                </div>
+                {rec && (
+                    <div className="flex shrink-0 items-center gap-1.5 phone:mt-3 phone:gap-2">
+                        <button type="button" onClick={togglePaused} title={rec.enabled === false ? 'Resume: recall this memory again' : 'Pause: keep it, but stop recalling it'} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-medium transition phone:h-8 phone:gap-1.5 phone:px-3 phone:py-0 phone:text-[13.5px]" style={{ color: 'var(--text-secondary)', border: '1px solid var(--border-primary)' }}>
+                            {rec.enabled === false ? <PlayIcon size={14} /> : <PauseIcon size={14} />}
+                            {rec.enabled === false ? 'Resume' : 'Pause'}
+                        </button>
+                        <button type="button" onClick={resetTheme} title="Reset this core memory" className="rounded-lg p-2 transition phone:inline-flex phone:h-8 phone:items-center phone:gap-1.5 phone:px-3 phone:py-0 phone:text-[13.5px] phone:font-medium" style={{ color: 'var(--t-bad, #ef4444)', border: '1px solid #ef444455' }}>
+                            <DeleteIcon size={isPhone ? 14 : 16} />{isPhone && ' Reset'}
+                        </button>
+                    </div>
+                )}
+            </div>
+
+            {stats && (
+                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <Stat label="Tasks" value={stats.runs} sub={stats.runs ? `${stats.converged} converged${stats.failedRuns ? `, ${stats.failedRuns} not` : ''}` : 'none yet'} />
+                    <Stat label="Best run" value={stats.bestCalls != null ? `${stats.bestCalls} call${stats.bestCalls === 1 ? '' : 's'}` : '—'} sub={rec.bestApproach?.seconds != null ? fmtSeconds(rec.bestApproach.seconds) : ''} />
+                    <Stat label="Average" value={stats.runs ? `${(stats.totalCalls / stats.runs).toFixed(1)} calls` : '—'} sub={stats.runs && stats.totalSeconds ? `${fmtSeconds(stats.totalSeconds / stats.runs)} per task` : ''} />
+                    <Stat label="Recalled" value={stats.recalled} sub={stats.recalled ? `followed ${stats.followed}×` : 'not yet'} />
+                </div>
+            )}
+
+            <Section
+                title="Playbook"
+                hint={rec?.playbook
+                    ? `Version ${rec.playbookVersion}, rewritten by the model ${relativeTime(rec.playbookUpdatedAt)} from ${stats?.runs || 0} task${(stats?.runs || 0) === 1 ? '' : 's'}. It changes as more tasks land.`
+                    : (rec ? 'The model writes this after its second task of this kind; until then the lessons below and similar past tasks are what it recalls.' : 'Nothing yet — the playbook appears after the first task of this kind.')}
+                right={rec?.playbookHistory?.length ? (
+                    <button type="button" onClick={() => setShowHistory((v) => !v)} className="inline-flex items-center gap-1 text-[0.7rem]" style={{ color: 'var(--t-accent, var(--accent-primary))' }}>
+                        <HistoryIcon size={12} /> {showHistory ? 'Hide' : 'Show'} {rec.playbookHistory.length} earlier version{rec.playbookHistory.length === 1 ? '' : 's'}
+                    </button>
+                ) : null}
+            >
+                {rec?.playbook && (
+                    <div className="whitespace-pre-wrap rounded-md border px-3 py-2.5 text-sm leading-relaxed" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-primary)' }}>
+                        {rec.playbook}
+                    </div>
+                )}
+                {showHistory && rec?.playbookHistory?.slice().reverse().map((h) => (
+                    <div key={`${h.version}-${h.at}`} className="mt-2 rounded-md border px-3 py-2 text-xs leading-relaxed" style={{ borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}>
+                        <div className="mb-1 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>v{h.version} · after {h.runs} task{h.runs === 1 ? '' : 's'} · {relativeTime(h.at)}</div>
+                        {h.playbook}
+                    </div>
+                ))}
+            </Section>
+
+            {rec?.bestApproach?.steps?.length ? (
+                <Section title="Leanest run" hint={`For reference, not recalled: ${rec.bestApproach.calls} call${rec.bestApproach.calls === 1 ? '' : 's'}${rec.bestApproach.seconds != null ? `, ${fmtSeconds(rec.bestApproach.seconds)}` : ''} — “${rec.bestApproach.task}”. The leanest task of a theme is usually a trivial one, so the model is given the approaches of SIMILAR past tasks instead.`}>
+                    <div className="rounded-md border px-3 py-2 font-mono text-[0.74rem] leading-relaxed" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-primary)', color: 'var(--text-secondary)', wordBreak: 'break-word' }}>
+                        {renderSteps(rec.bestApproach.steps)}
+                    </div>
+                </Section>
+            ) : null}
+
+            <Section title="Lessons" hint="What to do next time. Observed lessons come from a failed step that a DIFFERENT tool then fixed (a plain retry that worked is not kept); the model and you can add your own.">
+                {rec?.lessons?.length ? (
+                    <ul className="space-y-1">
+                        {rec.lessons.slice().reverse().map((l, i) => (
+                            <li key={`${l.at}-${i}`} className="flex items-start gap-2 text-sm leading-relaxed">
+                                <Chip tone={SOURCE_TONE[l.source] || 'muted'}>{SOURCE_LABEL[l.source] || 'observed'}</Chip>
+                                <span className="min-w-0 flex-1">{l.text}{l.hits > 1 ? <span className="ml-1 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>×{l.hits}</span> : null}</span>
+                            </li>
+                        ))}
+                    </ul>
+                ) : <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>No lessons yet.</div>}
+                <div className="mt-2 flex gap-1.5">
+                    <input
+                        value={newLesson}
+                        onChange={(e) => setNewLesson(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') addLesson(); }}
+                        placeholder={isPhone ? 'Add a lesson' : 'Add a lesson, e.g. “Check the primary source before summarising a news item.”'}
+                        aria-label="New lesson"
+                        className="min-w-0 flex-1 rounded-md border px-2.5 py-1.5 text-sm outline-none phone:h-[42px] phone:rounded-xl phone:px-3 phone:py-0 phone:text-[16px]"
+                        style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-primary)', color: 'var(--text-primary)' }}
+                    />
+                    <button type="button" onClick={addLesson} disabled={addingLesson || !newLesson.trim()} className="inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-50 phone:h-[42px] phone:rounded-xl phone:px-4" style={{ color: 'var(--text-secondary)', border: '1px solid var(--border-primary)' }}>
+                        <PlusIcon size={14} /> Add
+                    </button>
+                </div>
+            </Section>
+
+            {rec?.avoid?.length ? (
+                <Section title="Avoid" hint="Approaches already tried that did not work. A page's own errors (404, refused, timeout) are not kept — they say nothing about the approach.">
+                    <ul className="space-y-1">
+                        {rec.avoid.slice().reverse().map((a, i) => (
+                            <li key={`${a.at}-${i}`} className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>• {a.text}{a.count > 1 ? <span className="ml-1 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>×{a.count}</span> : null}</li>
+                        ))}
+                    </ul>
+                </Section>
+            ) : null}
+
+            <Section title="Your guidance" hint="Standing guidance for how this kind of work should be done for you. Recalled with this theme on every task of this kind.">
+                <textarea
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    rows={3}
+                    placeholder={`e.g. “Prefer primary sources and cite them; give me a short summary first, details after.”`}
+                    className="w-full resize-y rounded-md border px-3 py-2 text-sm leading-relaxed outline-none phone:rounded-xl phone:text-[16px]"
+                    style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-primary)', color: 'var(--text-primary)' }}
+                />
+                <div className="mt-2 flex items-center">
+                    <button
+                        type="button" disabled={savingNotes || !notesDirty} onClick={saveNotes}
+                        className="ml-auto inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-sm font-medium disabled:opacity-50 phone:h-10 phone:rounded-[10px] phone:py-0"
+                        style={{ backgroundColor: 'var(--accent-primary)', color: '#fff' }}
+                    >
+                        {savingNotes ? <SpinnerIcon size={15} className="animate-spin" /> : <SaveIcon size={15} />}
+                        {savingNotes ? 'Saving…' : 'Save guidance'}
+                    </button>
+                </div>
+            </Section>
+
+            {rec?.episodes?.length ? (
+                <Section title="Recent tasks" hint="The most recent tasks that fed this memory.">
+                    <ul className="space-y-1.5">
+                        {rec.episodes.slice().reverse().map((e, i) => (
+                            <li key={`${e.at}-${i}`} className="rounded-md border px-3 py-2" style={{ borderColor: 'var(--border-primary)' }}>
+                                <div className="flex items-baseline gap-2">
+                                    <div className="min-w-0 flex-1 truncate text-sm" title={e.task}>{e.task}</div>
+                                    <span className="shrink-0 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>{relativeTime(e.at)}</span>
+                                </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-1">
+                                    <Chip>{`${e.calls} call${e.calls === 1 ? '' : 's'}`}</Chip>
+                                    {e.seconds != null && <Chip>{fmtSeconds(e.seconds)}</Chip>}
+                                    {e.failed ? <Chip tone="warn">{`${e.failed} failed`}</Chip> : null}
+                                    {e.converged === false && <Chip tone="danger">did not converge</Chip>}
+                                    {e.provisional && <Chip tone="outline">in progress</Chip>}
+                                </div>
+                                {e.approach && <div className="mt-1 font-mono text-[0.7rem] leading-relaxed" style={{ color: 'var(--text-tertiary)', wordBreak: 'break-word' }}>{e.approach}</div>}
+                            </li>
+                        ))}
+                    </ul>
+                </Section>
+            ) : null}
+
+            <Section
+                title={`Past tasks archive${archive.key === selected.key && archive.total ? ` · ${archive.total}` : ''}`}
+                hint="Every finished task of this kind, kept beyond the recent few above. When a new ask is close to one of these, the one or two most similar are recalled with this memory."
+            >
+                {archive.key !== selected.key || (archive.loading && !archive.episodes.length) ? (
+                    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-tertiary)' }}>
+                        <SpinnerIcon size={13} className="animate-spin" /> Loading…
+                    </div>
+                ) : archive.error ? (
+                    <div className="text-xs" style={{ color: 'var(--t-bad, #ef4444)' }}>{archive.error}</div>
+                ) : !archive.episodes.length ? (
+                    <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>No archived tasks yet — tasks that finish cleanly are added here.</div>
+                ) : (
+                    <>
+                        <ul className="space-y-1.5">
+                            {(archiveAll ? archive.episodes : archive.episodes.slice(0, 8)).map((e) => (
+                                <li key={e.id} className="rounded-md border px-3 py-2" style={{ borderColor: 'var(--border-primary)' }}>
+                                    <div className="flex items-baseline gap-2">
+                                        <div className="min-w-0 flex-1 truncate text-sm" title={e.task}>{e.task}</div>
+                                        <span className="shrink-0 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>{relativeTime(e.at)}</span>
+                                    </div>
+                                    <div className="mt-1 flex flex-wrap items-center gap-1">
+                                        {e.calls != null && <Chip>{`${e.calls} call${e.calls === 1 ? '' : 's'}`}</Chip>}
+                                        {e.seconds ? <Chip>{fmtSeconds(e.seconds)}</Chip> : null}
+                                        {(e.tools || []).slice(0, 4).map((t) => <Chip key={t} tone="outline">{t}</Chip>)}
+                                    </div>
+                                    {e.approach && <div className="mt-1 font-mono text-[0.7rem] leading-relaxed" style={{ color: 'var(--text-tertiary)', wordBreak: 'break-word' }}>{e.approach}</div>}
+                                </li>
+                            ))}
+                        </ul>
+                        {archive.episodes.length > 8 && (
+                            <button
+                                type="button" onClick={() => setArchiveAll((v) => !v)}
+                                className="mt-2 text-xs font-medium" style={{ color: 'var(--t-accent, var(--accent-primary))' }}
+                            >
+                                {archiveAll ? 'Show fewer' : `Show all ${archive.episodes.length}`}
+                            </button>
+                        )}
+                    </>
+                )}
+            </Section>
+        </>
+    );
+
     return (
-        <div className="ms-touch flex flex-col" style={{ color: 'var(--text-primary)', ...(isPhone ? {} : { height: 'calc(100vh - 140px)', minHeight: '460px' }) }}>
+        <div className="flex flex-col" style={{ color: 'var(--text-primary)', ...(isPhone ? {} : { height: 'calc(100vh - 140px)', minHeight: '460px' }) }}>
             {/* Header */}
             {isPhone ? !showDetail && (
                 <div className="mmem__head">
@@ -299,7 +581,7 @@ export default function MemoryPanel() {
                             <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setView(k)}>{l}</button>
                         ))}
                     </div>
-                    <button type="button" className="mmem__icon" aria-label="Refresh" onClick={refreshAll}><RefreshIcon size={18} className={loading ? 'animate-spin' : ''} /></button>
+                    <button type="button" className="app-icon" aria-label="Refresh" onClick={refreshAll}><RefreshIcon size={18} strokeWidth={1.75} className={loading ? 'animate-spin' : ''} /></button>
                 </div>
             ) : (
             <div className="flex flex-col items-stretch gap-3 px-1 pb-4 sm:flex-row sm:items-center sm:justify-between">
@@ -350,15 +632,31 @@ export default function MemoryPanel() {
             )}
 
             {error && (
-                <div className="mb-3 rounded-md border px-3 py-2 text-sm" style={{ borderColor: '#ef444455', backgroundColor: '#ef44441a', color: '#ef4444' }}>
+                <div className="mb-3 rounded-md border px-3 py-2 text-sm" style={{ borderColor: '#ef444455', backgroundColor: '#ef44441a', color: 'var(--t-bad, #ef4444)' }}>
                     {error}
                 </div>
             )}
 
-            {view === 'stats' ? <MemoryStats key={statsKey} /> : (
+            {view === 'stats' ? <MemoryStats key={statsKey} /> : showDetail ? (
+                <div>
+                    <button type="button" className="mback" onClick={() => setSelectedKey(null)}><ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" /> All themes</button>
+                    {detail}
+                </div>
+            ) : isPhone ? (
+                <div>
+                    {loading ? <p className="mnone">Loading…</p> : <PhoneThemes rows={rows} onOpen={setSelectedKey} />}
+                    <h2 className="mhead">Which memory would a question recall?</h2>
+                    <form className="mfind" onSubmit={(e) => { e.preventDefault(); runTest(); }}>
+                        <input aria-label="Question" placeholder="Type a question" value={testText} onChange={(e) => setTestText(e.target.value)} />
+                        <button type="submit" className="mfind__go" aria-label="Test" disabled={testing || !testText.trim()}><ArrowRight size={17} strokeWidth={2} /></button>
+                    </form>
+                    {testResult && <div className="mnone mt-2.5"><RecallResult result={testResult} /></div>}
+                    {ownCount > 0 && <Button fullWidth variant="outlined" color="error" sx={{ mt: 3 }} onClick={clearAll}>Clear all core memories</Button>}
+                </div>
+            ) : (
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[340px_1fr]">
                 {/* Theme list */}
-                {!showDetail && <div className="flex min-h-0 flex-col rounded-lg border" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-secondary)' }}>
+                <div className="flex min-h-0 flex-col rounded-lg border" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-secondary)' }}>
                     <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
                         {loading ? (
                             <div className="flex items-center gap-2 p-3 text-sm" style={{ color: 'var(--text-tertiary)' }}>
@@ -427,243 +725,14 @@ export default function MemoryPanel() {
                                 {testing ? '…' : 'Test'}
                             </button>
                         </div>
-                        {testResult && (
-                            <div className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                                {testResult.error ? <span style={{ color: '#ef4444' }}>{testResult.error}</span>
-                                    : (
-                                        <>
-                                            {!testResult.theme
-                                                ? <span>No theme matches this ask{testResult.recalled ? '.' : ' — nothing would be recalled.'} </span>
-                                                : <span>Theme: <b>{testResult.label}</b>. </span>}
-                                            {testResult.recalled && testResult.recalled.theme
-                                                ? <span>The {testResult.recalled.label} core memory would be recalled ({testResult.recalled.runs} task{testResult.recalled.runs === 1 ? '' : 's'}, ~{testResult.recalled.tokens} tokens).</span>
-                                                : testResult.theme && !testResult.recalled
-                                                    ? <span>That theme has no memory yet, and no past task is similar enough, so nothing would be injected.</span>
-                                                    : testResult.recalled
-                                                        ? <span>Only similar past tasks would be recalled (~{testResult.recalled.tokens} tokens).</span>
-                                                        : null}
-                                            {testResult.recalled?.similar?.length ? (
-                                                <div className="mt-1.5">
-                                                    <div className="mb-1 text-[0.66rem] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-tertiary)' }}>Similar past tasks</div>
-                                                    <ul className="space-y-1">
-                                                        {testResult.recalled.similar.map((m, i) => (
-                                                            <li key={i} className="flex items-baseline gap-1.5">
-                                                                <Chip tone="accent" title="Similarity to this ask">{`${Math.round(m.score * 100)}%`}</Chip>
-                                                                <span className="min-w-0 flex-1 truncate" title={m.task}>{m.task}</span>
-                                                            </li>
-                                                        ))}
-                                                    </ul>
-                                                </div>
-                                            ) : testResult.recalled ? (
-                                                <div className="mt-1" style={{ color: 'var(--text-tertiary)' }}>No past task is similar enough to add.</div>
-                                            ) : null}
-                                        </>
-                                    )}
-                            </div>
-                        )}
+                        {testResult && <div className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}><RecallResult result={testResult} /></div>}
                     </div>
-                </div>}
-
-                {isPhone && !showDetail && ownCount > 0 && <button type="button" className="mmem__clear" onClick={clearAll}>Clear all core memories</button>}
+                </div>
 
                 {/* Detail */}
-                {isPhone && showDetail && <button type="button" className="mmem__back" onClick={() => setSelectedKey(null)}><ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" /> All themes</button>}
-                {(!isPhone || showDetail) && <div className="min-h-0 overflow-y-auto rounded-lg border p-4" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-secondary)' }}>
-                    {!selected ? (
-                        <div className="flex h-full flex-col items-center justify-center gap-2 text-sm" style={{ color: 'var(--text-tertiary)' }}>
-                            <div>Select a theme to see its core memory.</div>
-                            <div className="text-xs" style={{ maxWidth: '48ch', textAlign: 'center' }}>
-                                A theme starts once the model completes a task of that kind. You can add guidance to a theme before that.
-                            </div>
-                        </div>
-                    ) : (
-                        <>
-                            <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                    <div className="text-[1rem] font-semibold tracking-tight">{selected.theme.label}</div>
-                                    <div className="mt-0.5 text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                                        {selected.theme.description}
-                                        {selected.ownerName ? ` · ${selected.ownerName}` : ''}
-                                    </div>
-                                </div>
-                                {rec && (
-                                    <div className="flex shrink-0 items-center gap-1.5">
-                                        <button type="button" onClick={togglePaused} title={rec.enabled === false ? 'Resume: recall this memory again' : 'Pause: keep it, but stop recalling it'} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-2 text-xs font-medium transition" style={{ color: 'var(--text-secondary)', border: '1px solid var(--border-primary)' }}>
-                                            {rec.enabled === false ? <PlayIcon size={14} /> : <PauseIcon size={14} />}
-                                            {rec.enabled === false ? 'Resume' : 'Pause'}
-                                        </button>
-                                        <button type="button" onClick={resetTheme} title="Reset this core memory" className="rounded-lg p-2 transition" style={{ color: '#ef4444', border: '1px solid #ef444455' }}>
-                                            <DeleteIcon size={16} />
-                                        </button>
-                                    </div>
-                                )}
-                            </div>
-
-                            {stats && (
-                                <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                                    <Stat label="Tasks" value={stats.runs} sub={stats.runs ? `${stats.converged} converged${stats.failedRuns ? `, ${stats.failedRuns} not` : ''}` : 'none yet'} />
-                                    <Stat label="Best run" value={stats.bestCalls != null ? `${stats.bestCalls} call${stats.bestCalls === 1 ? '' : 's'}` : '—'} sub={rec.bestApproach?.seconds != null ? fmtSeconds(rec.bestApproach.seconds) : ''} />
-                                    <Stat label="Average" value={stats.runs ? `${(stats.totalCalls / stats.runs).toFixed(1)} calls` : '—'} sub={stats.runs && stats.totalSeconds ? `${fmtSeconds(stats.totalSeconds / stats.runs)} per task` : ''} />
-                                    <Stat label="Recalled" value={stats.recalled} sub={stats.recalled ? `followed ${stats.followed}×` : 'not yet'} />
-                                </div>
-                            )}
-
-                            <Section
-                                title="Playbook"
-                                hint={rec?.playbook
-                                    ? `Version ${rec.playbookVersion}, rewritten by the model ${relativeTime(rec.playbookUpdatedAt)} from ${stats?.runs || 0} task${(stats?.runs || 0) === 1 ? '' : 's'}. It changes as more tasks land.`
-                                    : (rec ? 'The model writes this after its second task of this kind; until then the lessons below and similar past tasks are what it recalls.' : 'Nothing yet — the playbook appears after the first task of this kind.')}
-                                right={rec?.playbookHistory?.length ? (
-                                    <button type="button" onClick={() => setShowHistory((v) => !v)} className="inline-flex items-center gap-1 text-[0.7rem]" style={{ color: 'var(--accent-primary)' }}>
-                                        <HistoryIcon size={12} /> {showHistory ? 'Hide' : 'Show'} {rec.playbookHistory.length} earlier version{rec.playbookHistory.length === 1 ? '' : 's'}
-                                    </button>
-                                ) : null}
-                            >
-                                {rec?.playbook && (
-                                    <div className="whitespace-pre-wrap rounded-md border px-3 py-2.5 text-sm leading-relaxed" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-primary)' }}>
-                                        {rec.playbook}
-                                    </div>
-                                )}
-                                {showHistory && rec?.playbookHistory?.slice().reverse().map((h) => (
-                                    <div key={`${h.version}-${h.at}`} className="mt-2 rounded-md border px-3 py-2 text-xs leading-relaxed" style={{ borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}>
-                                        <div className="mb-1 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>v{h.version} · after {h.runs} task{h.runs === 1 ? '' : 's'} · {relativeTime(h.at)}</div>
-                                        {h.playbook}
-                                    </div>
-                                ))}
-                            </Section>
-
-                            {rec?.bestApproach?.steps?.length ? (
-                                <Section title="Leanest run" hint={`For reference, not recalled: ${rec.bestApproach.calls} call${rec.bestApproach.calls === 1 ? '' : 's'}${rec.bestApproach.seconds != null ? `, ${fmtSeconds(rec.bestApproach.seconds)}` : ''} — “${rec.bestApproach.task}”. The leanest task of a theme is usually a trivial one, so the model is given the approaches of SIMILAR past tasks instead.`}>
-                                    <div className="rounded-md border px-3 py-2 font-mono text-[0.74rem] leading-relaxed" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-primary)', color: 'var(--text-secondary)', wordBreak: 'break-word' }}>
-                                        {renderSteps(rec.bestApproach.steps)}
-                                    </div>
-                                </Section>
-                            ) : null}
-
-                            <Section title="Lessons" hint="What to do next time. Observed lessons come from a failed step that a DIFFERENT tool then fixed (a plain retry that worked is not kept); the model and you can add your own.">
-                                {rec?.lessons?.length ? (
-                                    <ul className="space-y-1">
-                                        {rec.lessons.slice().reverse().map((l, i) => (
-                                            <li key={`${l.at}-${i}`} className="flex items-start gap-2 text-sm leading-relaxed">
-                                                <Chip tone={SOURCE_TONE[l.source] || 'muted'}>{SOURCE_LABEL[l.source] || 'observed'}</Chip>
-                                                <span className="min-w-0 flex-1">{l.text}{l.hits > 1 ? <span className="ml-1 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>×{l.hits}</span> : null}</span>
-                                            </li>
-                                        ))}
-                                    </ul>
-                                ) : <div className="text-sm" style={{ color: 'var(--text-tertiary)' }}>No lessons yet.</div>}
-                                <div className="mt-2 flex gap-1.5">
-                                    <input
-                                        value={newLesson}
-                                        onChange={(e) => setNewLesson(e.target.value)}
-                                        onKeyDown={(e) => { if (e.key === 'Enter') addLesson(); }}
-                                        placeholder="Add a lesson, e.g. “Check the primary source before summarising a news item.”"
-                                        className="min-w-0 flex-1 rounded-md border px-2.5 py-1.5 text-sm outline-none"
-                                        style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-primary)', color: 'var(--text-primary)' }}
-                                    />
-                                    <button type="button" onClick={addLesson} disabled={addingLesson || !newLesson.trim()} className="inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-50" style={{ color: 'var(--text-secondary)', border: '1px solid var(--border-primary)' }}>
-                                        <PlusIcon size={14} /> Add
-                                    </button>
-                                </div>
-                            </Section>
-
-                            {rec?.avoid?.length ? (
-                                <Section title="Avoid" hint="Approaches already tried that did not work. A page's own errors (404, refused, timeout) are not kept — they say nothing about the approach.">
-                                    <ul className="space-y-1">
-                                        {rec.avoid.slice().reverse().map((a, i) => (
-                                            <li key={`${a.at}-${i}`} className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>• {a.text}{a.count > 1 ? <span className="ml-1 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>×{a.count}</span> : null}</li>
-                                        ))}
-                                    </ul>
-                                </Section>
-                            ) : null}
-
-                            <Section title="Your guidance" hint="Standing guidance for how this kind of work should be done for you. Recalled with this theme on every task of this kind.">
-                                <textarea
-                                    value={notes}
-                                    onChange={(e) => setNotes(e.target.value)}
-                                    rows={3}
-                                    placeholder={`e.g. “Prefer primary sources and cite them; give me a short summary first, details after.”`}
-                                    className="w-full resize-y rounded-md border px-3 py-2 text-sm leading-relaxed outline-none"
-                                    style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border-primary)', color: 'var(--text-primary)' }}
-                                />
-                                <div className="mt-2 flex items-center">
-                                    <button
-                                        type="button" disabled={savingNotes || !notesDirty} onClick={saveNotes}
-                                        className="ml-auto inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-sm font-medium disabled:opacity-50"
-                                        style={{ backgroundColor: 'var(--accent-primary)', color: '#fff' }}
-                                    >
-                                        {savingNotes ? <SpinnerIcon size={15} className="animate-spin" /> : <SaveIcon size={15} />}
-                                        {savingNotes ? 'Saving…' : 'Save guidance'}
-                                    </button>
-                                </div>
-                            </Section>
-
-                            {rec?.episodes?.length ? (
-                                <Section title="Recent tasks" hint="The most recent tasks that fed this memory.">
-                                    <ul className="space-y-1.5">
-                                        {rec.episodes.slice().reverse().map((e, i) => (
-                                            <li key={`${e.at}-${i}`} className="rounded-md border px-3 py-2" style={{ borderColor: 'var(--border-primary)' }}>
-                                                <div className="flex items-baseline gap-2">
-                                                    <div className="min-w-0 flex-1 truncate text-sm" title={e.task}>{e.task}</div>
-                                                    <span className="shrink-0 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>{relativeTime(e.at)}</span>
-                                                </div>
-                                                <div className="mt-1 flex flex-wrap items-center gap-1">
-                                                    <Chip>{`${e.calls} call${e.calls === 1 ? '' : 's'}`}</Chip>
-                                                    {e.seconds != null && <Chip>{fmtSeconds(e.seconds)}</Chip>}
-                                                    {e.failed ? <Chip tone="warn">{`${e.failed} failed`}</Chip> : null}
-                                                    {e.converged === false && <Chip tone="danger">did not converge</Chip>}
-                                                    {e.provisional && <Chip tone="outline">in progress</Chip>}
-                                                </div>
-                                                {e.approach && <div className="mt-1 font-mono text-[0.7rem] leading-relaxed" style={{ color: 'var(--text-tertiary)', wordBreak: 'break-word' }}>{e.approach}</div>}
-                                            </li>
-                                        ))}
-                                    </ul>
-                                </Section>
-                            ) : null}
-
-                            <Section
-                                title={`Past tasks archive${archive.key === selected.key && archive.total ? ` · ${archive.total}` : ''}`}
-                                hint="Every finished task of this kind, kept beyond the recent few above. When a new ask is close to one of these, the one or two most similar are recalled with this memory."
-                            >
-                                {archive.key !== selected.key || (archive.loading && !archive.episodes.length) ? (
-                                    <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-tertiary)' }}>
-                                        <SpinnerIcon size={13} className="animate-spin" /> Loading…
-                                    </div>
-                                ) : archive.error ? (
-                                    <div className="text-xs" style={{ color: '#ef4444' }}>{archive.error}</div>
-                                ) : !archive.episodes.length ? (
-                                    <div className="text-xs" style={{ color: 'var(--text-tertiary)' }}>No archived tasks yet — tasks that finish cleanly are added here.</div>
-                                ) : (
-                                    <>
-                                        <ul className="space-y-1.5">
-                                            {(archiveAll ? archive.episodes : archive.episodes.slice(0, 8)).map((e) => (
-                                                <li key={e.id} className="rounded-md border px-3 py-2" style={{ borderColor: 'var(--border-primary)' }}>
-                                                    <div className="flex items-baseline gap-2">
-                                                        <div className="min-w-0 flex-1 truncate text-sm" title={e.task}>{e.task}</div>
-                                                        <span className="shrink-0 text-[0.66rem]" style={{ color: 'var(--text-tertiary)' }}>{relativeTime(e.at)}</span>
-                                                    </div>
-                                                    <div className="mt-1 flex flex-wrap items-center gap-1">
-                                                        {e.calls != null && <Chip>{`${e.calls} call${e.calls === 1 ? '' : 's'}`}</Chip>}
-                                                        {e.seconds ? <Chip>{fmtSeconds(e.seconds)}</Chip> : null}
-                                                        {(e.tools || []).slice(0, 4).map((t) => <Chip key={t} tone="outline">{t}</Chip>)}
-                                                    </div>
-                                                    {e.approach && <div className="mt-1 font-mono text-[0.7rem] leading-relaxed" style={{ color: 'var(--text-tertiary)', wordBreak: 'break-word' }}>{e.approach}</div>}
-                                                </li>
-                                            ))}
-                                        </ul>
-                                        {archive.episodes.length > 8 && (
-                                            <button
-                                                type="button" onClick={() => setArchiveAll((v) => !v)}
-                                                className="mt-2 text-xs font-medium" style={{ color: 'var(--accent-primary)' }}
-                                            >
-                                                {archiveAll ? 'Show fewer' : `Show all ${archive.episodes.length}`}
-                                            </button>
-                                        )}
-                                    </>
-                                )}
-                            </Section>
-                        </>
-                    )}
-                </div>}
+                <div className="min-h-0 overflow-y-auto rounded-lg border p-4" style={{ borderColor: 'var(--border-primary)', backgroundColor: 'var(--bg-secondary)' }}>
+                    {detail}
+                </div>
             </div>
             )}
         </div>

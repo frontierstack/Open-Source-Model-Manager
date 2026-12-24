@@ -7,7 +7,6 @@ import Chip from '@mui/material/Chip';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
-import DialogTitle from '@mui/material/DialogTitle';
 import FormControl from '@mui/material/FormControl';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Grid from '@mui/material/Grid';
@@ -25,11 +24,13 @@ import TableRow from '@mui/material/TableRow';
 import TextField from '@mui/material/TextField';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
-import { BookOpen as LucideBookOpen } from 'lucide-react';
+import { BookOpen as LucideBookOpen, ChevronDown as LucideChevronDown } from 'lucide-react';
 import { ContentCopyIcon, VisibilityOffIcon, VisibilityIcon, CheckCircleIcon, WarningIcon } from './Icons';
 import { compactTableSx } from './shared/tableSx';
 import { useKept } from './shared/useKept';
 import useBackClose from './shared/useBackClose';
+import DialogHead from './shared/DialogHead';
+import { scrollToTop } from './shared/phone';
 import { getApiCode } from './docs/apiCode';
 
 // Docs tab: section list, one open section, the API code builder and System reset.
@@ -138,7 +139,12 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
         [activeDocSection, baseUrl, apiBuilderEndpoint, apiBuilderLang, apiBuilderAuthType]
     );
 
-    useBackClose(isMobile && resetDialogOpen, () => setResetDialogOpen(false));
+    const closeReset = () => {
+        setResetDialogOpen(false);
+        setResetConfirmation('');
+        setResetChecked(false);
+    };
+    useBackClose(isMobile && resetDialogOpen, closeReset);
 
     const handleSystemReset = () => {
         if (!resetChecked || resetConfirmation !== 'RESET') {
@@ -160,9 +166,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
         })
         .then(data => {
             showSnackbar(data.message, 'success');
-            setResetDialogOpen(false);
-            setResetConfirmation('');
-            setResetChecked(false);
+            closeReset();
             fetchModels();
             fetchInstances();
         })
@@ -177,7 +181,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                 Apps, My Models). The accordions below
                 inherit theme via Phase 3 MUI overrides. */}
             <div
-                className="ms-pagehead flex items-center gap-3 rounded-xl border px-4 py-3"
+                className="flex items-center gap-3 rounded-xl border px-4 py-3 phone:hidden"
                 style={{
                     backgroundColor: 'var(--surface-primary)',
                     borderColor: 'var(--border-primary)',
@@ -201,10 +205,10 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
         <Box sx={{ display: 'flex', flexDirection: { xs: 'column', md: 'row' }, gap: 2.5, alignItems: 'flex-start' }}>
             {isMobile && (
                 <label className="mpick">
-                    <span>Section</span>
-                    <select value={activeDocSection} onChange={(e) => { setActiveDocSection(e.target.value); window.scrollTo(0, 0); }}>
+                    <select aria-label="Section" value={activeDocSection} onChange={(e) => { setActiveDocSection(e.target.value); scrollToTop(); }}>
                         {DOC_SECTIONS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
                     </select>
+                    <LucideChevronDown size={18} strokeWidth={1.75} aria-hidden="true" />
                 </label>
             )}
             {/* Left rail — section list. Sticky on desktop so the
@@ -247,8 +251,8 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
             <Box sx={{ flex: 1, minWidth: 0, width: '100%' }}>
             {/* Quick Start Guide */}
             {activeDocSection === 'quick-start' && (
-            <Box sx={docSectionSx}>
-                <Box sx={docSectionHeaderSx}>
+            <Box className="doc" sx={docSectionSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Quick Start</Typography>
@@ -257,26 +261,26 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                     </Box>
 
                 </Box>
-                <Box sx={docSectionBodySx}>
+                <Box className="doc__body" sx={docSectionBodySx}>
                     {/* Condensed 3-step flow */}
                     <Grid container spacing={2}>
                         <Grid item xs={12} md={4}>
-                            <Box sx={{ p: 2, bgcolor: 'var(--accent-muted)', borderRadius: 2, height: '100%', border: '1px solid var(--accent-muted)' }}>
+                            <Box className="doc__card" sx={{ p: 2, bgcolor: 'var(--accent-muted)', borderRadius: 2, height: '100%', border: '1px solid var(--accent-muted)' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
                                     <Box sx={{ width: 24, height: 24, borderRadius: '50%', bgcolor: 'var(--accent-primary)', color: 'var(--accent-ink, #fff)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>1</Box>
-                                    <Typography sx={{ fontWeight: 600, fontSize: '0.85rem' }}>Load Model</Typography>
+                                    <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem' }}>Load Model</Typography>
                                 </Box>
                                 <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                                     <strong style={{ color: 'var(--text-primary)' }}>Discover</strong> → Download → <strong style={{ color: 'var(--text-primary)' }}>My Models</strong> → Load
-                                    <span style={{ display: 'block', marginTop: 2, fontSize: '0.72rem' }}>Filter Discover by <em>Runs on</em> to see only models an installed engine can run; manage engines (on/off, upgrade, uninstall) under My Models → Inference engines.</span>
+                                    <Box component="span" sx={{ display: 'block', mt: '2px', fontSize: { xs: '13px', md: '0.72rem' } }}>Filter Discover by <em>Runs on</em> to see only models an installed engine can run; manage engines (on/off, upgrade, uninstall) under My Models → Inference engines.</Box>
                                 </Typography>
                             </Box>
                         </Grid>
                         <Grid item xs={12} md={4}>
-                            <Box sx={{ p: 2, bgcolor: 'var(--accent-muted)', borderRadius: 2, height: '100%', border: '1px solid var(--accent-muted)' }}>
+                            <Box className="doc__card" sx={{ p: 2, bgcolor: 'var(--accent-muted)', borderRadius: 2, height: '100%', border: '1px solid var(--accent-muted)' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
                                     <Box sx={{ width: 24, height: 24, borderRadius: '50%', bgcolor: 'var(--accent-primary)', color: 'var(--accent-ink, #fff)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>2</Box>
-                                    <Typography sx={{ fontWeight: 600, fontSize: '0.85rem' }}>Choose Interface</Typography>
+                                    <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem' }}>Choose Interface</Typography>
                                 </Box>
                                 <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                                     <strong style={{ color: 'var(--text-primary)' }}>AI Chat</strong> for web • <strong style={{ color: 'var(--text-primary)' }}>omp</strong> for terminal • <strong style={{ color: 'var(--text-primary)' }}>API</strong> for code
@@ -284,10 +288,10 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                             </Box>
                         </Grid>
                         <Grid item xs={12} md={4}>
-                            <Box sx={{ p: 2, bgcolor: 'rgba(34, 197, 94, 0.08)', borderRadius: 2, height: '100%', border: '1px solid rgba(34, 197, 94, 0.15)' }}>
+                            <Box className="doc__card" sx={{ p: 2, bgcolor: 'rgba(34, 197, 94, 0.08)', borderRadius: 2, height: '100%', border: '1px solid rgba(34, 197, 94, 0.15)' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
                                     <Box sx={{ width: 24, height: 24, borderRadius: '50%', bgcolor: 'var(--accent-primary)', color: 'var(--accent-ink, #fff)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>3</Box>
-                                    <Typography sx={{ fontWeight: 600, fontSize: '0.85rem' }}>Create API Key</Typography>
+                                    <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem' }}>Create API Key</Typography>
                                 </Box>
                                 <Typography variant="body2" sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                                     <strong style={{ color: 'var(--text-primary)' }}>API Keys</strong> tab → Create → Copy credentials
@@ -297,9 +301,9 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                     </Grid>
 
                     {/* Interface quick reference */}
-                    <Box sx={{ mt: 2.5, p: 2, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                    <Box className="doc__card" sx={{ mt: 2.5, p: 2, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
                         <TableContainer>
-                            <Table size="small" sx={compactTableSx}>
+                            <Table size="small" className="doc__table" sx={compactTableSx}>
                                 <TableHead>
                                     <TableRow>
                                         <TableCell sx={{ width: 100 }}>Interface</TableCell>
@@ -334,8 +338,8 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                     </Box>
 
                     {/* Core memory */}
-                    <Box sx={{ mt: 2, p: 1.75, bgcolor: 'rgba(56, 189, 248, 0.06)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.82rem', mb: 0.5 }}>It remembers and gets faster ✨</Typography>
+                    <Box className="doc__card" sx={{ mt: 2, p: 1.75, bgcolor: 'rgba(56, 189, 248, 0.06)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.82rem', mb: 0.5 }}>It remembers and gets faster ✨</Typography>
                         <Typography variant="body2" sx={{ fontSize: '0.78rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                             As you work (web <em>or</em> omp), the assistant keeps one living <strong style={{ color: 'var(--text-primary)' }}>core memory</strong> per kind of work — research, coding, security analysis, data analysis, documents, media, automations. Each finished task updates that theme&apos;s stats, proven approach and lessons, and from the second task on the model rewrites the theme&apos;s playbook. The next task of the same kind starts from it, so repeat work needs fewer tool calls. A plain question or greeting recalls nothing. Browse, pause, add your own guidance to, or reset a theme in the <strong style={{ color: 'var(--text-primary)' }}>Memory</strong> tab; turn it off with the <strong style={{ color: 'var(--text-primary)' }}>Core memory</strong> switch in the chat app&apos;s Settings. omp shares the same memory.
                         </Typography>
@@ -348,9 +352,9 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
             {/* API Builder */}
             {activeDocSection === 'api-builder' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>API Code Builder</Typography>
@@ -360,8 +364,8 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
 
                 </Box>
 
-                <Box sx={docSectionBodySx}>
-                    <Box sx={{ p: 2, bgcolor: 'var(--bg-tertiary)', border: '1px solid var(--border-secondary)', borderRadius: 2 }}>
+                <Box className="doc__body" sx={docSectionBodySx}>
+                    <Box className="doc__card" sx={{ p: 2, bgcolor: 'var(--bg-tertiary)', border: '1px solid var(--border-secondary)', borderRadius: 2 }}>
                         <Grid container spacing={2}>
                             <Grid item xs={12} md={6}>
                                 <FormControl fullWidth size="small">
@@ -625,7 +629,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                 </FormControl>
                             </Grid>
                         </Grid>
-                        <Box sx={{
+                        <Box className="doc__builder" sx={{
                             mt: 2,
                             bgcolor: 'var(--bg-primary)',
                             border: '1px solid var(--border-primary)',
@@ -634,7 +638,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                             position: 'relative',
                         }}>
                             {isMobile ? (
-                                <Button fullWidth variant="contained" startIcon={<ContentCopyIcon />} onClick={() => copyToClipboard(apiCode)} sx={{ mb: 1.5 }}>Copy code</Button>
+                                <Button size="small" variant="outlined" startIcon={<ContentCopyIcon />} onClick={() => copyToClipboard(apiCode)} sx={{ mb: 1.5 }}>Copy code</Button>
                             ) : <IconButton
                                 size="small"
                                 sx={{
@@ -649,16 +653,16 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                             >
                                 <ContentCopyIcon sx={{ fontSize: 16 }} />
                             </IconButton>}
-                            <pre style={{
-                                margin: 0,
+                            <Box component="pre" className="doc__code" sx={{
+                                m: 0,
                                 color: 'var(--accent-primary)',
                                 fontSize: '0.75rem',
                                 fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
                                 overflow: 'auto',
-                                paddingRight: isMobile ? 0 : 40,
+                                pr: '40px',
                             }}>
                                 {apiCode}
-                            </pre>
+                            </Box>
                         </Box>
                     </Box>
 
@@ -671,9 +675,9 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
             {/* omp setup */}
             {activeDocSection === 'omp-setup' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>omp setup</Typography>
@@ -683,8 +687,8 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
 
                 </Box>
 
-                <Box sx={docSectionBodySx}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                <Box className="doc__body" sx={docSectionBodySx}>
+                    <Box className="doc__card" sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                             <strong style={{ color: 'var(--text-primary)' }}>omp</strong> (oh-my-pi, <a href="https://omp.sh" target="_blank" rel="noopener" style={{ color: 'var(--accent-secondary)' }}>omp.sh</a>) is a third-party coding agent for the terminal — a fork of Pi with a native core, shipped as one self-contained binary. The bundled extension below registers this server as an OpenAI-compatible provider and exposes every enabled skill as an omp tool. It replaces the earlier Pi (pi.dev) integration; the old <code>/api/pi/*</code> links still work and now install omp.
                         </Typography>
@@ -733,10 +737,10 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                         const missingAgents = selectedKey && !(selectedKey.permissions || []).includes('agents');
                         return (
                             <>
-                                <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                                    <Typography sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>1. Pick a bearer-mode API key</Typography>
+                                <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                                    <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>1. Pick a bearer-mode API key</Typography>
                                     {bearerKeys.length === 0 ? (
-                                        <Box sx={{ p: 1.25, bgcolor: 'rgba(251, 191, 36, 0.08)', borderRadius: 1, border: '1px solid rgba(251,191,36,0.2)' }}>
+                                        <Box className="doc__note" sx={{ p: 1.25, bgcolor: 'rgba(251, 191, 36, 0.08)', borderRadius: 1, border: '1px solid rgba(251,191,36,0.2)' }}>
                                             <Typography sx={{ fontSize: '0.78rem', color: 'var(--warning)', mb: 0.5 }}>
                                                 No bearer-mode keys yet.
                                             </Typography>
@@ -750,6 +754,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                                 <FormControl size="small" sx={{ flex: 1 }}>
                                                     <InputLabel sx={{ fontSize: '0.8rem' }}>Bearer key</InputLabel>
                                                     <Select
+                                                        displayEmpty={isMobile}
                                                         value={piSelectedKeyId}
                                                         label="Bearer key"
                                                         onChange={(e) => setPiSelectedKeyId(e.target.value)}
@@ -784,9 +789,9 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                     )}
                                 </Box>
 
-                                <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                                <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
                                     <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}>
-                                        <Typography sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>2. One-liner install (curl | bash)</Typography>
+                                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>2. One-liner install (curl | bash)</Typography>
                                         {selectedKey && (
                                             <Tooltip title="Copy full command (with cleartext key)">
                                                 <IconButton size="small" onClick={() => copyToClipboard(cmdFull)}>
@@ -795,7 +800,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                             </Tooltip>
                                         )}
                                     </Box>
-                                    <Box sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.72rem', whiteSpace: 'pre-wrap' }}>
+                                    <Box className="doc__code" sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.72rem', whiteSpace: 'pre-wrap' }}>
                                         <span>{cmdReveal}</span>
                                     </Box>
                                     <Typography variant="caption" sx={{ display: 'block', mt: 1, color: 'var(--text-secondary)' }}>
@@ -808,9 +813,9 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                     </Typography>
                                 </Box>
 
-                                <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                                <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
                                     <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}>
-                                        <Typography sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>2b. Windows install (PowerShell — no WSL)</Typography>
+                                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>2b. Windows install (PowerShell — no WSL)</Typography>
                                         {selectedKey && (
                                             <Tooltip title="Copy full command (with cleartext key)">
                                                 <IconButton size="small" onClick={() => copyToClipboard(psCmdFull)}>
@@ -822,7 +827,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                     <Typography variant="caption" sx={{ display: 'block', mb: 1, color: 'var(--text-secondary)' }}>
                                         Installs omp natively on Windows — no WSL, no admin required. Paste into any PowerShell window (Windows PowerShell 5.1 or PowerShell 7+; the <code>if/else</code> handles the self-signed certificate on both):
                                     </Typography>
-                                    <Box sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.72rem', whiteSpace: 'pre-wrap' }}>
+                                    <Box className="doc__code" sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.72rem', whiteSpace: 'pre-wrap' }}>
                                         <span>{psCmdReveal}</span>
                                     </Box>
                                     <Typography variant="caption" sx={{ display: 'block', mt: 1, color: 'var(--text-secondary)' }}>
@@ -833,18 +838,18 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                         );
                     })()}
 
-                    <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>3. Run</Typography>
-                        <Box sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem' }}>
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>3. Run</Typography>
+                        <Box className="doc__code" sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.75rem' }}>
                             <span>{`omp                       # interactive; picks up MODELSERVER_BASE_URL + MODELSERVER_API_KEY
 omp -p "Reply with OK"     # one-shot check (add --mode json for an event stream)
 omp --model modelserver/<model-name>   # pick a loaded model; /model switches inside omp`}</span>
                         </Box>
                     </Box>
 
-                    <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>What gets registered</Typography>
-                        <Table size="small" sx={compactTableSx}>
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>What gets registered</Typography>
+                        <Table size="small" className="doc__table" sx={compactTableSx}>
                             <TableBody>
                                 <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--success)' }}>provider</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}><code>modelserver</code> — populated from <code>/v1/models</code>; ids are the model names (e.g. <code>modelserver/Qwen3.5-4B</code>…); pick any loaded model with <code>/model</code></TableCell></TableRow>
                                 <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--success)' }}>tools</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>One per enabled skill — <code>web_search</code>, <code>fetch_url</code>, <code>grep_code</code>, <code>outline_file</code>, <code>replace_lines</code>, file ops, OCR, PDF, and the rest of the 120+ catalog</TableCell></TableRow>
@@ -858,19 +863,19 @@ omp --model modelserver/<model-name>   # pick a loaded model; /model switches in
                                 <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--success)' }}>memory</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>omp shares your account&apos;s <strong style={{ color: 'var(--text-primary)' }}>core memory</strong> — the server injects the playbook for the task&apos;s theme of work (plus similar past tasks) into each turn and records omp&apos;s tool use, so repeat work gets faster. Work on your own machine is kept in its own &quot;Your computer&quot; theme, separate from the web chat. Raw OpenAI-SDK clients (key+secret) stay fully transparent.</TableCell></TableRow>
                             </TableBody>
                         </Table>
-                        <Box sx={{ mt: 1.25, p: 1.25, bgcolor: 'rgba(56, 189, 248, 0.06)', borderRadius: 1, border: '1px solid var(--accent-muted)' }}>
+                        <Box className="doc__note" sx={{ mt: 1.25, p: 1.25, bgcolor: 'rgba(56, 189, 248, 0.06)', borderRadius: 1, border: '1px solid var(--accent-muted)' }}>
                             <Typography sx={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
                                 <strong style={{ color: 'var(--text-primary)' }}>One persona across web + omp:</strong> create the bearer key while signed in to the web UI so it&apos;s tied to your account — then omp and the web chat share the <em>same</em> memory/persona (manage it in the <strong style={{ color: 'var(--text-primary)' }}>Memory</strong> tab). A key created without a session falls back to its own isolated memory. Don&apos;t share one bearer token across people — a shared token is a shared identity and a shared memory bucket.
                             </Typography>
                         </Box>
                     </Box>
 
-                    <Box sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Manual install</Typography>
+                    <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Manual install</Typography>
                         <Typography variant="caption" sx={{ display: 'block', color: 'var(--text-secondary)', mb: 1 }}>
                             Don&apos;t want to pipe to bash? Install omp yourself (<code>curl -fsSL https://omp.sh/install | sh</code>), drop <code>modelserver.ts</code> + <code>package.json</code> into <code>~/.omp/agent/extensions/modelserver/</code>, and pick the model with <code>/model</code>:
                         </Typography>
-                        <Box sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.7rem', whiteSpace: 'pre-wrap' }}>
+                        <Box className="doc__code" sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.7rem', whiteSpace: 'pre-wrap' }}>
                             <span>{`# Auto-installer (raw bash; what /api/omp/install serves)
 ${baseUrl}/api/omp/extension/install.sh
 
@@ -893,9 +898,9 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
             {/* Automation */}
             {activeDocSection === 'automation' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Automation</Typography>
@@ -904,13 +909,13 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
                     </Box>
                 </Box>
 
-                <Box sx={docSectionBodySx}>
+                <Box className="doc__body" sx={docSectionBodySx}>
 
                     {/* Intro callout */}
-                    <Box sx={{ p: 1.5, mb: 2, bgcolor: 'var(--accent-muted)', borderRadius: 1.5, border: '1px solid var(--accent-muted)' }}>
+                    <Box className="doc__card" sx={{ p: 1.5, mb: 2, bgcolor: 'var(--accent-muted)', borderRadius: 1.5, border: '1px solid var(--accent-muted)' }}>
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.75 }}>
                             <CheckCircleIcon sx={{ fontSize: 18, color: 'var(--accent-primary)' }} />
-                            <Typography sx={{ fontSize: '0.85rem', fontWeight: 600 }}>Built in — no separate service</Typography>
+                            <Typography className="doc__title" sx={{ fontSize: '0.85rem', fontWeight: 600 }}>Built in — no separate service</Typography>
                         </Box>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                             Open <strong style={{ color: 'var(--text-primary)' }}>Automations</strong> (below <strong style={{ color: 'var(--text-primary)' }}>New chat</strong> in the chat sidebar) to drag-and-drop a workflow on a visual canvas. Workflows run <strong style={{ color: 'var(--text-primary)' }}>manually</strong>, on a <strong style={{ color: 'var(--text-primary)' }}>schedule</strong>, by inbound <strong style={{ color: 'var(--text-primary)' }}>webhook</strong>, on a system <strong style={{ color: 'var(--text-primary)' }}>event</strong>, or when a <strong style={{ color: 'var(--text-primary)' }}>Telegram / Slack</strong> message arrives. Everything runs in-process and reuses this server&apos;s auth, models, and skill catalog.
@@ -918,9 +923,9 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
                     </Box>
 
                     {/* Palette groups */}
-                    <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Node palette</Typography>
-                        <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Node palette</Typography>
+                        <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
                             <TableBody>
                                 <TableRow>
                                     <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 130, whiteSpace: 'nowrap', verticalAlign: 'top' }}>Triggers</TableCell>
@@ -943,8 +948,8 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
                     </Box>
 
                     {/* Database nodes */}
-                    <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Database nodes — change tracking across runs</Typography>
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Database nodes — change tracking across runs</Typography>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 1 }}>
                             <strong style={{ color: 'var(--text-primary)' }}>Database: Store</strong> keeps a persistent per-workflow SQLite collection. Set a <strong style={{ color: 'var(--text-primary)' }}>Unique key</strong> field — with optional <em>ignore words</em>, <em>normalize</em>, and a comma-separated fallback like <code>link,post_title</code> — and the node deduplicates against everything it has already seen, emitting only the newly-seen records as <code>.new</code>. That makes it trivial to diff a feed run-over-run and act only on what changed.
                         </Typography>
@@ -954,8 +959,8 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
                     </Box>
 
                     {/* Wiring nodes together */}
-                    <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Wiring nodes together</Typography>
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Wiring nodes together</Typography>
                         <Box component="ul" sx={{ m: 0, pl: 2.5, '& li': { fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 0.75 } }}>
                             <li>Reference upstream data with <code>{'{{nodes.<id>.field}}'}</code> tags. The config panel lists clickable tags from every upstream step — with the expected fields shown before a run, so you can wire a flow without executing it first.</li>
                             <li><strong style={{ color: 'var(--text-primary)' }}>Logic gates</strong> support text operators: <code>equals</code>, <code>contains</code>, <code>starts with</code> / <code>ends with</code>, <code>regex</code>, <code>&gt;</code>, <code>&lt;</code>, <code>is-empty</code>, and more. Leave the &quot;Value to check&quot; blank and it defaults to the previous node&apos;s output.</li>
@@ -973,8 +978,8 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
                     </Box>
 
                     {/* Example flow */}
-                    <Box sx={{ mb: 2, p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Example — change-monitor flow</Typography>
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Example — change-monitor flow</Typography>
                         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.5, mb: 1 }}>
                             <Chip label="Schedule" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
                             <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
@@ -996,12 +1001,12 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
                     </Box>
 
                     {/* Run via API */}
-                    <Box sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Run via the API</Typography>
+                    <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Run via the API</Typography>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 1 }}>
                             Workflows are scriptable too — trigger one and get the final JSON back synchronously, or manage them via CRUD (requires the <code>automation</code> permission):
                         </Typography>
-                        <Box sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.72rem', whiteSpace: 'pre-wrap' }}>
+                        <Box className="doc__code" sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.72rem', whiteSpace: 'pre-wrap' }}>
                             <span>{`# Run a workflow
 POST ${baseUrl}/api/automations/:id/run        # SSE live frames (node spinners, edges)
 POST ${baseUrl}/api/automations/:id/run-sync   # final JSON only (no streaming)
@@ -1062,9 +1067,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
             {/* Web Search & URL Fetch */}
             {activeDocSection === 'web-search' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Web Search &amp; URL Fetch</Typography>
@@ -1074,13 +1079,13 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                 </Box>
 
-                <Box sx={docSectionBodySx}>
+                <Box className="doc__body" sx={docSectionBodySx}>
 
                     {/* Intro callout — the model decides; no UI toggle. */}
-                    <Box sx={{ p: 1.5, mb: 2, bgcolor: 'var(--accent-muted)', borderRadius: 1.5, border: '1px solid var(--accent-muted)' }}>
+                    <Box className="doc__card" sx={{ p: 1.5, mb: 2, bgcolor: 'var(--accent-muted)', borderRadius: 1.5, border: '1px solid var(--accent-muted)' }}>
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.75 }}>
                             <CheckCircleIcon sx={{ fontSize: 18, color: 'var(--accent-primary)' }} />
-                            <Typography sx={{ fontSize: '0.85rem', fontWeight: 600 }}>One consolidated <code>web</code> tool, no UI toggle</Typography>
+                            <Typography className="doc__title" sx={{ fontSize: '0.85rem', fontWeight: 600 }}>One consolidated <code>web</code> tool, no UI toggle</Typography>
                         </Box>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 0.75 }}>
                             The chat model invokes a single <code>web</code> tool as an OpenAI-style function call when a query warrants it — pass a <code>query</code> to search, a <code>url</code> / <code>urls</code> (up to 3) to read pages, or both (<code>read: N</code> auto-fetches the top N search results inline). A <code>mode</code> argument (<code>auto</code> / <code>search</code> / <code>read</code> / <code>stealth</code> / <code>browser</code> / <code>interact</code> / <code>crawl</code>) and a <code>want</code> argument (<code>text</code> / <code>images</code> / <code>links</code>) pick the engine; <code>auto</code> escalates only as far as a page requires. Each call streams in as a chip showing the arguments and result. There is no globe / link button to enable; the model decides per turn.
@@ -1094,14 +1099,14 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                         {/* ====================== Web Search ====================== */}
                         <Grid item xs={12} lg={6}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)', height: '100%' }}>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)', height: '100%' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                                     <Chip label="web — search path" size="small" sx={{ height: 20, fontSize: '0.7rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600, fontFamily: 'monospace' }} />
                                     <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Open-web search with content extraction (internal engine: <code>web_search</code>)</Typography>
                                 </Box>
 
-                                <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Behavior</Typography>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' }, mb: 1.5 }}>
+                                <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Behavior</Typography>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' }, mb: 1.5 }}>
                                     <TableBody>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 130, whiteSpace: 'nowrap' }}>results</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>5 by default (<code>limit</code> up to 10)</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>content</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Search returns title / url / snippet (+ date); <code>read: 1–3</code> adds up to 2,500 chars of each result&apos;s page. A <code>url</code> read defaults to 15,000 chars.</TableCell></TableRow>
@@ -1110,7 +1115,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                     </TableBody>
                                 </Table>
 
-                                <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Fallback chain</Typography>
+                                <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Fallback chain</Typography>
                                 <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.5 }}>
                                     <Chip label="Engine: DDG → Brave → Yahoo → Bing" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
                                     <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
@@ -1128,14 +1133,14 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                         {/* ====================== URL Fetch ====================== */}
                         <Grid item xs={12} lg={6}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)', height: '100%' }}>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)', height: '100%' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                                     <Chip label="web — read path" size="small" sx={{ height: 20, fontSize: '0.7rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600, fontFamily: 'monospace' }} />
                                     <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Internal engine: <code>fetch_url</code> → <code>fetchUrlContent()</code> (the same cascade is exposed at <code>POST /api/url/fetch</code>)</Typography>
                                 </Box>
 
-                                <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Behavior</Typography>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' }, mb: 1.5 }}>
+                                <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Behavior</Typography>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' }, mb: 1.5 }}>
                                     <TableBody>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 130, whiteSpace: 'nowrap' }}>urls / call</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Up to 3 URLs per invocation</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>maxLength</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>15,000 chars (chat <code>web</code>) / 50,000 (<code>/api/url/fetch</code>)</TableCell></TableRow>
@@ -1145,7 +1150,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                     </TableBody>
                                 </Table>
 
-                                <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Fallback chain</Typography>
+                                <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Fallback chain</Typography>
                                 <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.5 }}>
                                     <Chip label="Direct download" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
                                     <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
@@ -1167,9 +1172,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                         {/* ====================== Network routing + downloads ====================== */}
                         <Grid item xs={12}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                                <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Network routing &amp; file downloads</Typography>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                                <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Network routing &amp; file downloads</Typography>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
                                     <TableBody>
                                         <TableRow>
                                             <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 200, whiteSpace: 'nowrap' }}>Tor routing</TableCell>
@@ -1190,9 +1195,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                         {/* ====================== Under the hood ====================== */}
                         <Grid item xs={12}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                                <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Under the hood — extractors &amp; helpers</Typography>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                                <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Under the hood — extractors &amp; helpers</Typography>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
                                     <TableBody>
                                         <TableRow>
                                             <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 200, whiteSpace: 'nowrap' }}>Scrapling StealthyFetcher</TableCell>
@@ -1229,12 +1234,12 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                         {/* ====================== Other native tools ====================== */}
                         <Grid item xs={12}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                                <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 0.5, color: 'var(--accent-primary)' }}>Other native chat tools</Typography>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                                <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 0.5, color: 'var(--accent-primary)' }}>Other native chat tools</Typography>
                                 <Typography variant="caption" sx={{ display: 'block', mb: 1, color: 'var(--text-secondary)', fontSize: '0.72rem' }}>
                                     The chat model also calls these as function calls when relevant — same chip rendering, no UI toggle. Each is registered in <code>chatTools.js</code> and runs only on <code>/api/chat/stream</code> (raw <code>/v1/*</code> does not inject them).
                                 </Typography>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
                                     <TableBody>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 190, whiteSpace: 'nowrap' }}>web (modes)</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}><code>mode: stealth</code> = Scrapling anti-bot fetch; <code>mode: browser</code> = full Playwright load with XHR interception; <code>mode: interact</code> = scripted clicks / typing via <code>actions[]</code>; <code>mode: crawl</code> = walk a paginated listing (next links, <code>?page=N</code>, load-more buttons, infinite scroll; <code>maxPages</code> 5 by default, 20 max); <code>mode: interact</code> keeps the page open for the rest of the turn; <code>want: images | links</code> extracts rendered images / hyperlinks instead of text.</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>sniff_media_streams</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>DevTools-style network inspector — passively records the media URLs (HLS <code>.m3u8</code>, DASH <code>.mpd</code>, direct files) a JS player loads at runtime. Hidden when Playwright is unavailable.</TableCell></TableRow>
@@ -1274,9 +1279,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
             {/* Sandbox Skills & Artifacts */}
             {activeDocSection === 'sandbox-skills' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Sandbox Skills &amp; Artifacts</Typography>
@@ -1286,16 +1291,16 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                 </Box>
 
-                <Box sx={docSectionBodySx}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, p: 1.5, bgcolor: 'rgba(34, 197, 94, 0.1)', borderRadius: 2, border: '1px solid rgba(34, 197, 94, 0.2)' }}>
+                <Box className="doc__body" sx={docSectionBodySx}>
+                    <Box className="doc__card" sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, p: 1.5, bgcolor: 'rgba(34, 197, 94, 0.1)', borderRadius: 2, border: '1px solid rgba(34, 197, 94, 0.2)' }}>
                         <CheckCircleIcon sx={{ fontSize: 18, color: 'var(--success)' }} />
                         <Typography sx={{ fontSize: '0.85rem' }}>The skills below run inside the sandbox container with a per-conversation <code>/workspace</code> mount. Anything they write to <code>/workspace/artifacts/</code> is auto-promoted by <code>sandboxRunner.runPythonSkill</code> to a downloadable chip on the tool result (mtime-filtered so prior-turn files don't re-surface).</Typography>
                     </Box>
 
                     {/* Sandbox skill catalog */}
-                    <Box sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Sandbox-Executed Skills (model-invoked)</Typography>
-                        <Table size="small" sx={compactTableSx}>
+                    <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Sandbox-Executed Skills (model-invoked)</Typography>
+                        <Table size="small" className="doc__table" sx={compactTableSx}>
                             <TableBody>
                                 <TableRow>
                                     <TableCell sx={{ fontFamily: 'monospace', color: 'var(--success)', whiteSpace: 'nowrap' }}>make_downloadable</TableCell>
@@ -1381,8 +1386,8 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                     </Box>
 
                     {/* Auto-download surface */}
-                    <Box sx={{ mt: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>How auto-downloads work</Typography>
+                    <Box className="doc__card" sx={{ mt: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1, textTransform: 'uppercase', letterSpacing: '0.5px' }}>How auto-downloads work</Typography>
                         <Box sx={{ fontSize: '0.8rem' }}>
                             <Typography variant="body2" sx={{ mb: 0.5, fontSize: '0.8rem' }}>Any file a sandbox skill writes to <code>/workspace/artifacts/</code> during a run is picked up automatically. The runner attaches an <code>_artifacts</code> array to the tool result and the chat UI renders one download chip per file.</Typography>
                             <Typography variant="body2" sx={{ mb: 0.5, fontSize: '0.8rem' }}>Files are <strong>mtime-filtered</strong> — only files modified during the current skill invocation are surfaced, so previous-turn artifacts won't re-appear. If a user asks to download a file from an earlier turn, call <code>make_downloadable</code> again (it touches the mtime so the file re-qualifies).</Typography>
@@ -1399,9 +1404,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
             {/* Configuration Flags */}
             {activeDocSection === 'config-flags' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Configuration Flags</Typography>
@@ -1411,16 +1416,16 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                 </Box>
 
-                <Box sx={docSectionBodySx}>
+                <Box className="doc__body" sx={docSectionBodySx}>
                     <Grid container spacing={2}>
                         {/* llama.cpp Settings */}
                         <Grid item xs={12} lg={6}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                                     <Chip label="llama.cpp" size="small" sx={{ height: 20, fontSize: '0.7rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
                                     <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Maxwell 5.2+</Typography>
                                 </Box>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
                                     <TableBody>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 110 }}>backend</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>llamacpp</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>llamacpp / sglang / auto (the engine router picks by format, model family, this machine and measured speed)</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 110 }}>nGpuLayers</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>-1</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GPU layers (-1=all)</TableCell></TableRow>
@@ -1458,12 +1463,12 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                         {/* sglang Settings */}
                         <Grid item xs={12} lg={6}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                                     <Chip label="sglang" size="small" sx={{ height: 20, fontSize: '0.7rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
                                     <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Turing 7.5+ / driver R580+</Typography>
                                 </Box>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
                                     <TableBody>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 150 }}>maxModelLen</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>4096</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>--context-length</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>cpuOffloadGb</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>0</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Accepted but has no effect on sglang (use llama.cpp for CPU offload)</TableCell></TableRow>
@@ -1486,12 +1491,12 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                             </Box>
                         </Grid>
                         <Grid item xs={12} lg={6}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                                     <Chip label="Strata" size="small" sx={{ height: 20, fontSize: '0.7rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
                                     <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>POST /api/engines/strata/load · driver 580+ · Turing 7.5+</Typography>
                                 </Box>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
                                     <TableBody>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>size</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>q2_0</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>q2_0 / ud_q2_0 / abliterated_q2_0 / iq2_xs / iq3_xxs / iq3_s / coder (Qwen3.8-Flash-Next) or qwen4_compact (Qwen4-35B-A3B .strata, one GPU)</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>context</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>262144</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Context in tokens (8K and up; K = 1024)</TableCell></TableRow>
@@ -1507,12 +1512,12 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                             </Box>
                         </Grid>
                         <Grid item xs={12} lg={6}>
-                            <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                            <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
                                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                                     <Chip label="vLLM" size="small" sx={{ height: 20, fontSize: '0.7rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
                                     <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>POST /api/engines/vllm/load · Turing 7.5+</Typography>
                                 </Box>
-                                <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
+                                <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.7rem' } }}>
                                     <TableBody>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>repoId</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>—</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Hugging Face repo, owner/name</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>maxModelLen</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>16384</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>--max-model-len</TableCell></TableRow>
@@ -1540,9 +1545,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                 the scope legend now sits at the top of the body). */}
             {activeDocSection === 'api-endpoints' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>API Endpoints</Typography>
@@ -1552,7 +1557,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                 </Box>
 
-                <Box sx={docSectionBodySx}>
+                <Box className="doc__body" sx={docSectionBodySx}>
                     {/* Permission scope legend — what each scope grants on an
                         API key. The endpoint table below is grouped by the
                         same scopes, so the legend reads as a key. */}
@@ -1579,10 +1584,10 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                         ];
                         return (
                             <Box sx={{ mb: 2 }}>
-                                <Typography sx={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-primary)', mb: 1 }}>
+                                <Typography className="doc__title" sx={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-primary)', mb: 1 }}>
                                     Permission scopes
                                 </Typography>
-                                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 1 }}>
+                                <Box className="doc__scopes" sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 1 }}>
                                     {SCOPES.map((s) => (
                                         <Box
                                             key={s.label}
@@ -1616,16 +1621,16 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                             </Box>
                         );
                     })()}
-                    <Box sx={{ bgcolor: 'var(--bg-tertiary)', borderRadius: 2, overflow: 'hidden' }}>
+                    <Box className="doc__card" sx={{ bgcolor: 'var(--bg-tertiary)', borderRadius: 2, overflow: 'hidden' }}>
                     <TableContainer>
-                        <Table size="small" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.75, px: 1.5, fontSize: '0.75rem' } }}>
+                        <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.75, px: 1.5, fontSize: '0.75rem' } }}>
                             <TableBody>
                                 {/* Query Permission */}
                                 <TableRow>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'var(--accent-muted)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                             <Chip label="query" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                                            <Typography sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Query Endpoints</Typography>
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Query Endpoints</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
@@ -1665,7 +1670,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'var(--accent-muted)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                             <Chip label="models" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                                            <Typography sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Model Management</Typography>
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Model Management</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
@@ -1717,7 +1722,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'rgba(34, 197, 94, 0.1)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                             <Chip label="instances" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'rgba(34,197,94,0.18)', color: '#22c55e', border: '1px solid rgba(34,197,94,0.30)', fontWeight: 600 }} />
-                                            <Typography sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Instance Management</Typography>
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Instance Management</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
@@ -1735,7 +1740,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'var(--accent-muted)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                             <Chip label="agents" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                                            <Typography sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Agent System</Typography>
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Agent System</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
@@ -1768,7 +1773,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'var(--accent-muted)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                             <Chip label="automation" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                                            <Typography sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Workflow Automation</Typography>
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Workflow Automation</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
@@ -1800,7 +1805,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'rgba(239, 68, 68, 0.1)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                             <Chip label="admin" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'rgba(239,68,68,0.18)', color: '#ef4444', border: '1px solid rgba(239,68,68,0.30)', fontWeight: 600 }} />
-                                            <Typography sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Administration</Typography>
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Administration</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
@@ -1835,8 +1840,8 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                 <TableRow>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'rgba(251, 191, 36, 0.1)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                            <Chip label="OpenAI" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'rgba(251,191,36,0.3)' }} />
-                                            <Typography sx={{ fontSize: '0.7rem', fontWeight: 600 }}>OpenAI-compatible ({baseUrl}/v1, query permission)</Typography>
+                                            <Chip label="OpenAI" size="small" className="doc__tag" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'rgba(251,191,36,0.3)' }} />
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>OpenAI-compatible ({baseUrl}/v1, query permission)</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
@@ -1850,8 +1855,8 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                 <TableRow>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'rgba(168, 85, 247, 0.1)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                            <Chip label="omp" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'var(--border-focus)', color: 'var(--text-primary)' }} />
-                                            <Typography sx={{ fontSize: '0.7rem', fontWeight: 600 }}>omp Terminal Agent (bearer-only auth; every <code>/api/pi/*</code> path is a legacy alias)</Typography>
+                                            <Chip label="omp" size="small" className="doc__tag" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'var(--border-focus)', color: 'var(--text-primary)' }} />
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>omp Terminal Agent (bearer-only auth; every <code>/api/pi/*</code> path is a legacy alias)</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
@@ -1876,9 +1881,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
             {/* Utility Scripts */}
             {activeDocSection === 'utility-scripts' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Utility Scripts</Typography>
@@ -1888,16 +1893,16 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                 </Box>
 
-                <Box sx={docSectionBodySx}>
+                <Box className="doc__body" sx={docSectionBodySx}>
                     {/* Management Scripts */}
-                    <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>
+                    <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>
                         Management Scripts
                     </Typography>
                     <Typography sx={{ fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1.5 }}>
                         Shell scripts for service lifecycle management. Run from project root directory.
                     </Typography>
-                    <TableContainer component={Paper} variant="outlined" sx={{ mb: 2.5 }}>
-                        <Table size="small" sx={compactTableSx}>
+                    <TableContainer className="doc__card" component={Paper} variant="outlined" sx={{ mb: 2.5 }}>
+                        <Table size="small" className="doc__table" sx={compactTableSx}>
                             <TableHead>
                                 <TableRow>
                                     <TableCell sx={{ fontWeight: 600, width: '25%' }}>Script</TableCell>
@@ -1920,14 +1925,14 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                     </TableContainer>
 
                     {/* Internal Scripts */}
-                    <Typography sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>
+                    <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>
                         Internal Scripts
                     </Typography>
                     <Typography sx={{ fontSize: '0.75rem', color: 'var(--text-secondary)', mb: 1.5 }}>
                         Scripts in the <code style={{ background: 'var(--border-hover)', padding: '2px 6px', borderRadius: '4px' }}>scripts/</code> folder for specific tasks.
                     </Typography>
-                    <TableContainer component={Paper} variant="outlined" sx={{ mb: 2.5 }}>
-                        <Table size="small" sx={compactTableSx}>
+                    <TableContainer className="doc__card" component={Paper} variant="outlined" sx={{ mb: 2.5 }}>
+                        <Table size="small" className="doc__table" sx={compactTableSx}>
                             <TableHead>
                                 <TableRow>
                                     <TableCell sx={{ fontWeight: 600, width: '35%' }}>Script</TableCell>
@@ -1944,9 +1949,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                     </TableContainer>
 
                     {/* Build Options */}
-                    <Box sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 1.5, border: '1px solid var(--accent-muted)' }}>
-                        <Typography sx={{ fontSize: '0.75rem', fontWeight: 600, mb: 0.5, color: 'var(--accent-primary)' }}>Build Script Options</Typography>
-                        <Typography sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
+                    <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 1.5, border: '1px solid var(--accent-muted)' }}>
+                        <Typography className="doc__title" sx={{ fontSize: '0.75rem', fontWeight: 600, mb: 0.5, color: 'var(--accent-primary)' }}>Build Script Options</Typography>
+                        <Typography className="doc__code" sx={{ fontSize: '0.7rem', color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
                             ./build.sh --no-cache    # Force rebuild without Docker cache<br/>
                             ./build.sh --no-parallel # Sequential builds (for low RAM)<br/>
                             ./build.sh --no-resume   # Clear build state, start fresh<br/>
@@ -1966,9 +1971,9 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
             {/* System Reset */}
             {activeDocSection === 'system-reset' && (
 
-            <Box sx={docSectionSx}>
+            <Box className="doc" sx={docSectionSx}>
 
-                <Box sx={docSectionHeaderSx}>
+                <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
                             <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>System Reset</Typography>
@@ -1978,8 +1983,8 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
 
                 </Box>
 
-                <Box sx={docSectionBodySx}>
-                    <Box sx={{ p: 2, bgcolor: 'rgba(239, 68, 68, 0.08)', borderRadius: 2, border: '1px solid rgba(239, 68, 68, 0.2)', mb: 2 }}>
+                <Box className="doc__body" sx={docSectionBodySx}>
+                    <Box className="doc__card" sx={{ p: 2, bgcolor: 'rgba(239, 68, 68, 0.08)', borderRadius: 2, border: '1px solid rgba(239, 68, 68, 0.2)', mb: 2 }}>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
                             Stops all running instances, <strong style={{ color: 'var(--error)' }}>deletes every downloaded model</strong> in the models folder, and removes leftover sglang containers. API keys, accounts, system prompts, conversations and settings are kept, and the sglang Hugging Face cache is not touched. The shell script is different: <code style={{ fontSize: '0.7rem' }}>./reset.sh</code> keeps models, and <code style={{ fontSize: '0.7rem' }}>./reset.sh --full</code> wipes everything under <code style={{ fontSize: '0.7rem' }}>./models</code>, including accounts, API keys and conversations.
                         </Typography>
@@ -2004,12 +2009,14 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
         </Box>
         </div>
             <Dialog open={resetDialogOpen} onClose={() => setResetDialogOpen(false)} maxWidth="sm" fullWidth fullScreen={isMobile}>
-                <DialogTitle>
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                        <WarningIcon color="error" />
-                        <Typography variant="h6">System Reset Confirmation</Typography>
-                    </Box>
-                </DialogTitle>
+                <DialogHead onClose={closeReset}>
+                    {isMobile ? 'System reset' : (
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                            <WarningIcon color="error" />
+                            <Typography variant="h6">System Reset Confirmation</Typography>
+                        </Box>
+                    )}
+                </DialogHead>
                 <DialogContent>
                     <Alert severity="error" sx={{ mb: 3 }}>
                         <Typography variant="body2" sx={{ fontWeight: 600, mb: 1 }}>
@@ -2049,13 +2056,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                     />
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => {
-                        setResetDialogOpen(false);
-                        setResetConfirmation('');
-                        setResetChecked(false);
-                    }}>
-                        Cancel
-                    </Button>
+                    {!isMobile && <Button onClick={closeReset}>Cancel</Button>}
                     <Button
                         onClick={handleSystemReset}
                         color="error"

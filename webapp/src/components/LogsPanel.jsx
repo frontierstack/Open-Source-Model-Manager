@@ -10,10 +10,11 @@ import {
     ArrowDown as ArrowDownIcon,
     Check as CheckIcon,
     Layers as LayersIcon,
+    ChevronDown as ChevronDownIcon,
+    Trash2 as TrashIcon,
     MoreVertical,
 } from 'lucide-react';
-import Menu from '@mui/material/Menu';
-import MenuItem from '@mui/material/MenuItem';
+import ActionSheet from './shared/ActionSheet';
 import { usePreferencesStore } from '../stores/usePreferencesStore';
 
 // Tailwind Logs tab. State + refs + handlers are passed in as props so the data
@@ -44,9 +45,9 @@ import { usePreferencesStore } from '../stores/usePreferencesStore';
 //   resources        the live CPU/RAM/GPU panel (subscribes to the stats itself)
 
 const LEVEL_CONFIG = {
-    error:   { color: '#ef4444', bg: 'rgba(239,68,68,0.06)',   icon: '✗', border: 'rgba(239,68,68,0.15)' },
-    warning: { color: '#f59e0b', bg: 'rgba(245,158,11,0.04)',  icon: '▲', border: 'rgba(245,158,11,0.10)' },
-    success: { color: '#22c55e', bg: 'rgba(34,197,94,0.04)',   icon: '✓', border: 'rgba(34,197,94,0.10)' },
+    error:   { color: '#ef4444', text: 'var(--t-bad, #ef4444)', bg: 'rgba(239,68,68,0.06)',   icon: '✗', border: 'rgba(239,68,68,0.15)' },
+    warning: { color: '#f59e0b', text: 'var(--t-warn, #f59e0b)', bg: 'rgba(245,158,11,0.04)',  icon: '▲', border: 'rgba(245,158,11,0.10)' },
+    success: { color: '#22c55e', text: 'var(--t-ok, #22c55e)', bg: 'rgba(34,197,94,0.04)',   icon: '✓', border: 'rgba(34,197,94,0.10)' },
     info:    { color: '#6b7280', bg: 'transparent',            icon: '│', border: 'transparent'         },
 };
 
@@ -178,13 +179,13 @@ function formatMessageInline(msg, isLight = false) {
     while (remaining.length > 0) {
         let match = remaining.match(/^\[([^\]]+)\]/);
         if (match) {
-            parts.push(<span key={key++} style={{ color: C.bracket, backgroundColor: C.bracketBg, padding: '0 4px', borderRadius: 3, fontSize: '0.72rem' }}>[{match[1]}]</span>);
+            parts.push(<span key={key++} className="log__hl" style={{ color: C.bracket, backgroundColor: C.bracketBg, padding: '0 4px', borderRadius: 3 }}>[{match[1]}]</span>);
             remaining = remaining.slice(match[0].length);
             continue;
         }
         match = remaining.match(/^(Step \d+\/\d+:)/i);
         if (match) {
-            parts.push(<span key={key++} style={{ color: C.step, backgroundColor: C.stepBg, padding: '1px 6px', borderRadius: 3, fontSize: '0.72rem', fontWeight: 600 }}>{match[1]}</span>);
+            parts.push(<span key={key++} className="log__hl" style={{ color: C.step, backgroundColor: C.stepBg, padding: '1px 6px', borderRadius: 3, fontWeight: 600 }}>{match[1]}</span>);
             remaining = remaining.slice(match[0].length);
             continue;
         }
@@ -202,7 +203,7 @@ function formatMessageInline(msg, isLight = false) {
         }
         match = remaining.match(/^((?:\/[\w.\-]+){2,}(?:\/[\w.\-]*)?)/);
         if (match) {
-            parts.push(<span key={key++} style={{ color: C.path, fontSize: '0.73rem' }}>{match[1]}</span>);
+            parts.push(<span key={key++} className="log__path" style={{ color: C.path }}>{match[1]}</span>);
             remaining = remaining.slice(match[0].length);
             continue;
         }
@@ -221,14 +222,14 @@ function formatMessageInline(msg, isLight = false) {
         match = remaining.match(/^(ERROR|Error|WARNING|Warning|WARN)(:?\s*)/i);
         if (match) {
             const isErr = match[1].toLowerCase().startsWith('err');
-            parts.push(<span key={key++} style={{ color: isErr ? C.errFg : C.warnFg, fontWeight: 700, fontSize: '0.72rem', backgroundColor: isErr ? C.errBg : C.warnBg, padding: '0 4px', borderRadius: 2 }}>{match[1]}</span>);
+            parts.push(<span key={key++} className="log__hl" style={{ color: isErr ? C.errFg : C.warnFg, fontWeight: 700, backgroundColor: isErr ? C.errBg : C.warnBg, padding: '0 4px', borderRadius: 2 }}>{match[1]}</span>);
             if (match[2]) parts.push(<span key={key++}>{match[2]}</span>);
             remaining = remaining.slice(match[0].length);
             continue;
         }
         match = remaining.match(/^((?:llamacpp|sglang)-[\w\-]+)/);
         if (match) {
-            parts.push(<span key={key++} style={{ color: C.container, fontSize: '0.73rem' }}>{match[1]}</span>);
+            parts.push(<span key={key++} className="log__path" style={{ color: C.container }}>{match[1]}</span>);
             remaining = remaining.slice(match[0].length);
             continue;
         }
@@ -364,22 +365,17 @@ function LogRow({ entry, level = 'info', meta, isLight, showBadge, onPickSource 
     const srcStyle = model ? sourceStyle(model, isLight) : null;
 
     return (
-        <div className={`group flex items-start gap-0 pl-2 pr-3 ${hoverClass}`} style={rowStyle}>
+        <div className={`group flex items-start gap-0 pl-2 pr-3 phone:block ${hoverClass}`} style={rowStyle}>
             <span
-                className="flex-shrink-0 mr-2 mt-[2px] select-none whitespace-pre tabular-nums"
-                style={{ fontFamily: '"Fira Code", monospace', fontSize: '0.68rem', color: tsColor }}
+                className="log__time flex-shrink-0 mr-2 mt-[2px] select-none whitespace-pre tabular-nums"
+                style={{ fontFamily: '"Fira Code", monospace', '--log-time': tsColor }}
             >
                 {timeStr ? `${timeStr} ` : '         '}
-                <span style={{ color: cfg.color, fontSize: '0.72rem' }}>{cfg.icon}</span>
+                <span className="log__hl" style={{ color: cfg.text || cfg.color }}>{cfg.icon}</span>
             </span>
             <div
-                className="flex-1 break-words"
-                style={{
-                    fontFamily: '"Fira Code", monospace',
-                    fontSize: '0.78rem',
-                    color: baseTextColor,
-                    lineHeight: 1.55,
-                }}
+                className="log__text flex-1 break-words phone:inline"
+                style={{ fontFamily: '"Fira Code", monospace', color: baseTextColor }}
             >
                 {/* The badge prints once per run of same-source lines — the
                     group rail carries the identity for the rest. */}
@@ -388,12 +384,12 @@ function LogRow({ entry, level = 'info', meta, isLight, showBadge, onPickSource 
                         type="button"
                         title={`Show only ${model}`}
                         onClick={() => onPickSource && onPickSource(model)}
+                        className="log__src"
                         style={{
                             color: srcStyle.fg,
                             backgroundColor: srcStyle.bg,
                             padding: '0 5px',
                             borderRadius: 3,
-                            fontSize: '0.7rem',
                             marginRight: 6,
                             cursor: 'pointer',
                         }}
@@ -465,10 +461,11 @@ export default function LogsPanel({
 }) {
     // Subscribe to theme so the log surface re-renders when the picker changes.
     const theme = usePreferencesStore((s) => s.theme);
-    const isLight = theme === 'light';
+    const isLight = theme === 'light' || (isMobile && theme === 'research');
     const logSurfaceBg = isLight ? '#f8fafc' : '#0a0a0f';
     const logSurfaceBorder = isLight ? 'rgba(15,23,42,0.10)' : 'rgba(255,255,255,0.08)';
     const emptyTextColor = isLight ? 'rgba(15,23,42,0.45)' : 'rgba(255,255,255,0.25)';
+    const dimTextColor = isLight ? 'rgba(15,23,42,0.62)' : 'rgba(255,255,255,0.55)'; // small text on phones
 
     // Engine-internal llama.cpp lines are hidden by default so the curated
     // activity feed reads cleanly; toggle to bring the raw firehose back.
@@ -477,7 +474,7 @@ export default function LogsPanel({
     const [copied, setCopied] = React.useState(false);
     const [atBottom, setAtBottom] = React.useState(true);
     const [view, setView] = React.useState('logs'); // phones: logs | system
-    const [menuAnchor, setMenuAnchor] = React.useState(null);
+    const [menuOpen, setMenuOpen] = React.useState(false);
     // The feed element is new after a layout or Logs/system switch: open it at
     // the newest line again.
     React.useLayoutEffect(() => {
@@ -570,7 +567,7 @@ export default function LogsPanel({
     const lastTime = timeStrOf(decorated[decorated.length - 1] && decorated[decorated.length - 1].entry);
 
     if (isMobile) {
-        const pick = (fn) => () => { setMenuAnchor(null); fn(); };
+        const sourceName = (name) => (isModelContainer(name) ? shortModelLabel(name) : name);
         return (
             <div className="mlogs" data-view={view}>
                 <div className="mseg" role="tablist" aria-label="Logs or system resources">
@@ -580,42 +577,54 @@ export default function LogsPanel({
                 {view === 'system' ? resources : (
                     <>
                         <div className="mlogs__tools">
-                            <div className="mlogs__search">
-                                <SearchIcon size={16} strokeWidth={2} aria-hidden="true" />
+                            <div className="mfind">
+                                <SearchIcon size={18} strokeWidth={1.75} aria-hidden="true" />
                                 <input type="text" inputMode="search" aria-label="Search logs" placeholder="Search logs" autoCapitalize="none" autoCorrect="off" value={logSearch} onChange={(e) => setLogSearch(e.target.value)} />
                                 {logSearch && <button type="button" aria-label="Clear search" onClick={() => setLogSearch('')}><ClearIcon size={16} strokeWidth={2} /></button>}
                             </div>
-                            <button type="button" className="mlogs__more" aria-label="Log actions" aria-haspopup="menu" onClick={(e) => setMenuAnchor(e.currentTarget)}><MoreVertical size={20} strokeWidth={1.75} /></button>
-                            <Menu anchorEl={menuAnchor} open={!!menuAnchor} onClose={() => setMenuAnchor(null)}>
-                                <MenuItem onClick={pick(copyAll)}>Copy shown lines</MenuItem>
-                                <MenuItem onClick={pick(downloadAll)}>Download shown lines</MenuItem>
-                                <MenuItem onClick={pick(() => setShowVerbose((v) => !v))}>{showVerbose ? 'Hide' : 'Show'} engine internals{!showVerbose && engineHiddenCount ? ` (${engineHiddenCount})` : ''}</MenuItem>
-                                <MenuItem onClick={pick(clear)}>Clear this view</MenuItem>
-                            </Menu>
+                            <button type="button" className="app-icon" aria-label="Log actions" aria-haspopup="dialog" onClick={() => setMenuOpen(true)}><MoreVertical size={20} strokeWidth={1.75} /></button>
                         </div>
-                        <div className="mlogs__chips">
+                        <div className="mchips mchips--line">
                             {sources.length > 1 && (
-                                <select aria-label="Source" value={sourceFilter} data-active={sourceFilter !== 'all'} onChange={(e) => setSourceFilter(e.target.value)}>
-                                    <option value="all">All sources</option>
-                                    {sources.map(([name, count]) => <option key={name} value={name}>{isModelContainer(name) ? shortModelLabel(name) : name} ({count})</option>)}
-                                </select>
+                                <label className="mchip mchip--select" data-active={sourceFilter !== 'all'}>
+                                    <span>{sourceFilter === 'all' ? 'All sources' : sourceName(sourceFilter)}</span>
+                                    <ChevronDownIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+                                    <select aria-label="Source" value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+                                        <option value="all">All sources</option>
+                                        {sources.map(([name, count]) => <option key={name} value={name}>{sourceName(name)} ({count})</option>)}
+                                    </select>
+                                </label>
                             )}
                             {FILTER_PILLS.map((f) => (
-                                <button key={f.key} type="button" aria-pressed={logFilter === f.key} onClick={() => setLogFilter(f.key)}>
+                                <button key={f.key} type="button" className="mchip" aria-pressed={logFilter === f.key} onClick={() => setLogFilter(f.key)}>
                                     {f.color && <i style={{ background: f.color }} />}{f.label} <small>{logCounts[f.key]}</small>
                                 </button>
                             ))}
                         </div>
                         <div className="mlogs__wrap">
-                            <div ref={logsContainerRef} onScroll={onScroll} className="mlogs__feed" style={{ backgroundColor: logSurfaceBg, borderColor: logSurfaceBorder }}>
+                            <div ref={logsContainerRef} onScroll={onScroll} className="mlogs__feed" style={{ backgroundColor: logSurfaceBg, borderColor: logSurfaceBorder, color: dimTextColor }}>
                                 {visible.length === 0
-                                    ? <p style={{ color: emptyTextColor }}>{logs.length ? 'No matching lines' : 'Waiting for activity. The server keeps recording while this page is closed.'}</p>
+                                    ? <p>{logs.length ? 'No matching lines' : 'Waiting for activity. The server keeps recording while this page is closed.'}</p>
                                     : lines}
                             </div>
                             {!atBottom && visible.length > 0 && (
-                                <button type="button" className="mlogs__jump" onClick={jumpToLatest}><ArrowDownIcon size={16} strokeWidth={2.2} /> Latest</button>
+                                <button type="button" className="mlogs__jump" onClick={jumpToLatest}><ArrowDownIcon size={15} strokeWidth={2} /> Latest</button>
                             )}
                         </div>
+                        <ActionSheet
+                            open={menuOpen}
+                            title="Logs"
+                            onClose={() => setMenuOpen(false)}
+                            actions={[
+                                { icon: CopyIcon, label: 'Copy the lines shown', onClick: copyAll },
+                                { icon: DownloadIcon, label: 'Download the lines shown', onClick: downloadAll },
+                                {
+                                    icon: showVerbose ? EyeOffIcon : EyeIcon, label: `${showVerbose ? 'Hide' : 'Show'} engine internals`,
+                                    note: !showVerbose && engineHiddenCount ? `${engineHiddenCount} lines are hidden now` : undefined, onClick: () => setShowVerbose((v) => !v),
+                                },
+                                { icon: TrashIcon, label: 'Clear this view', note: 'Only in this browser', onClick: clear },
+                            ]}
+                        />
                     </>
                 )}
             </div>

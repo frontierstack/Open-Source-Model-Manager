@@ -6,7 +6,6 @@ import CircularProgress from '@mui/material/CircularProgress';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
-import DialogTitle from '@mui/material/DialogTitle';
 import FormControl from '@mui/material/FormControl';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import InputLabel from '@mui/material/InputLabel';
@@ -17,6 +16,7 @@ import TextField from '@mui/material/TextField';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { defaultEngineForm, EngineHint, EnginePicker, EngineLoadForm } from './EnginesCard';
+import DialogHead from './shared/DialogHead';
 import GpuSelector from './shared/GpuSelector';
 import MobileMore from './shared/MobileMore';
 import useBackClose from './shared/useBackClose';
@@ -280,21 +280,34 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                 fullWidth
                 fullScreen={isMobile}
             >
-                <DialogTitle sx={{ pb: 1 }}>
+                <DialogHead
+                    onClose={closeHf}
+                    disabled={hfLoading}
+                    note={`${hfLoadDialog.format ? `${hfLoadDialog.format.toUpperCase()} · ` : ''}The engine downloads weights from HuggingFace on first start`}
+                    sx={{ pb: 1 }}
+                >
                     Load from Hugging Face
-                    <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', mt: 0.5 }}>
-                        {hfLoadDialog.format ? `${hfLoadDialog.format.toUpperCase()} · ` : ''}The engine downloads weights from HuggingFace on first start
-                    </Typography>
-                </DialogTitle>
+                </DialogHead>
                 <DialogContent>
-                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
-                        <TextField
-                            label="HuggingFace repo"
-                            value={hfLoadDialog.repoId}
-                            disabled
-                            size="small"
-                            InputProps={{ sx: { fontFamily: 'monospace' } }}
-                        />
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: { xs: 0, md: 1 } }}>
+                        {isMobile ? (
+                            <div className="mabout">
+                                <h3>{hfLoadDialog.repoId}</h3>
+                                <p>
+                                    {hfLoadDialog.format === 'cached'
+                                        ? 'Already downloaded: the files in the cache are used.'
+                                        : `${hfLoadDialog.format ? `${hfLoadDialog.format.toUpperCase()}. ` : ''}The engine downloads the weights from Hugging Face on first start.`}
+                                </p>
+                            </div>
+                        ) : (
+                            <TextField
+                                label="HuggingFace repo"
+                                value={hfLoadDialog.repoId}
+                                disabled
+                                size="small"
+                                InputProps={{ sx: { fontFamily: 'monospace' } }}
+                            />
+                        )}
                         <EngineHint hfRepoId={hfLoadDialog.open ? hfLoadDialog.repoId : ''} format={hfLoadDialog.format} />
                         <FormControl size="small" fullWidth>
                             <InputLabel>Engine</InputLabel>
@@ -372,6 +385,7 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                             <InputLabel>Tool-call parser</InputLabel>
                             <Select
                                 label="Tool-call parser"
+                                displayEmpty={isMobile}
                                 value={hfLoadConfig.toolCallParser}
                                 onChange={e => setHfLoadConfig(c => ({ ...c, toolCallParser: e.target.value }))}
                             >
@@ -406,15 +420,17 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                             control={<Switch checked={hfLoadConfig.enforceEager} onChange={e => setHfLoadConfig(c => ({ ...c, enforceEager: e.target.checked }))} />}
                             label="Enforce eager (disable CUDA graphs)"
                         />
-                        <Typography variant="caption" sx={{ color: 'text.secondary', mt: -1.5, ml: 5 }}>
+                        <Typography variant="caption" sx={{ color: 'text.secondary', mt: -1.5, ml: { xs: 0, md: 5 } }}>
                             Off (default) uses CUDA graphs for ~10-30% more throughput. Flip ON only if you hit cudaErrorUnsupportedPtxVersion (older driver / arch).
                         </Typography>
                     </Box>
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => setHfLoadDialog({ open: false, repoId: '', format: '' })} disabled={hfLoading}>
-                        Cancel
-                    </Button>
+                    {!isMobile && (
+                        <Button onClick={() => setHfLoadDialog({ open: false, repoId: '', format: '' })} disabled={hfLoading}>
+                            Cancel
+                        </Button>
+                    )}
                     <Button onClick={handleLoadHf} variant="contained" disabled={hfLoading}>
                         {hfLoading ? <CircularProgress size={18} /> : { sglang: 'Load with SGLang', vllm: 'Load with vLLM' }[hfLoadConfig.engine] || 'Load'}
                     </Button>
@@ -431,21 +447,20 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                 fullWidth
                 fullScreen={isMobile}
             >
-                <DialogTitle sx={{ pb: 1 }}>
+                <DialogHead onClose={closeLibrary} disabled={llamacppLoading} note="Pick the engine, then its settings" sx={{ pb: 1 }}>
                     Load model
-                    <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', mt: 0.5 }}>
-                        Pick the engine, then its settings
-                    </Typography>
-                </DialogTitle>
+                </DialogHead>
                 <DialogContent>
-                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1 }}>
-                        <TextField
-                            label="Model"
-                            value={llamacppLoadDialog.modelName}
-                            disabled
-                            size="small"
-                            InputProps={{ sx: { fontFamily: 'monospace' } }}
-                        />
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: { xs: 0, md: 1 } }}>
+                        {isMobile ? <div className="mabout"><h3>{llamacppLoadDialog.modelName}</h3></div> : (
+                            <TextField
+                                label="Model"
+                                value={llamacppLoadDialog.modelName}
+                                disabled
+                                size="small"
+                                InputProps={{ sx: { fontFamily: 'monospace' } }}
+                            />
+                        )}
                         <EnginePicker
                             engines={loadEngines && loadEngines.engines}
                             recommended={loadEngines && loadEngines.recommended}
@@ -470,7 +485,7 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                         {(() => {
                             const matchedModel = models.find(m => m.name === llamacppLoadDialog.modelName);
                             return matchedModel?.fileSize ? (
-                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, p: 1, bgcolor: 'action.hover', borderRadius: 1 }}>
+                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, p: { md: 1 }, bgcolor: { md: 'action.hover' }, borderRadius: 1 }}>
                                     <Typography variant="caption" sx={{ flex: 1, color: 'text.secondary' }}>
                                         {(matchedModel.fileSize / 1024 / 1024 / 1024).toFixed(1)} GB on disk
                                     </Typography>
@@ -509,6 +524,7 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                                     <InputLabel>Multi-GPU split</InputLabel>
                                     <Select
                                         value={llamacppConfig.splitMode || ''}
+                                        displayEmpty={isMobile}
                                         label="Multi-GPU split"
                                         onChange={e => {
                                             const next = { ...llamacppConfig, splitMode: e.target.value };
@@ -564,6 +580,7 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                                                 <InputLabel>Table precision</InputLabel>
                                                 <Select
                                                     value={llamacppConfig.ngramTable || ''}
+                                                    displayEmpty={isMobile}
                                                     label="Table precision"
                                                     onChange={e => setLlamacppConfig(c => ({ ...c, ngramTable: e.target.value }))}
                                                     disabled={llamacppLoading}
@@ -841,9 +858,11 @@ export default function LoadDialogs({ showSnackbar, fetchInstances, fetchModels,
                     </Box>
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => setLlamacppLoadDialog({ open: false, modelName: '' })} disabled={llamacppLoading}>
-                        Cancel
-                    </Button>
+                    {!isMobile && (
+                        <Button onClick={() => setLlamacppLoadDialog({ open: false, modelName: '' })} disabled={llamacppLoading}>
+                            Cancel
+                        </Button>
+                    )}
                     <Button
                         onClick={loadEngine === 'llamacpp' ? handleLoadLlamacppFromDialog : handleLoadOtherEngine}
                         variant="contained"

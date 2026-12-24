@@ -1,6 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import Dialog from '@mui/material/Dialog';
+import DialogActions from '@mui/material/DialogActions';
+import DialogContent from '@mui/material/DialogContent';
 import { X as CloseIcon } from 'lucide-react';
+import DialogHead from './shared/DialogHead';
+import { usePhone } from './shared/phone';
 import useBackClose from './shared/useBackClose';
 
 // Tailwind dialog primitive replacing MUI's <Dialog>. Used by the
@@ -17,8 +22,8 @@ import useBackClose from './shared/useBackClose';
 //   - Body scroll lock while open.
 //   - Auto-focus the panel on open so subsequent Tab traps inside it
 //     reasonably well without a full focus-trap library.
-//   - Mobile: full-screen panel (max-h-screen, rounded-none) so
-//     long forms aren't truncated under the keyboard.
+//   - Phones: the app's full-screen dialog (title bar, scrolling part,
+//     buttons above the keyboard).
 //   - Desktop: centered, sized via size prop (sm | md | lg | xl).
 //
 // Layout slots:
@@ -37,6 +42,7 @@ const SIZE_MAX_WIDTH = {
 };
 
 export function ModalBody({ children, className = '' }) {
+    if (usePhone()) return <DialogContent>{children}</DialogContent>;
     return (
         <div
             className={`flex-1 overflow-y-auto px-5 py-4 ${className}`}
@@ -68,6 +74,7 @@ export default function Modal({
     closable = true,
     children,
 }) {
+    const phone = usePhone();
     const panelRef = useRef(null);
     // Callers pass a new onClose on every render; the effect below must not run
     // again for it, or each keystroke in a field moves the focus to the panel.
@@ -77,7 +84,7 @@ export default function Modal({
 
     // ESC + body-scroll lock
     useEffect(() => {
-        if (!open) return undefined;
+        if (!open || phone) return undefined;
         function onKey(e) {
             if (e.key === 'Escape' && closable) {
                 e.stopPropagation();
@@ -96,13 +103,22 @@ export default function Modal({
             document.removeEventListener('keydown', onKey);
             document.body.style.overflow = prevOverflow;
         };
-    }, [open, closable]);
+    }, [open, closable, phone]);
 
+    if (phone) {
+        return (
+            <Dialog fullScreen open={open} onClose={closable ? onClose : undefined}>
+                <DialogHead onClose={onClose} disabled={!closable}>{title}</DialogHead>
+                {children}
+                {footer && <DialogActions>{footer}</DialogActions>}
+            </Dialog>
+        );
+    }
     if (!open || typeof document === 'undefined') return null;
 
     const node = (
         <div
-            className="app-modal fixed inset-0 z-[1300] flex items-center justify-center px-0 py-0 sm:px-4 sm:py-6"
+            className="fixed inset-0 z-[1300] flex items-center justify-center px-0 py-0 sm:px-4 sm:py-6"
             style={{
                 backgroundColor: 'rgba(0, 0, 0, 0.55)',
                 backdropFilter: 'blur(4px)',

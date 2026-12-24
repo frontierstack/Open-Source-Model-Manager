@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import Drawer from '@mui/material/Drawer';
-import { LogOut, MoreHorizontal } from 'lucide-react';
-import useBackClose from './shared/useBackClose';
+import { MoreHorizontal } from 'lucide-react';
+import Sheet, { SheetRow } from './shared/Sheet';
 
 const SHORT_LABEL = { 1: 'Models', 7: 'Sandbox' };
 // Used until the user has arranged the tabs themselves on a desktop; after
@@ -9,11 +8,9 @@ const SHORT_LABEL = { 1: 'Models', 7: 'Sandbox' };
 const DEFAULT_PRIMARY = [0, 1, 3, 5, 10, 4];
 
 // Phones and small tablets: bottom bar with the main tabs plus "More", a sheet
-// holding the rest, the connection state and the account. In a short landscape
-// view the bar becomes a rail on the left (see .mnav in index.css).
-export default function MobileNav({ tabs, visibleOrder, activeId, slots, user, wsConnected, activeModels, onSelect, onLogout }) {
+// holding the rest. On a phone on its side the bar is a rail on the left.
+export default function MobileNav({ tabs, visibleOrder, activeId, slots, onSelect }) {
     const [moreOpen, setMoreOpen] = useState(false);
-    useBackClose(moreOpen, () => setMoreOpen(false));
 
     let arranged = false;
     try { arranged = !!localStorage.getItem('tabOrder'); } catch (_) { /* storage off */ }
@@ -34,42 +31,22 @@ export default function MobileNav({ tabs, visibleOrder, activeId, slots, user, w
                     const active = id === activeId;
                     return (
                         <button key={id} type="button" className="mnav__item" data-active={active} aria-current={active ? 'page' : undefined} onClick={() => onSelect(id)}>
-                            <span className="mnav__icon">{tab.icon}</span>
-                            <span className="mnav__label">{SHORT_LABEL[id] || tab.label}</span>
+                            {tab.icon}
+                            <span>{SHORT_LABEL[id] || tab.label}</span>
                         </button>
                     );
                 })}
                 <button type="button" className="mnav__item" data-active={inMore} aria-label="More" aria-haspopup="dialog" aria-expanded={moreOpen} onClick={() => setMoreOpen(true)}>
-                    <span className="mnav__icon"><MoreHorizontal size={18} strokeWidth={1.75} /></span>
-                    <span className="mnav__label">{inMore ? (SHORT_LABEL[activeId] || tabOf(activeId)?.label) : 'More'}</span>
+                    <MoreHorizontal strokeWidth={1.75} />
+                    <span>{inMore ? (SHORT_LABEL[activeId] || tabOf(activeId)?.label) : 'More'}</span>
                 </button>
             </nav>
-            <Drawer anchor="bottom" open={moreOpen} onClose={() => setMoreOpen(false)} PaperProps={{ className: 'msheet', role: 'dialog', 'aria-label': 'More pages' }}>
-                <div className="msheet__grip" aria-hidden="true" />
-                <div className="mnav-more">
-                    {rest.map((id) => {
-                        const tab = tabOf(id);
-                        if (!tab) return null;
-                        return (
-                            <button key={id} type="button" className="mnav-more__row" data-active={id === activeId} aria-current={id === activeId ? 'page' : undefined} onClick={() => { setMoreOpen(false); onSelect(id); }}>
-                                <span className="mnav__icon">{tab.icon}</span>
-                                <span>{tab.label}</span>
-                            </button>
-                        );
-                    })}
-                </div>
-                <div className="mnav-more__foot">
-                    <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{user?.username || 'User'}</div>
-                        <div className="mnav-more__state" data-ok={wsConnected}>
-                            {wsConnected ? 'Connected' : 'Reconnecting…'}{activeModels ? ` · ${activeModels} model${activeModels === 1 ? '' : 's'} running` : ''}
-                        </div>
-                    </div>
-                    <button type="button" className="mnav-more__out" onClick={onLogout}>
-                        <LogOut size={16} strokeWidth={1.75} /> Sign out
-                    </button>
-                </div>
-            </Drawer>
+            <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="More">
+                {rest.map((id) => {
+                    const tab = tabOf(id);
+                    return tab && <SheetRow key={id} icon={tab.icon} label={tab.label} active={id === activeId} onClick={() => { setMoreOpen(false); onSelect(id); }} />;
+                })}
+            </Sheet>
         </>
     );
 }

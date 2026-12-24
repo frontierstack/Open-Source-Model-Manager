@@ -216,6 +216,7 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
             icon={Users}
             title="Agents & routing"
             summary={`${profileName} · ${running.length ? `${running.length} instance${running.length === 1 ? '' : 's'}, ${totalSlots} slots, smart routing` : 'no model loaded'}`}
+            note="How should the models work?"
             defaultOpen={open || !!error}
             actions={(
                 <>
@@ -291,8 +292,8 @@ export default function ModelRolesCard({ instances = [], isAdmin = false }) {
                     </div>
                 </Collapse>
 
-                <div>
-                    <div className="mm-eyebrow mb-2">How should the models work?</div>
+                <div className="phone:order-first">
+                    <div className="mm-eyebrow mb-2 phone:hidden">How should the models work?</div>
                     <div className="mm-ag-seg" role="radiogroup" aria-label="How should the models work?">
                         {PROFILES.map((p) => (
                             <button

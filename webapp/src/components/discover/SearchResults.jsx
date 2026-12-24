@@ -10,6 +10,7 @@ import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { RestartAltIcon, CloudDownloadIcon, FavoriteIcon, MemoryIcon, NavigateBeforeIcon, NavigateNextIcon } from '../Icons';
 import { formatBytes, extractParameterSize } from '../shared/modelFiles';
+import { scrollToTop } from '../shared/phone';
 import { SIZE_FILTERS } from './filters';
 
 const ITEMS_PER_PAGE = 24;
@@ -357,7 +358,7 @@ const ResultRow = memo(function ResultRow({ model, size, partialMatch, resumingM
                 </span>
                 <span className="disc-row__owner">{model.id.split('/')[0]}</span>
                 <span className="disc-row__meta">
-                    {format && <span style={{ color: format.textColor, fontWeight: 650 }}>{format.label}</span>}
+                    {format && <b>{format.label}</b>}
                     {size && typeof size.totalBytes === 'number' && <span>{formatBytes(size.totalBytes)}</span>}
                     {getModelTypeTags(model.id, model.tags).slice(0, 2).map((t) => <span key={t.label}>{t.label}</span>)}
                     {model.contextLength > 0 && <span>{contextLabel(model.contextLength)} context</span>}
@@ -404,14 +405,14 @@ function SearchResults({ searchResults, searchPage, setSearchPage, searchSortBy,
     if (isMobile) {
         const turn = (page) => {
             setSearchPage(page);
-            window.scrollTo(0, 0);
+            scrollToTop();
         };
         return (
             <section aria-label="Search results">
                 <p className="disc-count" role="status">
-                    {searchResults.length} model{searchResults.length === 1 ? '' : 's'}{totalPages > 1 ? ` · page ${searchPage} of ${totalPages}` : ''}
+                    {searchResults.length} model{searchResults.length === 1 ? '' : 's'}{totalPages > 1 ? `, page ${searchPage} of ${totalPages}` : ''}
                 </p>
-                <ul className="disc-list">
+                <ul className="mlist">
                     {paginatedResults.map((model) => <ResultRow key={model.id} {...cardProps(model)} />)}
                 </ul>
                 {totalPages > 1 && (

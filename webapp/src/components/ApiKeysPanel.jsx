@@ -10,7 +10,6 @@ import Collapse from '@mui/material/Collapse';
 import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
-import DialogTitle from '@mui/material/DialogTitle';
 import FormControl from '@mui/material/FormControl';
 import FormControlLabel from '@mui/material/FormControlLabel';
 import Grid from '@mui/material/Grid';
@@ -29,12 +28,43 @@ import TextField from '@mui/material/TextField';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import { VpnKeyIcon, AddIcon, SaveIcon, ContentCopyIcon, VisibilityOffIcon, VisibilityIcon, EditIcon, StopIcon, PlayArrowIcon, RestartAltIcon, DeleteIcon } from './Icons';
-import ApiKeyList from './ApiKeyList';
+import ApiKeyList, { CreatedKeySheet } from './ApiKeyList';
+import ask from './shared/ask';
+import DialogHead from './shared/DialogHead';
+import { scrollToTop } from './shared/phone';
 import SectionHeader from './shared/SectionHeader';
 import { okJson } from './shared/http';
 import useBackClose from './shared/useBackClose';
-import { stackedTableSx } from './shared/tableSx';
 import { useKept } from './shared/useKept';
+
+const PERMISSIONS = [
+    ['query', 'Query Models'], ['query_web', 'Query Web'], ['agents', 'Manage Agents'], ['skills', 'Manage Tools'],
+    ['automation', 'Automation'], ['models', 'Manage Models'], ['instances', 'Manage Instances'], ['admin', 'Admin Access'],
+];
+
+// Desktop: a select field. Phones: every permission as a chip, all in view.
+const PermissionField = ({ value, onChange, isMobile }) => (isMobile ? (
+    <div role="group" aria-label="Permissions">
+        <div className="mlabel">Permissions</div>
+        <div className="mchips">
+            {PERMISSIONS.map(([id, label]) => {
+                const on = value.includes(id);
+                return (
+                    <button key={id} type="button" className="mchip" aria-pressed={on} onClick={() => onChange(on ? value.filter((p) => p !== id) : [...value, id])}>
+                        {label}
+                    </button>
+                );
+            })}
+        </div>
+    </div>
+) : (
+    <FormControl fullWidth size="small">
+        <InputLabel>Permissions</InputLabel>
+        <Select multiple value={value} onChange={(e) => onChange(e.target.value)} label="Permissions">
+            {PERMISSIONS.map(([id, label]) => <MenuItem key={id} value={id}>{label}</MenuItem>)}
+        </Select>
+    </FormControl>
+));
 
 // API Keys tab (admin): list, create and edit keys.
 function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClipboard, apiKeys }) {
@@ -89,7 +119,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
             setCreatedKeyData(data);
             if (isMobile) {
                 setShowCreateKeyDialog(false);
-                window.scrollTo(0, 0);
+                scrollToTop();
             }
             setNewKeyName('');
             setNewKeyPermissions(['query', 'models']);
@@ -112,10 +142,8 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
         return false;
     };
 
-    const handleDeleteApiKey = (id, name) => {
-        if (!confirm(`Are you sure you want to delete the API key "${name}"?`)) {
-            return;
-        }
+    const handleDeleteApiKey = async (id, name) => {
+        if (!await ask(`Delete the API key "${name}"?\n\nPrograms that use it stop working.`)) return;
 
         fetch(`/api/api-keys/${id}`, {
             method: 'DELETE',
@@ -213,24 +241,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                 />
             </Grid>
             <Grid item xs={12} md={6}>
-                <FormControl fullWidth size="small">
-                    <InputLabel>Permissions</InputLabel>
-                    <Select
-                        multiple
-                        value={newKeyPermissions}
-                        onChange={(e) => setNewKeyPermissions(e.target.value)}
-                        label="Permissions"
-                    >
-                        <MenuItem value="query">Query Models</MenuItem>
-                        <MenuItem value="query_web">Query Web</MenuItem>
-                        <MenuItem value="agents">Manage Agents</MenuItem>
-                        <MenuItem value="skills">Manage Tools</MenuItem>
-                        <MenuItem value="automation">Automation</MenuItem>
-                        <MenuItem value="models">Manage Models</MenuItem>
-                        <MenuItem value="instances">Manage Instances</MenuItem>
-                        <MenuItem value="admin">Admin Access</MenuItem>
-                    </Select>
-                </FormControl>
+                <PermissionField value={newKeyPermissions} onChange={setNewKeyPermissions} isMobile={isMobile} />
             </Grid>
             <Grid item xs={12}>
                 <FormControlLabel
@@ -335,24 +346,7 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                 />
             </Grid>
             <Grid item xs={12} md={6}>
-                <FormControl fullWidth size="small">
-                    <InputLabel>Permissions</InputLabel>
-                    <Select
-                        multiple
-                        value={editKeyPermissions}
-                        onChange={(e) => setEditKeyPermissions(e.target.value)}
-                        label="Permissions"
-                    >
-                        <MenuItem value="query">Query Models</MenuItem>
-                        <MenuItem value="query_web">Query Web</MenuItem>
-                        <MenuItem value="agents">Manage Agents</MenuItem>
-                        <MenuItem value="skills">Manage Tools</MenuItem>
-                        <MenuItem value="automation">Automation</MenuItem>
-                        <MenuItem value="models">Manage Models</MenuItem>
-                        <MenuItem value="instances">Manage Instances</MenuItem>
-                        <MenuItem value="admin">Admin Access</MenuItem>
-                    </Select>
-                </FormControl>
+                <PermissionField value={editKeyPermissions} onChange={setEditKeyPermissions} isMobile={isMobile} />
             </Grid>
             <Grid item xs={12}>
                 <Autocomplete
@@ -469,12 +463,11 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
 
     if (isMobile) {
         return (
-            <div className="mpage">
-                <div className="mpage__bar">
+            <>
+                <div className="mbar">
                     <p>{apiKeys.length} key{apiKeys.length === 1 ? '' : 's'}</p>
-                    <Button variant="contained" startIcon={<AddIcon />} onClick={() => setShowCreateKeyDialog(true)}>New key</Button>
+                    <Button variant="contained" size="small" startIcon={<AddIcon sx={{ fontSize: 16 }} />} onClick={() => setShowCreateKeyDialog(true)}>New key</Button>
                 </div>
-                {createdNotice}
                 {apiKeys.length === 0
                     ? <p className="disc-empty">No API keys yet. Create one to use the models from your own programs.</p>
                     : (
@@ -488,22 +481,21 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                         />
                     )}
                 <Dialog fullScreen open={showCreateKeyDialog} onClose={() => setShowCreateKeyDialog(false)}>
-                    <DialogTitle>New API key</DialogTitle>
-                    <DialogContent><Grid container spacing={2} sx={{ pt: 1 }}>{createFields}</Grid></DialogContent>
+                    <DialogHead onClose={() => setShowCreateKeyDialog(false)}>New API key</DialogHead>
+                    <DialogContent><Grid container rowSpacing={2.25}>{createFields}</Grid></DialogContent>
                     <DialogActions>
-                        <Button variant="outlined" onClick={() => setShowCreateKeyDialog(false)}>Cancel</Button>
                         <Button variant="contained" onClick={handleCreateApiKey}>Create key</Button>
                     </DialogActions>
                 </Dialog>
                 <Dialog fullScreen open={!!editingKey} onClose={() => setEditingKey(null)}>
-                    <DialogTitle>Edit API key</DialogTitle>
-                    <DialogContent><Grid container spacing={2} sx={{ pt: 1 }}>{editFields}</Grid></DialogContent>
+                    <DialogHead onClose={() => setEditingKey(null)}>Edit API key</DialogHead>
+                    <DialogContent><Grid container rowSpacing={2.25}>{editFields}</Grid></DialogContent>
                     <DialogActions>
-                        <Button variant="outlined" onClick={() => setEditingKey(null)}>Cancel</Button>
                         <Button variant="contained" onClick={handleUpdateApiKey}>Save</Button>
                     </DialogActions>
                 </Dialog>
-            </div>
+                <CreatedKeySheet created={createdKeyData} onClose={() => setCreatedKeyData(null)} onCopy={copyToClipboard} />
+            </>
         );
     }
 
@@ -520,12 +512,11 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                             />
                             <Button
                                 variant="contained"
-                                size={isMobile ? 'small' : 'medium'}
                                 startIcon={<AddIcon />}
                                 onClick={() => setShowCreateKeyDialog(!showCreateKeyDialog)}
                                 sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
                             >
-                                {isMobile ? 'Create' : 'Create API Key'}
+                                Create API Key
                             </Button>
                         </Box>
 
@@ -598,8 +589,8 @@ function ApiKeysPanel({ showSnackbar, fetchApiKeys, isMobile, skills, copyToClip
                                 </Typography>
                             </Box>
                         ) : (
-                            <TableContainer sx={{ overflowX: { xs: 'visible', md: 'auto' } }}>
-                                <Table size="small" className="ms-stacked" sx={stackedTableSx(['Name', 'Key', 'Secret', 'Permissions', 'Limits', 'Status', 'Tokens today', 'Created', 'Actions'])}>
+                            <TableContainer sx={{ overflowX: 'auto' }}>
+                                <Table size="small">
                                     <TableHead>
                                         <TableRow>
                                             <TableCell>Name</TableCell>

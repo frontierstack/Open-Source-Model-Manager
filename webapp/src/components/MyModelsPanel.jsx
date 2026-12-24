@@ -1,9 +1,13 @@
 import React from 'react';
 import { HardDrive as StorageIcon } from 'lucide-react';
+import { PhoneSection } from './ModelsSection';
+import { scrollToTop } from './shared/phone';
+import { useKept } from './shared/useKept';
 
 // Page header for the My Models tab: title, three figures (loaded, downloaded,
 // on disk) and jump links to each section below. Sections open when jumped to
-// (see ModelsSection's `models-section-open` listener).
+// (see ModelsSection's `models-section-open` listener). On phones the links are
+// tabs that show one section at a time.
 
 const LINKS = [
     ['running', 'Running'],
@@ -12,6 +16,7 @@ const LINKS = [
     ['engines', 'Engines'],
     ['roles', 'Model roles'],
 ];
+const PHONE_LABEL = { 'hf-cache': 'Cache', roles: 'Agents' };
 
 function Stat({ label, value }) {
     return (
@@ -30,20 +35,25 @@ function jump(id) {
     }, 30);
 }
 
-export default function MyModelsPanel({ instancesLoaded = 0, modelsCount = 0, diskBytes = 0, hasHfCache = false, isMobile = false, children }) {
+export default function MyModelsPanel({ instancesLoaded = 0, modelsCount = 0, diskBytes = 0, hasRunning = false, hasHfCache = false, isMobile = false, children }) {
+    const [tab, setTab] = useKept('models.phoneTab', null);
     const disk = diskBytes > 0 ? `${(diskBytes / 1024 ** 3).toFixed(diskBytes > 100 * 1024 ** 3 ? 0 : 1)} GB` : '—';
-    const links = LINKS.filter(([id]) => (id === 'running' ? instancesLoaded > 0 : id === 'hf-cache' ? hasHfCache : true));
+    const links = LINKS.filter(([id]) => (id === 'running' ? (isMobile ? hasRunning : instancesLoaded > 0) : id === 'hf-cache' ? hasHfCache : true));
     if (isMobile) {
+        const current = links.some(([id]) => id === tab) ? tab : links[0][0];
         return (
-            <div className="mmod">
-                <p className="mmod__facts">
-                    <b>{instancesLoaded}</b> running <i>·</i> <b>{modelsCount}</b> downloaded <i>·</i> <b>{disk}</b> on disk
-                </p>
-                <nav className="mmod__jumps" aria-label="My Models sections">
-                    {links.map(([id, label]) => <button key={id} type="button" onClick={() => jump(id)}>{id === 'roles' ? 'Agents' : label}</button>)}
-                </nav>
+            <PhoneSection.Provider value={current}>
+                <div className="mtabs">
+                    <div className="mseg" role="tablist" aria-label="My Models sections">
+                        {links.map(([id, label]) => (
+                            <button key={id} type="button" role="tab" aria-selected={id === current} aria-controls={`models-section-${id}`} onClick={() => { setTab(id); scrollToTop(); }}>
+                                {PHONE_LABEL[id] || label}
+                            </button>
+                        ))}
+                    </div>
+                </div>
                 {children}
-            </div>
+            </PhoneSection.Provider>
         );
     }
     return (
