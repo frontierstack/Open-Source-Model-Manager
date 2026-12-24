@@ -3769,41 +3769,12 @@ export default function ChatContainer({
                     onToggleArtifacts={artifacts.length > 0 ? () => setArtifactsOpen(o => !o) : null}
                 />
 
-                {/* Content area - centered when empty, normal when messages */}
-                {chatIsEmpty ? (
-                    <div className="chat-empty-stage flex-1 flex flex-col items-center justify-center px-4 pb-[8vh] supports-[height:100svh]:pb-[8svh]">
-                        <div className="chat-empty-composer w-full max-w-2xl">
-                            <ChatInput
-                                onSend={handleSendMessage}
-                                onStop={handleStopGeneration}
-                                isStreaming={isStreaming}
-                                disabled={!settings.model}
-                                attachments={attachments}
-                                onAddAttachment={addAttachment}
-                                onRemoveAttachment={removeAttachment}
-                                onClearAllAttachments={clearAttachments}
-                                onUploadError={(msg) => showSnackbar(msg, 'error')}
-                                systemPrompts={systemPrompts}
-                                selectedSystemPromptId={settings.selectedSystemPromptId}
-                                onSystemPromptSelect={(id) => updateSettings({ selectedSystemPromptId: id })}
-                                messages={messages}
-                                maxContextTokens={selectedModelContextSize}
-                                models={combinedModels}
-                                selectedModel={settings.model}
-                                onModelChange={handleModelChange}
-                                modelPair={modelPair}
-                                modelSpeeds={modelSpeeds}
-                                reasoningEffort={settings.reasoningEffort || 'default'}
-                                onReasoningEffortChange={(v) => updateSettings({ reasoningEffort: v })}
-                                queuedMessages={queuedMessages.filter(q => q.conversationId === activeConversationId && q.status !== 'starting' && q.status !== 'working' && q.status !== 'done')}
-                                onQueueMessage={handleQueueMessage}
-                                onRemoveQueued={removeQueuedMessage}
-                            />
-                        </div>
-                    </div>
-                ) : (
-                    <>
-                        {/* Messages */}
+                {/* One chat box for both: in the middle of an empty chat (on phones
+                    at the bottom) and under the messages. It stays mounted, so the
+                    text and the cursor survive the first message and a chat whose
+                    history arrives late. */}
+                <div className={`chat-stage${chatIsEmpty ? ' chat-empty-stage' : ''}`}>
+                    {!chatIsEmpty && (
                         <div className={`flex-1 min-h-0 overflow-hidden flex flex-col${slideDown ? ' animate-messages-enter' : ''}`}>
                             <ChatMessages
                                 messages={messages}
@@ -3819,38 +3790,36 @@ export default function ChatContainer({
                                 header={convoHeader}
                             />
                         </div>
-
-                        {/* Input - slides down from center on first message */}
-                        <div className={`flex-shrink-0 input-area ${slideDown ? 'animate-input-slide-down' : ''}`}>
-                            <ChatInput
-                                onSend={handleSendMessage}
-                                onStop={handleStopGeneration}
-                                isStreaming={isStreaming}
-                                disabled={!settings.model}
-                                attachments={attachments}
-                                onAddAttachment={addAttachment}
-                                onRemoveAttachment={removeAttachment}
-                                onClearAllAttachments={clearAttachments}
-                                onUploadError={(msg) => showSnackbar(msg, 'error')}
-                                systemPrompts={systemPrompts}
-                                selectedSystemPromptId={settings.selectedSystemPromptId}
-                                onSystemPromptSelect={(id) => updateSettings({ selectedSystemPromptId: id })}
-                                messages={messages}
-                                maxContextTokens={selectedModelContextSize}
-                                models={combinedModels}
-                                selectedModel={settings.model}
-                                onModelChange={handleModelChange}
-                                modelPair={modelPair}
-                                modelSpeeds={modelSpeeds}
-                                reasoningEffort={settings.reasoningEffort || 'default'}
-                                onReasoningEffortChange={(v) => updateSettings({ reasoningEffort: v })}
-                                queuedMessages={queuedMessages.filter(q => q.conversationId === activeConversationId && q.status !== 'starting' && q.status !== 'working' && q.status !== 'done')}
-                                onQueueMessage={handleQueueMessage}
-                                onRemoveQueued={removeQueuedMessage}
-                            />
-                        </div>
-                    </>
-                )}
+                    )}
+                    <div className={chatIsEmpty ? 'chat-empty-composer' : `input-area${slideDown ? ' animate-input-slide-down' : ''}`}>
+                        <ChatInput
+                            onSend={handleSendMessage}
+                            onStop={handleStopGeneration}
+                            isStreaming={isStreaming}
+                            disabled={!settings.model}
+                            attachments={attachments}
+                            onAddAttachment={addAttachment}
+                            onRemoveAttachment={removeAttachment}
+                            onClearAllAttachments={clearAttachments}
+                            onUploadError={(msg) => showSnackbar(msg, 'error')}
+                            systemPrompts={systemPrompts}
+                            selectedSystemPromptId={settings.selectedSystemPromptId}
+                            onSystemPromptSelect={(id) => updateSettings({ selectedSystemPromptId: id })}
+                            messages={messages}
+                            maxContextTokens={selectedModelContextSize}
+                            models={combinedModels}
+                            selectedModel={settings.model}
+                            onModelChange={handleModelChange}
+                            modelPair={modelPair}
+                            modelSpeeds={modelSpeeds}
+                            reasoningEffort={settings.reasoningEffort || 'default'}
+                            onReasoningEffortChange={(v) => updateSettings({ reasoningEffort: v })}
+                            queuedMessages={queuedMessages.filter(q => q.conversationId === activeConversationId && q.status !== 'starting' && q.status !== 'working' && q.status !== 'done')}
+                            onQueueMessage={handleQueueMessage}
+                            onRemoveQueued={removeQueuedMessage}
+                        />
+                    </div>
+                </div>
             </div>
 
             {/* Artifacts side panel — LiveArtifacts adds in-progress streaming
