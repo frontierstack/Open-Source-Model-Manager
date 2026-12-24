@@ -8,20 +8,20 @@
  * does nothing there, the text always uses the whole screen.
  */
 export const LAYOUTS = [
-    { id: 'classic', label: 'Classic', hint: 'Your messages in bubbles, answers as plain text' },
-    { id: 'bubbles', label: 'Bubbles', hint: 'Like a messaging app, across the whole window' },
-    { id: 'split', label: 'Side by side', hint: 'Question on the left, its answer on the right' },
-    { id: 'timeline', label: 'Timeline', hint: 'A line down the left with a point for every message' },
-    { id: 'compact', label: 'Compact', hint: 'Names on the left, tight rows, most text on screen' },
-    { id: 'document', label: 'Document', hint: 'Reads like an article, questions are its headings' },
+    { id: 'classic', label: 'Classic', hint: 'Your questions in bubbles, answers as plain text' },
+    { id: 'bubbles', label: 'Bubbles', hint: 'Like a messaging app, both sides in bubbles' },
+    { id: 'split', label: 'Side by side', hint: 'The question stays on the left while you read its answer' },
+    { id: 'timeline', label: 'Timeline', hint: 'One line with a point, name and time for every message' },
+    { id: 'compact', label: 'Compact', hint: 'Tight rows over the whole window, the most text on screen' },
+    { id: 'document', label: 'Document', hint: 'Reads like an article, your questions are its headings' },
 ];
 
 export const TEXT_WIDTHS = [
     { id: 'auto', label: 'Auto', hint: 'What suits the layout' },
-    { id: 'narrow', label: 'Narrow', hint: 'About 75 letters a line' },
-    { id: 'medium', label: 'Medium', hint: 'About 100 letters a line' },
+    { id: 'narrow', label: 'Narrow', hint: 'Short lines, like a book' },
+    { id: 'medium', label: 'Medium', hint: 'Comfortable for most answers' },
     { id: 'wide', label: 'Wide', hint: 'Room for tables and code' },
-    { id: 'full', label: 'Full', hint: 'The whole window' },
+    { id: 'full', label: 'Full', hint: 'Everything the window has' },
 ];
 
 // Names saved before 2026-12-24. The six old layouts nearly all looked the same.

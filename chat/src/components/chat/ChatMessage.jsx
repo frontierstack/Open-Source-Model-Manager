@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Copy, Check, ChevronDown, ChevronUp, Clock, Zap, PlayCircle, AlertCircle, User, RefreshCw, Eye, Code as CodeIcon } from 'lucide-react';
+import { ChevronDown, AlertCircle, Sparkles, User, Eye, Code as CodeIcon } from 'lucide-react';
 import MessageContent from './MessageContent';
 import ThinkingIndicator from './ThinkingIndicator';
 import ToolCallBlock, { BrowserAgentPanel } from './ToolCallBlock';
@@ -9,12 +9,12 @@ import ToolIconStack, { ToolTile } from './ToolIconStack';
 import { PREVIEWABLE_LANGS } from '../../utils/toolCodeArtifacts';
 import SmoothCollapse from './SmoothCollapse';
 import { distinctTools } from '../../utils/toolIcons';
-import { isAttachmentPreviewable } from '../../utils/attachments';
 import { lazyPart } from '../../utils/lazyPart';
 import ChartBlock from './LazyChart';
 import ImageBlock from './ImageBlock';
 import VideoBlock from './VideoBlock';
 import ArtifactList from './ArtifactList';
+import { MessageFiles, QuestionText, questionLength, FoldedAnswer, FoldButton, MessageActions } from './MessageParts';
 import { useChatStore } from '../../stores/useChatStore';
 import { splitNarration, totalToolMs } from '../../utils/narrationSegments';
 import { modelDisplayName } from '../../utils/modelDisplayName';
@@ -957,6 +957,29 @@ function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair, 
     );
 }
 
+// Languages of the fenced blocks the Artifacts panel can show.
+const previewableFences = (text) => (String(text || '').match(/```[\w-]*\s*(?:\[[^\]]+\])?\n[\s\S]*?```/g) || [])
+    .map(block => (block.match(/^```(\w+)/) || [])[1] || '')
+    .filter(lang => PREVIEWABLE_LANGS.has(lang.toLowerCase()));
+
+const embeddedPictures = (text) => (String(text || '').match(/!\[[^\]]*\]\(([^)\s]+)/g) || [])
+    .map(m => m.replace(/^!\[[^\]]*\]\(/, ''));
+
+// Made once: a formatter per message is what costs time in a long chat.
+const TIME = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+const DAY = new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' });
+const FULL = new Intl.DateTimeFormat([], { dateStyle: 'medium', timeStyle: 'short' });
+
+// "web_search, fetch_url ×5"
+const toolNames = (toolCalls) => {
+    const counts = {};
+    for (const tc of toolCalls) {
+        const name = tc?.name || tc?.label || tc?.type || 'tool';
+        counts[name] = (counts[name] || 0) + 1;
+    }
+    return Object.entries(counts).map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(', ');
+};
+
 export default React.memo(function ChatMessage({
     id,
     role,
@@ -987,8 +1010,14 @@ export default React.memo(function ChatMessage({
     onOpenArtifacts,
     streamingStatus,
     handoff,
+    // The part of a reply before a message that joined it; the reply goes on below.
+    steered,
+    // The saved copy of a reply that was just streamed: it is on screen already.
+    noFade,
 }) {
-    const [copied, setCopied] = useState(false);
+    const rootRef = useRef(null);
+    // Phones show when a question was asked after a tap on it.
+    const [timed, setTimed] = useState(false);
     const [reasoningExpanded, setReasoningExpanded] = useState(false);
     const [previewAttachment, setPreviewAttachment] = useState(null);
     // Tool-call group collapse. Always rendered as a collapsible
@@ -1059,13 +1088,10 @@ export default React.memo(function ChatMessage({
         }
         prevStreamingRef.current = isStreaming;
     }, [isStreaming]);
-    const reasoningRef = useRef(null);
-
     // Collapse state lives in the Zustand store so it survives remounts during streaming.
     const collapseKey = id || (isStreaming ? '__streaming__' : null);
     const bodyCollapsed = useChatStore(state => collapseKey ? !!state.collapsedMessageIds[collapseKey] : false);
     const toggleMessageCollapsed = useChatStore(state => state.toggleMessageCollapsed);
-    const setMessageCollapsed = useChatStore(state => state.setMessageCollapsed);
 
     const isUser = role === 'user';
     const displayContent = isStreaming ? streamingContent : content;
@@ -1077,26 +1103,10 @@ export default React.memo(function ChatMessage({
     const split = React.useMemo(() => splitNarration(displayContent, toolCalls), [displayContent, toolCalls]);
     const notesLayout = !isUser && !split.legacy && Array.isArray(toolCalls) && toolCalls.length > 0
         && (isStreaming || !!split.answer.trim());
-    // The two-model exchange, folded into the Working notes card: live rows
-    // while streaming, the durable timeline once committed.
+    // Two-model turns: one live row per model at work, the record afterwards.
     const liveRows = (isStreaming && handoffActive)
         ? handoffRows({ handoff, toolCalls, now: Date.now(), startsRef: handoffStartsRef })
         : [];
-    const notesPair = (() => {
-        if (isStreaming) {
-            if (!liveRows.length) return null;
-            const a = handoffActors(handoff) || {};
-            return { lead: a.lead, assistant: a.assistant, totals: handoffSummary(liveRows), label: teamLabel([a.lead, a.assistant, ...liveRows.map(r => r.model)], true), body: <><HandoffTimeline rows={liveRows} /><TeamBoard entries={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} live /></> };
-        }
-        const steps = exchangeSteps(toolCalls, review);
-        if (!steps.length) return null;
-        const { lead, assistant, label } = exchangeSummary(steps);
-        // The header already carries steps/calls/time; only the delegation
-        // count is new information (the full totals stay on the timeline).
-        const jobs = steps.reduce((n, st) => n + (st.jobs || []).length, 0);
-        const totals = jobs ? [`${jobs} task${jobs === 1 ? '' : 's'} delegated`] : [];
-        return { lead, assistant, totals, label, body: <><ExchangeTimeline steps={steps} lead={lead} assistant={assistant} /><TeamBoard entries={teamBoardOf(toolCalls, null)} goals={teamGoalsOf(toolCalls, null)} /></> };
-    })();
     const answerText = notesLayout ? split.answer : displayContent;
 
     // Deduped image grids for the bubble. The server now dedups find_image
@@ -1137,93 +1147,98 @@ export default React.memo(function ChatMessage({
         setReasoningExpanded(!reasoningExpanded);
     };
 
-    const handleCopy = async () => {
-        try {
-            await navigator.clipboard.writeText(displayContent || '');
-            setCopied(true);
-            setTimeout(() => setCopied(false), 2000);
-        } catch (err) {
-            console.error('Failed to copy:', err);
-        }
+    // Folding a long answer from the row below it would leave the reader
+    // somewhere further down the chat: keep its one line in view.
+    const toggleFold = () => {
+        toggleMessageCollapsed(collapseKey);
+        if (!bodyCollapsed) requestAnimationFrame(() => rootRef.current && rootRef.current.scrollIntoView({ block: 'nearest' }));
     };
+    const canFold = !isUser && !isStreaming && !!displayContent && !!collapseKey;
+    const cutOff = !isUser && !isStreaming && !!(needsContinuation || isPartial);
 
-    // The writer's letter for layouts that show one: the model on a two-model
-    // turn (its name is in modelName), else the assistant.
-    const modelInitial = ((modelName || '').split('·').pop() || '').trim().charAt(0).toUpperCase();
+    // "Assistant", or "Assistant · parallel · <model>" (assistantLabel in ChatMessages).
+    const label = String(modelName || '').split(' · ').slice(1);
+    const parallel = label[0] === 'parallel';
+    const writer = label.length > (parallel ? 1 : 0) ? shortModel(label[label.length - 1]) : '';
+    const sentAt = timestamp && !Number.isNaN(Date.parse(timestamp)) ? new Date(timestamp) : null;
+    const timeStr = sentAt ? TIME.format(sentAt) : '';
+    const timeTitle = sentAt ? FULL.format(sentAt) : undefined;
 
-    const timeStr = timestamp
-        ? new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-        : '';
+    const liveLabel = () => deriveStreamingLabel({
+        toolCalls,
+        streamingStatus,
+        handoff,
+        hasContent: !!displayContent,
+        hasReasoning: !!displayReasoning,
+        now: Date.now(),
+        startsRef: handoffStartsRef,
+    });
+
+    // Who wrote it, when, and the button that folds it.
+    const meta = (
+        <div className={`msg-meta${writer ? ' is-named' : ''}${parallel ? ' is-parallel' : ''}`}>
+            <span className={`msg-badge ${isUser ? 'msg-badge-user' : 'msg-badge-ai'}`} aria-hidden="true">
+                {isUser ? <User strokeWidth={2.25} /> : <Sparkles strokeWidth={2} />}
+            </span>
+            <span className="msg-name" title={!isUser ? (modelTitle || modelName || undefined) : undefined}>
+                <span className="msg-role">{isUser ? 'You' : 'Assistant'}</span>
+                {writer && <span className="msg-writer">{writer}</span>}
+            </span>
+            {!isUser && assistedBy && (
+                <span className="msg-with" title={`${assistedBy} prepared the brief and ran background jobs for this answer`}>
+                    with {shortModel(assistedBy)}
+                </span>
+            )}
+            {parallel && <span className="msg-with">in parallel</span>}
+            {timed && sentAt && <span className="msg-date">{DAY.format(sentAt)}</span>}
+            {timeStr && <span className="msg-time" title={timeTitle}>{timeStr}</span>}
+            {canFold && <FoldButton folded={bodyCollapsed} onToggle={toggleFold} className="msg-collapse-btn" />}
+        </div>
+    );
+
+    // Which of these parts a layout shows, and where, is up to styles/messages.css.
+    if (isUser) {
+        return (
+            <div className={`msg-root is-user${noFade ? '' : ' animate-fade-in'}`}>
+                <div className={`msg-ask${timed ? ' is-timed' : ''}`}>
+                    {meta}
+                    <MessageFiles files={attachments} onOpen={setPreviewAttachment} />
+                    {/* No bubble for a message that is only files */}
+                    {displayContent && (
+                        <div className="message-user" data-length={questionLength(displayContent)} onClick={() => setTimed((v) => !v)}>
+                            <QuestionText content={displayContent} />
+                        </div>
+                    )}
+                </div>
+                {previewAttachment && (
+                    <FilePreviewModal attachment={previewAttachment} onClose={() => setPreviewAttachment(null)} />
+                )}
+            </div>
+        );
+    }
+
+    const calls = Array.isArray(toolCalls) ? toolCalls.filter(Boolean) : [];
+    const charts = calls.filter(tc => tc.chartSpec);
+    const videos = calls.filter(tc => tc.videoSpec);
+    const files = calls.flatMap(tc => (Array.isArray(tc.artifacts) ? tc.artifacts : [])
+        .filter(a => a && a.url && a.name && !(tc.browserAgent && /^browser-agent-/.test(a.name))));
+    const previews = isStreaming ? [] : previewableFences(displayContent);
 
     return (
         <div
-            className={`msg-root ${isUser ? 'is-user' : 'is-assistant'} ${isStreaming ? 'is-live' : 'animate-fade-in'}`}
+            ref={rootRef}
+            className={`msg-root is-assistant${isStreaming ? ' is-live' : ''}${bodyCollapsed ? ' is-collapsed' : ''}${cutOff ? ' is-cut' : ''}${isStreaming || noFade ? '' : ' animate-fade-in'}`}
         >
-            {/* File attachments above user messages — clickable to open
-                FilePreviewModal. Only enable the click when the persisted
-                attachment carries previewable data (content / dataUrl /
-                sheets); old conversations may have only a filename stub. */}
-            {isUser && attachments && attachments.length > 0 && (
-                <div className="msg-attachments">
-                    {attachments.map((att, i) => {
-                        const previewable = isAttachmentPreviewable(att);
-                        if (!previewable) {
-                            return (
-                                <div key={i} className="msg-attach-chip" title={att.filename || att.name}>
-                                    <span>{att.filename || att.name}</span>
-                                </div>
-                            );
-                        }
-                        return (
-                            <button
-                                key={i}
-                                type="button"
-                                onClick={() => setPreviewAttachment(att)}
-                                className="msg-attach-chip"
-                                title="Click to preview"
-                            >
-                                <span>{att.filename || att.name}</span>
-                                <Eye strokeWidth={1.75} />
-                            </button>
-                        );
-                    })}
-                </div>
-            )}
-
-            {/* Who wrote it, when, and the collapse button. Which of these a
-                layout shows is up to styles/messages.css. */}
-            <div className="msg-meta">
-                <span className={`msg-badge ${isUser ? 'msg-badge-user' : 'msg-badge-ai'}`} aria-hidden="true">
-                    {isUser ? <User strokeWidth={2.25} /> : (modelInitial || 'A')}
-                </span>
-                <span className="msg-name" title={!isUser ? (modelTitle || modelName || undefined) : undefined}>{isUser ? 'You' : (modelName ? modelName.replace(/[^·\s][^·]*$/, (m) => shortModel(m.trim())) : 'Assistant')}</span>
-                {!isUser && assistedBy && (
-                    <span className="msg-time" title={`${assistedBy} prepared the brief and ran background jobs for this answer`}>
-                        with {shortModel(assistedBy)}
-                    </span>
-                )}
-                {timeStr && <span className="msg-time">{timeStr}</span>}
-                {!isUser && displayContent && !isStreaming && collapseKey && (
-                    <button
-                        onClick={() => toggleMessageCollapsed(collapseKey)}
-                        className="message-collapse-btn msg-collapse-btn ui-chip-btn"
-                        title={bodyCollapsed ? 'Expand response' : 'Collapse response'}
-                    >
-                        <span style={{ display: 'inline-flex', transform: bodyCollapsed ? 'none' : 'rotate(180deg)', transition: 'transform .15s' }}>
-                            <ChevronDown strokeWidth={2} />
-                        </span>
-                        <span>{bodyCollapsed ? 'Expand' : 'Collapse'}</span>
-                    </button>
-                )}
-            </div>
-
-            {/* Skip bubble entirely for user message with no content (paste-as-file case) */}
-            {isUser && !displayContent ? null : (
-                <div className={isUser ? 'message-user' : `message-assistant${revised ? ' bubble-revised' : ''}`}>
+            {meta}
+            <div className={`message-assistant${revised ? ' bubble-revised' : ''}`}>
+                {bodyCollapsed ? (
+                    <FoldedAnswer content={answerText} onOpen={toggleFold} />
+                ) : (<>
                     {/* Reasoning / thinking dropdown */}
                     {displayReasoning && (
-                        <div ref={reasoningRef} style={{ marginBottom: 10 }}>
+                        <div className="msg-thinking">
                             <button
+                                type="button"
                                 onClick={handleToggleReasoning}
                                 className={`msg-thinking-toggle srcx-bar bar-style${isStreaming && !displayContent ? ' is-thinking' : ''}`}
                                 aria-expanded={reasoningExpanded}
@@ -1243,7 +1258,7 @@ export default React.memo(function ChatMessage({
                                                 {steps.map((step, i) => (
                                                     <li key={i}>
                                                         <span className="msg-thinking-n">{i + 1}.</span>
-                                                        <span style={{ whiteSpace: 'pre-wrap', flex: 1 }}>{step}</span>
+                                                        <span className="msg-thinking-step">{step}</span>
                                                     </li>
                                                 ))}
                                             </ol>
@@ -1253,32 +1268,21 @@ export default React.memo(function ChatMessage({
                                     </div>
                                 );
                             }}</SmoothCollapse>
-
                         </div>
                     )}
 
-                    {/* Live tool-call milestones — short breadcrumb per
-                        in-flight / completed tool so the user gets running
-                        narration of what the model is actually doing
-                        (separate from the bottom dot-chip). Only during
-                        streaming; the collapsed chip strip below takes
-                        over once the message is committed. */}
+                    {/* Live tool-call milestones for a reply that has no working
+                        notes: what the model is doing right now. The folded strip
+                        below takes over once the message is saved. */}
                     {isStreaming && !notesLayout && Array.isArray(toolCalls) && toolCalls.length > 0 && (
                         <ToolMilestones toolCalls={toolCalls} />
                     )}
 
-                    {/* Two-model pairing: one live row per model that is
-                        working right now, so "the secondary is writing WHILE
-                        the primary runs two background jobs" is visible
-                        instead of reading as a single silent model. */}
-
-                    {/* Working notes → divider → answer. On a two-model turn the
-                        exchange lives INSIDE the notes card (user: "combine the
-                        two models working and the working notes into one"). */}
-                    {/* Live team goals stay visible while the notes are folded, so
-                        goals being claimed, ticked off and picked up by the next
-                        free agent can be watched as it happens. */}
-                    {notesLayout && !bodyCollapsed && (
+                    {/* Working notes, then the agents of this turn (live rows while
+                        it runs, the record of who did what afterwards). Live team
+                        goals stay visible while the notes are folded, so goals
+                        being claimed and ticked off can be watched. */}
+                    {notesLayout && (
                         <WorkingNotes
                             segments={split.segments}
                             toolCalls={toolCalls}
@@ -1289,341 +1293,138 @@ export default React.memo(function ChatMessage({
                             chips={false}
                         />
                     )}
-                    {/* Agents on this turn: one folded bar under the notes — live
-                        rows while it runs, the record of who did what afterwards. */}
-                    {!isUser && !bodyCollapsed && isStreaming && handoffActive && liveRows.length > 0 && (
+                    {isStreaming && handoffActive && liveRows.length > 0 && (
                         <HandoffRows rows={liveRows} board={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} />
                     )}
-                    {!isUser && !bodyCollapsed && !isStreaming && (
+                    {!isStreaming && (
                         <ExchangePanel steps={exchangeSteps(toolCalls, review)} board={teamBoardOf(toolCalls, null)} goals={teamGoalsOf(toolCalls, null)} />
                     )}
-                    {isStreaming && notesLayout && !bodyCollapsed && teamGoalsOf(toolCalls, handoff).length > 0 && (
+                    {isStreaming && notesLayout && teamGoalsOf(toolCalls, handoff).length > 0 && (
                         <TeamGoals goals={teamGoalsOf(toolCalls, handoff)} live compact lastMessage={messagesOf(teamBoardOf(toolCalls, handoff)).slice(-1)[0] || null} />
                     )}
                     {/* browser_agent: the browser view sits in the reply itself, live
                         while it runs and kept afterwards (the notes are folded), so
-                        the panel never vanishes and shifts the page when the tool ends. */}
-                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
-                        // browser_agent itself, or a web read that handed a
-                        // blocked page to it — any call carrying the state.
-                        const runs = toolCalls.filter(tc => tc && tc.browserAgent && typeof tc.browserAgent === 'object');
-                        if (!runs.length) return null;
-                        return runs.map((tc, i) => (
-                            <div className="bagent-live-wrap" key={tc.id || tc.toolCallId || i}>
-                                <BrowserAgentPanel state={tc.browserAgent}
-                                    running={!!isStreaming && (tc.status === 'partial' || tc.status === 'running')} />
-                            </div>
-                        ));
-                    })()}
-                    {/* The ANSWER label is held until the turn ends: while it
+                        the panel never vanishes and shifts the page when the tool ends.
+                        Any call can carry it: a web read hands blocked pages over. */}
+                    {(Array.isArray(toolCalls) ? toolCalls : []).filter(tc => tc && tc.browserAgent && typeof tc.browserAgent === 'object').map((tc, i) => (
+                        <div className="bagent-live-wrap" key={tc.id || tc.toolCallId || i}>
+                            <BrowserAgentPanel state={tc.browserAgent}
+                                running={!!isStreaming && (tc.status === 'partial' || tc.status === 'running')} />
+                        </div>
+                    ))}
+                    {/* The "Answer" label is held until the turn ends: while it
                         streams, text after the last call may still turn out to
                         be narration (the next tool call moves it up into the
                         notes), so an unlabelled rule of the same height keeps
                         the separation without asserting what the text is. */}
-                    {notesLayout && !bodyCollapsed && !!split.answer.trim() && (
+                    {notesLayout && !!split.answer.trim() && (
                         <div className={`msg-answer-divider${isStreaming ? ' msg-answer-divider--pending' : ''}`} aria-hidden="true">
                             <span>{isStreaming ? '' : 'Answer'}</span>
                         </div>
                     )}
 
-                    {/* Body content */}
-                    {isStreaming && !displayContent ? (
-                        <ThinkingIndicator label={deriveStreamingLabel({
-                            toolCalls,
-                            streamingStatus,
-                            handoff,
-                            hasContent: false,
-                            hasReasoning: !!displayReasoning,
-                            now: Date.now(),
-                            startsRef: handoffStartsRef,
-                        })} />
-                    ) : bodyCollapsed ? (
-                        (() => {
-                            const cleaned = (displayContent || '')
-                                .replace(/```[\s\S]*?```/g, '[code]')
-                                .replace(/`([^`]+)`/g, '$1')
-                                .replace(/\*\*([^*]+)\*\*/g, '$1')
-                                .replace(/\*([^*]+)\*/g, '$1')
-                                .replace(/^#{1,6}\s+/gm, '')
-                                .replace(/^[-*+]\s+/gm, '')
-                                .replace(/^\d+\.\s+/gm, '');
-                            const firstLine = (cleaned.split('\n').find(l => l.trim().length > 0) || '').trim();
-                            const MAX = 90;
-                            const preview = firstLine.length > MAX
-                                ? firstLine.slice(0, MAX).replace(/\s+\S*$/, '') + '…'
-                                : firstLine;
-                            const chars = (displayContent || '').length;
-                            return (
-                                <button
-                                    onClick={() => collapseKey && setMessageCollapsed(collapseKey, false)}
-                                    className="msg-collapsed-preview"
-                                >
-                                    <span style={{ flex: 1, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {preview || 'Collapsed response'}
-                                    </span>
-                                    <span style={{ color: 'var(--ink-4)', '--fs': '11.5px', flexShrink: 0 }}>
-                                        {chars.toLocaleString()} chars · click to expand
-                                    </span>
-                                </button>
-                            );
-                        })()
-                    ) : (
-                        <MessageContent content={answerText} isStreaming={isStreaming} />
+                    {isStreaming && !displayContent
+                        ? <ThinkingIndicator label={liveLabel()} />
+                        : !!(answerText || '').trim() && <MessageContent content={answerText} isStreaming={isStreaming} />}
+
+                    {/* What was asked for belongs in the reply itself, not in a tool
+                        chip: charts, pictures, videos and every file that was made. */}
+                    {charts.length > 0 && (
+                        <div className="msg-figures">
+                            {charts.map((tc, idx) => <ChartBlock key={idx} spec={tc.chartSpec} summary={tc.chartSummary || ''} />)}
+                        </div>
                     )}
-
-                    {/* Live status footer — keeps the activity indicator
-                        visible WHILE content streams. Pre-content the
-                        ThinkingIndicator above is shown instead. Hidden
-                        once streaming finishes. */}
-                    {isStreaming && displayContent && !bodyCollapsed && (() => {
-                        const label = deriveStreamingLabel({
-                            toolCalls,
-                            streamingStatus,
-                            handoff,
-                            hasContent: true,
-                            hasReasoning: !!displayReasoning,
-                            now: Date.now(),
-                            startsRef: handoffStartsRef,
-                        });
-                        return (
-                            <div
-                                className="streaming-status-chip"
-                                aria-live="polite"
-                                style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 8,
-                                    marginTop: 10,
-                                    padding: '0 10px 0 8px',
-                                    borderRadius: 999,
-                                    background: 'color-mix(in oklab, var(--accent, #6366f1) 10%, transparent)',
-                                    border: '1px solid color-mix(in oklab, var(--accent, #6366f1) 22%, transparent)',
-                                    color: 'var(--ink-3)',
-                                    '--fs': '12px',
-                                    lineHeight: 1,
-                                    maxWidth: '100%',
-                                }}
-                            >
-                                <div className="flex items-center gap-1">
-                                    <div className="thinking-dot" style={{ animationDelay: '0s' }} />
-                                    <div className="thinking-dot" style={{ animationDelay: '0.2s' }} />
-                                    <div className="thinking-dot" style={{ animationDelay: '0.4s' }} />
-                                </div>
-                                <span style={{
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap',
-                                    maxWidth: 360,
-                                }}>{label}</span>
-                            </div>
-                        );
-                    })()}
-
-                    {/* Inline charts — surface render_chart results in the
-                        main response body so users don't have to expand the
-                        tool chip to see the visual. Charts also still render
-                        inside the chip dropdown for transparency, but this
-                        is where they belong as a first-class part of the
-                        assistant's reply. */}
-                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && toolCalls.some(tc => tc?.chartSpec) && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: displayContent ? 12 : 0 }}>
-                            {toolCalls.filter(tc => tc?.chartSpec).map((tc, idx) => (
-                                <ChartBlock
-                                    key={`bubble-chart-${idx}`}
-                                    spec={tc.chartSpec}
-                                    summary={tc.chartSummary || ''}
-                                />
-                            ))}
+                    {bubbleImageSpecs.length > 0 && (
+                        <div className="msg-figures">
+                            {bubbleImageSpecs.map((spec, idx) => <ImageBlock key={idx} spec={spec} />)}
+                        </div>
+                    )}
+                    {videos.length > 0 && (
+                        <div className="msg-figures">
+                            {videos.map((tc, idx) => <VideoBlock key={idx} spec={tc.videoSpec} />)}
+                        </div>
+                    )}
+                    {files.length > 0 && (
+                        <div className="msg-files">
+                            {/* A picture the text already shows is not previewed again. */}
+                            <ArtifactList artifacts={files} skipPreviewUrls={embeddedPictures(displayContent)} />
                         </div>
                     )}
 
-                    {/* Inline images — surface find_image results as a thumbnail
-                        grid in the main response body, same first-class treatment
-                        as charts. The picture is what the user asked for, so it
-                        belongs in the reply, not buried in the tool chip. */}
-                    {!isUser && !bodyCollapsed && bubbleImageSpecs.length > 0 && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: displayContent ? 12 : 0 }}>
-                            {bubbleImageSpecs.map((spec, idx) => (
-                                <ImageBlock key={`bubble-image-${idx}`} spec={spec} />
-                            ))}
-                        </div>
+                    {/* Code the Artifacts panel can show. */}
+                    {!isStreaming && onOpenArtifacts && previews.length > 0 && (
+                        <button type="button" onClick={onOpenArtifacts} className="msg-artifact-card">
+                            <span className="msg-artifact-icon"><CodeIcon strokeWidth={1.75} /></span>
+                            <span className="msg-artifact-text">
+                                <span className="msg-artifact-title">{previews.length} code artifact{previews.length === 1 ? '' : 's'}</span>
+                                <span className="msg-artifact-sub">
+                                    {previews[0]}{previews.length > 1 ? ` + ${previews.length - 1} more` : ''} · Open in panel
+                                </span>
+                            </span>
+                            <Eye className="msg-artifact-go" strokeWidth={1.75} />
+                        </button>
                     )}
 
-                    {/* Inline videos — surface find_video results as click-to-play
-                        players in the main response body, same first-class
-                        treatment as images/charts. */}
-                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && toolCalls.some(tc => tc?.videoSpec) && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: displayContent ? 12 : 0 }}>
-                            {toolCalls.filter(tc => tc?.videoSpec).map((tc, idx) => (
-                                <VideoBlock key={`bubble-video-${idx}`} spec={tc.videoSpec} />
-                            ))}
-                        </div>
-                    )}
+                    {!isStreaming && <SourceCluster toolCalls={toolCalls} searchResults={searchResults} />}
 
-                    {/* Inline downloadable artifacts — surface every file the
-                        model produced (PDFs, docx, xlsx, anything written to
-                        /artifacts/) as a download card in the bubble itself,
-                        same pattern as charts. The chip dropdown still shows
-                        them for transparency, but the user shouldn't have to
-                        expand a tool chip to grab a file they just asked for. */}
-                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && (() => {
-                        const all = [];
-                        for (const tc of toolCalls) {
-                            if (Array.isArray(tc?.artifacts)) {
-                                for (const a of tc.artifacts) {
-                                    if (a && a.url && a.name && !(tc.browserAgent && /^browser-agent-/.test(a.name))) all.push(a);
-                                }
-                            }
-                        }
-                        if (all.length === 0) return null;
-                        // Images the reply already embeds as markdown are not
-                        // previewed a second time.
-                        const embeddedImgs = typeof displayContent === 'string'
-                            ? (displayContent.match(/!\[[^\]]*\]\(([^)\s]+)/g) || []).map(m => m.replace(/^!\[[^\]]*\]\(/, ''))
-                            : [];
-                        return (
-                            <div style={{ marginTop: displayContent ? 12 : 0 }}>
-                                <ArtifactList artifacts={all} skipPreviewUrls={embeddedImgs} />
-                            </div>
-                        );
-                    })()}
-
-                    {/* Inline artifact chip — shown when the assistant response
-                        contains one or more fenced code blocks. Click opens the
-                        right-rail Artifacts panel. */}
-                    {!isUser && !isStreaming && !bodyCollapsed && displayContent && onOpenArtifacts && (() => {
-                        const matches = ((displayContent || '').match(/```[\w-]*\s*(?:\[[^\]]+\])?\n[\s\S]*?```/g) || [])
-                            .filter(m => PREVIEWABLE_LANGS.has(((m.match(/^```(\w+)/) || [])[1] || '').toLowerCase()));
-                        const count = matches.length;
-                        if (count === 0) return null;
-                        const firstMatch = matches[0];
-                        const langMatch = firstMatch.match(/^```(\w+)/);
-                        const lang = langMatch ? langMatch[1] : 'code';
-                        return (
+                    {/* Every tool call, folded to one line. */}
+                    {Array.isArray(toolCalls) && toolCalls.length > 0 && (
+                        <div className="msg-tools-section">
                             <button
-                                onClick={onOpenArtifacts}
-                                className="msg-artifact-card"
+                                type="button"
+                                onClick={() => { toolsToggledRef.current = true; setToolsExpanded(v => !v); }}
+                                className="msg-tools-toggle srcx-bar bar-style"
+                                aria-expanded={toolsExpanded}
+                                aria-label={toolsExpanded ? 'Collapse tool calls' : 'Expand tool calls'}
                             >
-                                <div className="msg-artifact-icon">
-                                    <CodeIcon strokeWidth={1.75} />
-                                </div>
-                                <div style={{ flex: 1, minWidth: 0, textAlign: 'left' }}>
-                                    <div className="msg-artifact-title">
-                                        {count} code artifact{count === 1 ? '' : 's'}
-                                    </div>
-                                    <div className="msg-artifact-sub">
-                                        {lang}{count > 1 ? ` + ${count - 1} more` : ''} · Open in panel
-                                    </div>
-                                </div>
-                                <Eye style={{ width: 14, height: 14, color: 'var(--ink-3)', flexShrink: 0 }} strokeWidth={1.75} />
+                                <ToolIconStack tools={distinctTools(toolCalls)} />
+                                <span className="msg-tools-count">
+                                    {toolCalls.length} tool {toolCalls.length === 1 ? 'call' : 'calls'}
+                                </span>
+                                <span className="msg-tools-summary">· {toolNames(toolCalls)}</span>
+                                <ChevronDown className="srcx-chev" strokeWidth={1.75} />
                             </button>
-                        );
-                    })()}
-
-                    {/* Search source chips */}
-                    {!isUser && !isStreaming && !bodyCollapsed && (
-                        <SourceCluster toolCalls={toolCalls} searchResults={searchResults} />
+                            <SmoothCollapse open={toolsExpanded}>
+                                <div className="msg-tools-list">
+                                    {toolCalls.map((tc, idx) => (
+                                        <ToolCallBlock key={idx} tool={tc} />
+                                    ))}
+                                </div>
+                            </SmoothCollapse>
+                        </div>
                     )}
 
-                    {/* Tool calls — always wrapped in a collapsible summary
-                        so the chip strip stays unobtrusive. Defaults to
-                        folded post-stream; expanded during streaming so
-                        users see live progress. Charts also surface in the
-                        main body above (see ChartBlock pass) — this strip
-                        is the transparency footer. */}
-                    {!isUser && !bodyCollapsed && Array.isArray(toolCalls) && toolCalls.length > 0 && (() => {
-                        // Group header summary: count unique tool names so the user
-                        // sees "web_search, fetch_url (x5)" rather than a raw count.
-                        const counts = {};
-                        for (const tc of toolCalls) {
-                            const nm = tc?.name || tc?.label || tc?.type || 'tool';
-                            counts[nm] = (counts[nm] || 0) + 1;
-                        }
-                        const summary = Object.entries(counts)
-                            .map(([n, c]) => c > 1 ? `${n} ×${c}` : n)
-                            .join(', ');
-                        return (
-                            <div className="msg-tools-section">
-                                <button
-                                    type="button"
-                                    onClick={() => { toolsToggledRef.current = true; setToolsExpanded(v => !v); }}
-                                    className="msg-tools-toggle srcx-bar bar-style"
-                                    aria-expanded={toolsExpanded}
-                                    aria-label={toolsExpanded ? 'Collapse tool calls' : 'Expand tool calls'}
-                                >
-                                    <ToolIconStack tools={distinctTools(toolCalls)} />
-                                    <span className="msg-tools-count">
-                                        {toolCalls.length} tool {toolCalls.length === 1 ? 'call' : 'calls'}
-                                    </span>
-                                    <span className="msg-tools-summary">· {summary}</span>
-                                    <ChevronDown className="srcx-chev" strokeWidth={1.75} />
-                                </button>
-                                <SmoothCollapse open={toolsExpanded}>
-                                    <div className="msg-tools-list">
-                                        {toolCalls.map((tc, idx) => (
-                                            <ToolCallBlock key={idx} tool={tc} />
-                                        ))}
-                                    </div>
-                                </SmoothCollapse>
-                            </div>
-                        );
-                    })()}
-
-                    {/* Partial / interrupted indicator */}
-                    {!isUser && !isStreaming && (needsContinuation || isPartial) && (
+                    {steered && !cutOff && <div className="msg-goes-on">Continues below your message</div>}
+                    {cutOff && (
                         <div className="msg-partial-banner">
                             <AlertCircle strokeWidth={2} />
                             <span>Response cut off</span>
                         </div>
                     )}
-                </div>
-            )}
+                </>)}
+            </div>
 
-            {/* Hover-revealed action row (assistant messages) */}
-            {!isUser && displayContent && !isStreaming && (
-                <div className="message-actions-row">
-                    <button
-                        onClick={handleCopy}
-                        className={`ui-chip-btn ${copied ? 'is-active' : ''}`}
-                        title={copied ? 'Copied!' : 'Copy response'}
-                    >
-                        {copied ? <Check strokeWidth={2.25} /> : <Copy strokeWidth={1.75} />}
-                        <span>{copied ? 'Copied' : 'Copy'}</span>
-                    </button>
-
-                    {(needsContinuation || isPartial) && onContinue && (
-                        <button
-                            onClick={() => onContinue(id, content)}
-                            disabled={isLoading}
-                            className={`ui-chip-btn ${isLoading ? '' : 'is-accent'}`}
-                            title="Continue generating"
-                        >
-                            <PlayCircle strokeWidth={1.75} className={isLoading ? 'animate-pulse' : ''} />
-                            <span>{isLoading ? 'Continuing…' : 'Continue'}</span>
-                        </button>
-                    )}
-
-                    <span className="msg-stats">
-                        {responseTime && (
-                            <span title="Response time">
-                                <Clock strokeWidth={1.75} />
-                                {responseTime < 1000 ? `${responseTime}ms` : `${(responseTime / 1000).toFixed(1)}s`}
-                            </span>
-                        )}
-                        {tokenCount && (
-                            <span title="Tokens">
-                                <Zap strokeWidth={1.75} />
-                                {tokenCount.toLocaleString?.() || tokenCount}
-                            </span>
-                        )}
+            {/* While text streams in, what is happening stands where the actions
+                will be: same place, same height, so nothing moves at the end. */}
+            {isStreaming && displayContent && (
+                <div className="streaming-status-chip" aria-live="polite">
+                    <span className="streaming-status-dots" aria-hidden="true">
+                        <span className="thinking-dot" /><span className="thinking-dot" /><span className="thinking-dot" />
                     </span>
+                    <span className="streaming-status-text">{liveLabel()}</span>
                 </div>
             )}
-
-            {previewAttachment && (
-                <FilePreviewModal
-                    attachment={previewAttachment}
-                    onClose={() => setPreviewAttachment(null)}
+            {!isStreaming && displayContent && (
+                <MessageActions
+                    text={displayContent}
+                    folded={bodyCollapsed}
+                    onToggleFold={canFold ? toggleFold : undefined}
+                    onContinue={cutOff && onContinue ? () => onContinue(id, content) : undefined}
+                    isLoading={isLoading}
+                    time={timeStr}
+                    timeTitle={timeTitle}
+                    responseTime={responseTime}
+                    tokenCount={tokenCount}
                 />
             )}
         </div>
