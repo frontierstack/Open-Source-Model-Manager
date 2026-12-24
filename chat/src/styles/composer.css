@@ -7,7 +7,7 @@
            .composer-queue        follow-ups the running reply has not read yet
            .composer-box          the rounded container
              .composer-files      pictures and files
-             .composer-text       the text field, grows line by line
+             .composer-text       the text field: two lines, then it grows line by line
              .composer-bottom-row .composer-left: attach, persona
                                   .composer-right: context, model, effort, stop, send
 
@@ -19,8 +19,8 @@
 /* ── Where it sits ─────────────────────────────────────────────────────── */
 .chat-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .input-area { flex-shrink: 0; padding-bottom: env(safe-area-inset-bottom); }
-.chat-empty-stage { align-items: center; justify-content: center; padding: 0 16px 8vh; }
-.chat-empty-composer { width: 100%; max-width: 672px; }
+.chat-empty-stage { align-items: center; justify-content: center; padding: 0 0 8vh; }
+.chat-empty-composer { width: 100%; }
 
 /* Never wider than this, in no theme and no layout: the user asked for a
    compact, centred box. */
@@ -60,7 +60,8 @@
    free inside a text field. */
 .composer-text {
     display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-    max-height: calc(var(--c-line) * 9 + 20px); padding-top: 12px; /* scrolled text ends below the border */
+    min-height: calc(var(--c-line) * 2 + 20px); max-height: calc(var(--c-line) * 9 + 20px);
+    padding-top: 12px; /* scrolled text ends below the border */
     margin-right: 6px; /* the scrollbar stays clear of the round corner */
     font-size: 15px; line-height: var(--c-line);
 }
@@ -293,7 +294,8 @@ button.composer-file-open { cursor: pointer; }
     .kb-open .input-area, .kb-open .chat-empty-composer { padding-bottom: 0; }
     .kb-open .composer-wrapper { padding: 4px 10px 6px; }
 
-    .composer-text { max-height: calc(var(--app-h, 100vh) * .4); padding-top: 10px; }
+    /* Two lines, a little less when the keyboard leaves hardly any room. */
+    .composer-text { min-height: min(calc(var(--c-line) * 2 + 17px), calc(var(--app-h, 100vh) * .2)); max-height: calc(var(--app-h, 100vh) * .4); padding-top: 10px; }
     .composer-text, body.font-size-small .composer-text { --c-line: 24px; font-size: 16px; }
     body.font-size-large .composer-text { --c-line: 26px; font-size: 17.5px; }
     .composer-text::after, .chat-composer-textarea { padding: 2px 10px 5px 16px; }
@@ -337,7 +339,7 @@ button.composer-file-open { cursor: pointer; }
     .composer-bottom-row { display: contents; }
     .composer-left { grid-area: left; padding: var(--c-pad) 0 var(--c-pad) var(--c-pad); }
     .composer-right { grid-area: right; padding: var(--c-pad) var(--c-pad) var(--c-pad) 0; }
-    .composer-text { grid-area: text; margin-right: 0; padding-top: 8px; }
+    .composer-text { grid-area: text; min-height: 0; margin-right: 0; padding-top: 8px; }
     .composer-text::after, .chat-composer-textarea { padding: 2px 8px 10px; }
     .composer-text::after { padding-right: 16px; }
     .composer-files { grid-area: files; }
