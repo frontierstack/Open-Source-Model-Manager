@@ -2,19 +2,14 @@ import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Globe, ExternalLink, Loader2 } from 'lucide-react';
 import { warmPreview, getPreview, subscribePreview } from '../../utils/linkPreview';
+import { avatarLetter, colorForHostname, getHostname } from '../../utils/sites';
+import { matches, usePhone } from '../../utils/overlay';
+import { pageZoom } from '../../utils/viewport';
+import SourceRows from './SourceRows';
 
-/**
- * Safely parse a URL and return a cleaned hostname (www. stripped).
- * Returns null if the URL is invalid.
- */
-export function getHostname(url) {
-    try {
-        const hostname = new URL(url).hostname;
-        return hostname.replace(/^www\./i, '');
-    } catch (e) {
-        return null;
-    }
-}
+// Screenshots of pages are for a mouse. Touch browsers fire mouseenter on a tap
+// too, and there the tap should just open the page.
+const canHover = () => matches('(hover: hover)');
 
 /**
  * Screenshot previews come from WordPress mshots through utils/linkPreview,
@@ -30,48 +25,6 @@ export function usePreview(url, enabled) {
         return subscribePreview(url, setState);
     }, [url, enabled]);
     return state;
-}
-
-/**
- * Deterministic color for a hostname. No network call: we hash the
- * hostname and index into a curated palette. This replaces the previous
- * favicon-service approach which fired visible 404s in the console
- * whenever the service couldn't resolve the domain (Google, DDG, and
- * thum.io all did this for some subset of sites). A client-side letter
- * avatar is guaranteed clean and looks consistent.
- */
-const AVATAR_PALETTE = [
-    { bg: '#4338ca', fg: '#ffffff' }, // indigo
-    { bg: '#0e7490', fg: '#ffffff' }, // cyan
-    { bg: '#15803d', fg: '#ffffff' }, // green
-    { bg: '#b45309', fg: '#ffffff' }, // amber
-    { bg: '#be123c', fg: '#ffffff' }, // rose
-    { bg: '#7c3aed', fg: '#ffffff' }, // violet
-    { bg: '#0369a1', fg: '#ffffff' }, // sky
-    { bg: '#ea580c', fg: '#ffffff' }, // orange
-    { bg: '#047857', fg: '#ffffff' }, // emerald
-    { bg: '#a21caf', fg: '#ffffff' }, // fuchsia
-];
-
-export function colorForHostname(hostname) {
-    if (!hostname) return AVATAR_PALETTE[0];
-    let hash = 0;
-    for (let i = 0; i < hostname.length; i++) {
-        hash = (hash * 31 + hostname.charCodeAt(i)) | 0;
-    }
-    return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
-}
-
-/**
- * First letter of the hostname's base name — e.g. 'nytimes.com' -> 'N'.
- */
-export function avatarLetter(hostname) {
-    if (!hostname) return '?';
-    // Drop a leading subdomain if there's one so 'en.wikipedia.org' -> 'W'
-    // and 'blog.github.com' -> 'G'. Keep single-label hosts as-is.
-    const parts = hostname.split('.').filter(Boolean);
-    const base = parts.length >= 2 ? parts[parts.length - 2] : parts[0];
-    return (base || '?').charAt(0).toUpperCase();
 }
 
 /**
@@ -110,7 +63,7 @@ function SourceChip({ source, index, hoveredIdx, setHoveredIdx }) {
     // has finished rendering by the time the user hovers. Chips in old messages
     // far up the conversation do not fire requests until scrolled to.
     useEffect(() => {
-        if (!isValidUrl) return undefined;
+        if (!isValidUrl || !canHover()) return undefined;
         const el = chipRef.current;
         if (!el || typeof IntersectionObserver === 'undefined') { warmPreview(source.url); return undefined; }
         const io = new IntersectionObserver((items) => {
@@ -124,54 +77,38 @@ function SourceChip({ source, index, hoveredIdx, setHoveredIdx }) {
         const el = chipRef.current;
         if (!el) return null;
         const rect = el.getBoundingClientRect();
+        const z = pageZoom();
         // Popup is 320px wide (w-80), variable height ~240-280px.
         // Decide above vs below based on available space; fall back to
         // clamping left so the popup stays on-screen horizontally.
         const POPUP_W = 320;
         const POPUP_H = 280;
         const margin = 8;
-        const viewportW = window.innerWidth;
-        const viewportH = window.innerHeight;
-        let left = rect.left;
+        const viewportW = window.innerWidth / z;
+        const viewportH = window.innerHeight / z;
+        const above = rect.top / z;
+        const below = rect.bottom / z;
+        let left = rect.left / z;
         if (left + POPUP_W > viewportW - margin) left = viewportW - POPUP_W - margin;
         if (left < margin) left = margin;
         // Prefer above (matches old behavior); flip below when there isn't room.
-        const spaceAbove = rect.top;
-        const spaceBelow = viewportH - rect.bottom;
         let top;
-        if (spaceAbove >= POPUP_H + margin || spaceAbove >= spaceBelow) {
-            top = Math.max(margin, rect.top - POPUP_H - margin);
+        if (above >= POPUP_H + margin || above >= viewportH - below) {
+            top = Math.max(margin, above - POPUP_H - margin);
         } else {
-            top = Math.min(rect.bottom + margin, viewportH - POPUP_H - margin);
+            top = Math.min(below + margin, viewportH - POPUP_H - margin);
         }
         return { left, top };
     };
 
     const handleMouseEnter = () => {
+        if (!canHover()) return;
         if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
         if (isValidUrl) warmPreview(source.url, { urgent: true });
         hoverTimerRef.current = setTimeout(() => {
             setPopupPos(computePopupPos());
             setHoveredIdx(index);
         }, 150);
-    };
-
-    // Touch devices never fire mouseenter, so the preview popup was unreachable
-    // on a phone. First tap opens the preview, second tap follows the link.
-    const isCoarsePointer = () =>
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(hover: none)').matches;
-
-    const handleChipClick = (e) => {
-        if (!isCoarsePointer()) return;      // desktop keeps pure hover behaviour
-        if (isHovered) return;               // already previewing → let the tap navigate
-        e.preventDefault();
-        e.stopPropagation();
-        if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-        if (isValidUrl) warmPreview(source.url, { urgent: true });
-        setPopupPos(computePopupPos());
-        setHoveredIdx(index);
     };
 
     const handleMouseLeave = () => {
@@ -182,24 +119,13 @@ function SourceChip({ source, index, hoveredIdx, setHoveredIdx }) {
         setHoveredIdx((current) => (current === index ? null : current));
     };
 
-    // Dismiss a tap-opened preview with an outside tap or Escape (touch has no
-    // mouseleave to close it).
+    // Escape puts the preview away without moving the mouse.
     useEffect(() => {
-        if (!isHovered) return;
-        const close = (e) => {
-            if (chipRef.current && chipRef.current.contains(e.target)) return;
-            setHoveredIdx((current) => (current === index ? null : current));
-        };
-        const onKey = (e) => {
-            if (e.key === 'Escape') setHoveredIdx((current) => (current === index ? null : current));
-        };
-        document.addEventListener('pointerdown', close, true);
+        if (!isHovered) return undefined;
+        const onKey = (e) => { if (e.key === 'Escape') setHoveredIdx(null); };
         document.addEventListener('keydown', onKey);
-        return () => {
-            document.removeEventListener('pointerdown', close, true);
-            document.removeEventListener('keydown', onKey);
-        };
-    }, [isHovered, index, setHoveredIdx]);
+        return () => document.removeEventListener('keydown', onKey);
+    }, [isHovered, setHoveredIdx]);
 
     // Re-compute popup position on scroll / resize while it's visible —
     // otherwise scrolling leaves a stale anchor point.
@@ -308,7 +234,6 @@ function SourceChip({ source, index, hoveredIdx, setHoveredIdx }) {
             className="relative"
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
-            onClick={handleChipClick}
         >
             {isValidUrl ? (
                 <a
@@ -332,8 +257,11 @@ function SourceChip({ source, index, hoveredIdx, setHoveredIdx }) {
     );
 }
 
+const PHONE_ROWS = 5;
+
 /**
  * SearchSources - Horizontal row of favicon chips representing searched sources.
+ * On phones, where nothing can hover, a short list of titles instead.
  *
  * @param {Object} props
  * @param {Array<{url: string, title: string, snippet?: string, content?: string}>} props.sources - Source list
@@ -341,9 +269,26 @@ function SourceChip({ source, index, hoveredIdx, setHoveredIdx }) {
  */
 export default function SearchSources({ sources, maxVisible = 8 }) {
     const [hoveredIdx, setHoveredIdx] = useState(null);
+    const [showAll, setShowAll] = useState(false);
+    const phone = usePhone();
 
     if (!Array.isArray(sources) || sources.length === 0) {
         return null;
+    }
+
+    if (phone) {
+        const pages = sources.filter(s => getHostname(s?.url));
+        const cut = !showAll && pages.length > PHONE_ROWS + 1;
+        return (
+            <div>
+                <SourceRows pages={cut ? pages.slice(0, PHONE_ROWS) : pages} letters />
+                {cut && (
+                    <button type="button" className="src-rows-more" onClick={() => setShowAll(true)}>
+                        Show all {pages.length}
+                    </button>
+                )}
+            </div>
+        );
     }
 
     const visible = sources.slice(0, maxVisible);

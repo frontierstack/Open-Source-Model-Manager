@@ -1,5 +1,6 @@
 import React from 'react';
-import { Check, X, Loader2 } from 'lucide-react';
+import { Check, Minus, X, Loader2 } from 'lucide-react';
+import { hasFailed, wasStopped } from '../../utils/toolState';
 
 // Short verb phrase per tool. Two forms — running (present continuous)
 // and done (past tense) — so the milestone line mutates in place as the
@@ -169,32 +170,22 @@ export default function ToolMilestones({ toolCalls }) {
     const groups = groupMilestones(toolCalls);
 
     return (
-        <div
-            className="tool-milestones"
-            aria-live="polite"
-            style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 4,
-                marginBottom: 8,
-                paddingLeft: 2,
-            }}
-        >
+        <div className="tool-milestones" aria-live="polite">
             {groups.map((g, i) => {
                 const count = g.calls.length;
                 const anyRunning = g.calls.some(c => !(c.status === 'success' || c.status === 'failed'));
-                const anyFailed  = g.calls.some(c => c.status === 'failed');
-                const running = anyRunning;
-                const failed  = !running && anyFailed;
-                const done    = !running && !failed;
+                const anyFailed  = g.calls.some(hasFailed);
+                const allStopped = g.calls.every(wasStopped);
+                const state = anyRunning ? 'running' : anyFailed ? 'failed' : allStopped ? 'stopped' : 'done';
+                const done = state === 'done';
                 const last = g.calls[g.calls.length - 1];
                 const name = g.name;
-                const verb = verbFor(name, done || failed);
+                const verb = verbFor(name, state !== 'running');
                 const subject = extractSubject(last);
                 // What the model said this call is FOR (the `purpose` argument).
                 const purpose = last.purpose || '';
-                const detail = done && count === 1 ? doneDetail(last) : '';
-                const totalMs = (done || failed)
+                const detail = allStopped ? 'stopped' : done && count === 1 ? doneDetail(last) : '';
+                const totalMs = state !== 'running'
                     ? g.calls.reduce((a, c) => a + (c.durationMs || 0), 0)
                     : 0;
                 const dur = totalMs > 0
@@ -202,98 +193,19 @@ export default function ToolMilestones({ toolCalls }) {
                     : '';
 
                 return (
-                    <div
-                        key={i}
-                        className="tool-milestone-line"
-                        style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            fontSize: 12,
-                            color: failed ? 'var(--ink-3)' : done ? 'var(--ink-3)' : 'var(--ink-2)',
-                            opacity: done ? 0.78 : 1,
-                            lineHeight: 1.4,
-                        }}
-                    >
-                        <span style={{
-                            display: 'inline-flex',
-                            width: 14, height: 14,
-                            alignItems: 'center', justifyContent: 'center',
-                            flexShrink: 0,
-                        }}>
-                            {running ? (
-                                <Loader2
-                                    style={{ width: 11, height: 11, color: 'var(--accent, #6366f1)' }}
-                                    strokeWidth={2.25}
-                                    className="animate-spin"
-                                />
-                            ) : failed ? (
-                                <X style={{ width: 11, height: 11, color: 'var(--danger, #ef4444)' }} strokeWidth={2.5} />
-                            ) : (
-                                <Check style={{ width: 11, height: 11, color: 'var(--ok, #10b981)' }} strokeWidth={2.5} />
-                            )}
+                    <div key={i} className="tool-milestone-line" data-state={state}>
+                        <span className="tool-milestone-mark">
+                            {state === 'running' ? <Loader2 strokeWidth={2.25} className="animate-spin" />
+                                : state === 'failed' ? <X strokeWidth={2.5} />
+                                : state === 'stopped' ? <Minus strokeWidth={2.5} />
+                                : <Check strokeWidth={2.5} />}
                         </span>
-                        <span style={{ fontWeight: running ? 500 : 400 }}>{verb}</span>
-                        {count > 1 && (
-                            <span style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                padding: '0 6px',
-                                height: 15,
-                                borderRadius: 7,
-                                background: 'color-mix(in oklab, var(--accent, #6366f1) 14%, transparent)',
-                                color: 'var(--accent, #6366f1)',
-                                fontSize: 10.5, '--fs': '10.5px',
-                                fontWeight: 600,
-                                fontVariantNumeric: 'tabular-nums',
-                            }}>×{count}</span>
-                        )}
-                        {purpose && (
-                            <>
-                                <span style={{ color: 'var(--ink-4)' }}>·</span>
-                                <span
-                                    style={{
-                                        color: 'var(--ink-2)',
-                                        fontSize: 12, '--fs': '12px',
-                                        overflow: 'hidden',
-                                        textOverflow: 'ellipsis',
-                                        whiteSpace: 'nowrap',
-                                        maxWidth: 520,
-                                    }}
-                                    title={purpose}
-                                >
-                                    {purpose}
-                                </span>
-                            </>
-                        )}
-                        {subject && !purpose && (
-                            <>
-                                <span style={{ color: 'var(--ink-4)' }}>·</span>
-                                <span
-                                    style={{
-                                        color: 'var(--ink-2)',
-                                        fontFamily: 'var(--font-mono)',
-                                        fontSize: 12, '--fs': '12px',
-                                        overflow: 'hidden',
-                                        textOverflow: 'ellipsis',
-                                        whiteSpace: 'nowrap',
-                                        maxWidth: 420,
-                                    }}
-                                    title={subject}
-                                >
-                                    {subject}
-                                </span>
-                            </>
-                        )}
-                        {detail && (
-                            <>
-                                <span style={{ color: 'var(--ink-4)' }}>·</span>
-                                <span style={{ color: 'var(--ink-3)', fontSize: 12, '--fs': '12px' }}>{detail}</span>
-                            </>
-                        )}
-                        {dur && (
-                            <span style={{ color: 'var(--ink-4)', fontSize: 11.5, '--fs': '11.5px', marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>{dur}</span>
-                        )}
+                        <span className="tool-milestone-verb">{verb}</span>
+                        {count > 1 && <span className="tool-milestone-count">×{count}</span>}
+                        {purpose && <span className="tool-milestone-what" title={purpose}>{purpose}</span>}
+                        {subject && !purpose && <span className="tool-milestone-what is-mono" title={subject}>{subject}</span>}
+                        {detail && <span className="tool-milestone-detail">{detail}</span>}
+                        {dur && <span className="tool-milestone-time">{dur}</span>}
                     </div>
                 );
             })}

@@ -8,15 +8,13 @@ import React from 'react';
  */
 export default function ThinkingIndicator({ label }) {
     return (
-        <div className="flex items-center gap-2.5" style={{ minHeight: 28, padding: '2px 0' }}>
-            {label ? (
-                <span style={{ color: 'var(--ink-3)', '--fs': '13.5px', fontWeight: 500 }}>{label}</span>
-            ) : null}
-            <div className="flex items-center gap-1">
-                <div className="thinking-dot" style={{ animationDelay: '0s' }} />
-                <div className="thinking-dot" style={{ animationDelay: '0.2s' }} />
-                <div className="thinking-dot" style={{ animationDelay: '0.4s' }} />
-            </div>
+        <div className="live-line">
+            {label ? <span className="live-line-label">{label}</span> : null}
+            <span className="live-line-dots" aria-hidden="true">
+                <i className="thinking-dot" />
+                <i className="thinking-dot" />
+                <i className="thinking-dot" />
+            </span>
         </div>
     );
 }

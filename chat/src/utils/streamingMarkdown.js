@@ -47,10 +47,19 @@ export function completeStreamingMarkdown(text) {
 
     // 3. Table header without its delimiter row: synthesize one so the table
     //    renders now. Only when the line above is not itself a table row.
+    //    A header or delimiter row still being written counts as whole, or the
+    //    table would turn back into text with every new cell.
     const prev = last > 0 ? lines[last - 1] : '';
     const cells = tableCells(line);
-    if (cells >= 2 && /\|\s*$/.test(line) && !tableCells(prev)) {
-        lines.splice(last + 1, 0, '|' + ' --- |'.repeat(cells));
+    const delimiter = (n) => '|' + ' --- |'.repeat(n);
+    if (cells >= 2 && /\|\s*$|^\s*\|\s/.test(line) && !tableCells(prev)) {
+        if (!/\|\s*$/.test(line)) lines[last] = `${line} |`;
+        lines.splice(last + 1, 0, delimiter(cells));
+        return lines.join('\n');
+    }
+    const heads = tableCells(prev);
+    if (heads >= 2 && /^\s*\|[\s:|-]*$/.test(line) && !tableCells(lines[last - 2] || '')) {
+        if (cells !== heads || !/-\s*:?\s*\|\s*$/.test(line)) lines[last] = delimiter(heads);
         return lines.join('\n');
     }
 

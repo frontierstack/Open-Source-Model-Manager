@@ -1,6 +1,6 @@
 import React from 'react';
 import { iconForTool } from '../../utils/toolIcons';
-import { colorForHostname } from './SearchSources';
+import { colorForHostname } from '../../utils/sites';
 
 // Bundled square tool icons — the same look as the source cluster's site
 // icons (srcx-bar), one tile per distinct tool, "+N" past `max`.

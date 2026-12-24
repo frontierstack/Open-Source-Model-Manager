@@ -1,14 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, ChevronDown, Loader2 } from 'lucide-react';
-import { getHostname, colorForHostname, avatarLetter, usePreview } from './SearchSources';
+import Sheet from '../Sheet';
+import { usePreview } from './SearchSources';
+import SourceRows, { SiteIcon } from './SourceRows';
 import SmoothCollapse from './SmoothCollapse';
 import { warmPreview } from '../../utils/linkPreview';
+import { matches, usePhone } from '../../utils/overlay';
+import { getHostname, pageTitle } from '../../utils/sites';
+import { pageZoom } from '../../utils/viewport';
 
 /**
  * Every site the turn's web calls touched, as a bundle of small square site
  * icons under the answer. Collapsed it is one row (overlapping icons + count);
- * clicked it opens a list grouped by site, each page a link.
+ * clicked it opens a list grouped by site, each page a link. On phones the
+ * list is a bottom sheet.
  *
  * Sources come from the chips (`toolCalls[].sources`, filled by
  * extractSources at commit) plus the legacy message-level `searchResults`.
@@ -61,30 +67,6 @@ export function collectSources(toolCalls, searchResults) {
     return list.map((s, i) => ({ ...s, i })).sort((a, b) => (a.read === b.read ? a.i - b.i : a.read ? -1 : 1));
 }
 
-function SiteIcon({ host, size = 20, ring = false }) {
-    const [failed, setFailed] = useState(false);
-    const { bg, fg } = colorForHostname(host);
-    return (
-        <span
-            className={'srcx-icon' + (ring ? ' srcx-icon--ring' : '')}
-            style={{ width: size, height: size, background: failed ? bg : 'var(--surface)', color: fg }}
-            aria-hidden="true"
-        >
-            {failed ? (
-                <span className="srcx-letter" style={{ fontSize: Math.round(size * 0.5) }}>{avatarLetter(host)}</span>
-            ) : (
-                <img
-                    src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`}
-                    alt=""
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    onError={() => setFailed(true)}
-                />
-            )}
-        </span>
-    );
-}
-
 // Screenshot card for one page, anchored to the row under the pointer. Shows
 // the loader's already-decoded image, so a warmed page appears at once.
 function PreviewCard({ page, anchor }) {
@@ -94,9 +76,10 @@ function PreviewCard({ page, anchor }) {
         const place = () => {
             const r = anchor && anchor.getBoundingClientRect();
             if (!r) return;
-            const W = 320, H = 260, m = 8;
-            let left = Math.min(Math.max(m, r.left), window.innerWidth - W - m);
-            let top = r.top - H - m >= m ? r.top - H - m : Math.min(r.bottom + m, window.innerHeight - H - m);
+            const W = 320, H = 260, m = 8, z = pageZoom();
+            const above = r.top / z, below = r.bottom / z;
+            const left = Math.min(Math.max(m, r.left / z), window.innerWidth / z - W - m);
+            const top = above - H - m >= m ? above - H - m : Math.min(below + m, window.innerHeight / z - H - m);
             setPos({ left, top });
         };
         place();
@@ -135,12 +118,12 @@ function PreviewCard({ page, anchor }) {
     );
 }
 
-// Hover (desktop) or first tap (touch) previews; a second tap follows the link.
+// A mouse over a page (or keyboard focus on it) shows its screenshot. On a touch
+// screen a tap opens the page, so there is nothing to bind.
 function usePreviewHover() {
     const [hover, setHover] = useState(null);   // { page, anchor }
     const timer = useRef(null);
-    const coarse = () => typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(hover: none)').matches;
-    const bind = (page) => ({
+    const bind = (page) => (!matches('(hover: hover)') ? null : {
         onMouseEnter: (e) => {
             const anchor = e.currentTarget;
             warmPreview(page.url, { urgent: true });
@@ -150,28 +133,40 @@ function usePreviewHover() {
         onMouseLeave: () => { clearTimeout(timer.current); setHover(null); },
         onFocus: (e) => { warmPreview(page.url, { urgent: true }); setHover({ page, anchor: e.currentTarget }); },
         onBlur: () => setHover(null),
-        onClick: (e) => {
-            if (!coarse()) return;
-            if (hover && hover.page.url === page.url) return;
-            e.preventDefault();
-            warmPreview(page.url, { urgent: true });
-            setHover({ page, anchor: e.currentTarget });
-        },
     });
     useEffect(() => () => clearTimeout(timer.current), []);
     return { hover, bind, close: () => setHover(null) };
 }
 
+// The sheet on phones: pages that were read first, then the ones that only
+// came up in a search.
+function SourceSheet({ sites, open, onClose }) {
+    if (!open) return null;
+    const pages = sites.flatMap(s => s.pages);
+    const read = pages.filter(p => p.kind === 'read');
+    const rest = pages.filter(p => p.kind !== 'read');
+    const split = read.length > 0 && rest.length > 0;
+    return (
+        <Sheet open onClose={onClose} title="Sources">
+            {split && <div className="src-rows-label">Read for this answer</div>}
+            {read.length > 0 && <SourceRows pages={read} />}
+            {split && <div className="src-rows-label">Also found</div>}
+            {rest.length > 0 && <SourceRows pages={rest} />}
+        </Sheet>
+    );
+}
+
 export default function SourceCluster({ toolCalls, searchResults, maxIcons = 6 }) {
     const sites = useMemo(() => collectSources(toolCalls, searchResults), [toolCalls, searchResults]);
     const [open, setOpen] = useState(false);
+    const phone = usePhone();
     const { hover, bind, close } = usePreviewHover();
     const rootRef = useRef(null);
     // Warm the screenshots while the cluster is on (or near) the screen, so
     // opening the list and hovering a page shows its preview at once.
     useEffect(() => {
         const el = rootRef.current;
-        if (!el || !sites.length) return undefined;
+        if (!el || !sites.length || !matches('(hover: hover)')) return undefined;
         const warm = () => {
             const read = sites.flatMap(s => s.pages.filter(p => p.kind === 'read'));
             const rest = sites.flatMap(s => s.pages.filter(p => p.kind !== 'read'));
@@ -205,6 +200,7 @@ export default function SourceCluster({ toolCalls, searchResults, maxIcons = 6 }
                 className="srcx-bar"
                 onClick={() => setOpen((v) => !v)}
                 aria-expanded={open}
+                aria-haspopup={phone ? 'dialog' : undefined}
                 title={sites.map((s) => s.host).join(', ')}
             >
                 <span className="srcx-stack">
@@ -213,12 +209,15 @@ export default function SourceCluster({ toolCalls, searchResults, maxIcons = 6 }
                 </span>
                 <span className="srcx-label">
                     {sites.length} site{sites.length === 1 ? '' : 's'}
-                    {readCount > 0 && readCount < sites.length ? ` · ${readCount} read` : ''}
-                    {pageCount > sites.length ? ` · ${pageCount} pages` : ''}
+                    <span className="srcx-meta">
+                        {readCount > 0 && readCount < sites.length ? ` · ${readCount} read` : ''}
+                        {pageCount > sites.length ? ` · ${pageCount} pages` : ''}
+                    </span>
                 </span>
-                <ChevronDown className="srcx-chev" style={{ width: 14, height: 14 }} strokeWidth={1.75} />
+                <ChevronDown className="srcx-chev" strokeWidth={1.75} />
             </button>
-            <SmoothCollapse open={open}>
+            {phone && <SourceSheet sites={sites} open={open} onClose={() => setOpen(false)} />}
+            <SmoothCollapse open={open && !phone}>
                 <ul className="srcx-list">
                     {sites.map((s) => (
                         <li key={s.host} className="srcx-site">
@@ -231,7 +230,7 @@ export default function SourceCluster({ toolCalls, searchResults, maxIcons = 6 }
                                 {s.pages.map((p) => (
                                     <li key={p.url}>
                                         <a href={p.url} target="_blank" rel="noopener noreferrer" {...bind(p)}>
-                                            <span className="srcx-title">{p.title || p.url.replace(/^https?:\/\/(www\.)?/i, '')}</span>
+                                            <span className="srcx-title">{pageTitle(p)}</span>
                                             <ExternalLink className="srcx-ext" style={{ width: 11, height: 11 }} strokeWidth={1.75} />
                                         </a>
                                     </li>

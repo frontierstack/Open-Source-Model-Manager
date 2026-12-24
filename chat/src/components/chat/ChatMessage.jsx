@@ -6,6 +6,7 @@ import ToolCallBlock, { BrowserAgentPanel } from './ToolCallBlock';
 import ToolMilestones, { stepVerb, callSubject } from './ToolMilestones';
 import SourceCluster from './SourceCluster';
 import ToolIconStack, { ToolTile } from './ToolIconStack';
+import { hasFailed, wasStopped } from '../../utils/toolState';
 import { PREVIEWABLE_LANGS } from '../../utils/toolCodeArtifacts';
 import SmoothCollapse from './SmoothCollapse';
 import { distinctTools } from '../../utils/toolIcons';
@@ -435,7 +436,7 @@ function exchangeSteps(toolCalls, review) {
                 kind: 'brief',
                 from: tc.model || r.model,
                 to,
-                text: tc.status === 'failed'
+                text: hasFailed(tc)
                     ? (planned ? 'could not plan lookups' : 'could not prepare a brief')
                     : planned
                         ? (() => {
@@ -446,7 +447,7 @@ function exchangeSteps(toolCalls, review) {
                 detail: subject,
                 meta: extras.join(' \u00b7 '),
                 seconds: typeof r.seconds === 'number' ? r.seconds : (typeof tc.durationMs === 'number' ? tc.durationMs / 1000 : undefined),
-                failed: tc.status === 'failed',
+                failed: hasFailed(tc),
             });
         } else if (label === 'ask_assistant') {
             const jobs = Array.isArray(tc.assistantJobs) ? tc.assistantJobs : [];
@@ -869,12 +870,12 @@ function stepSummary(calls) {
             subject = purpose ? `\u2014 ${clip(purpose, 72)}` : clip(callSubject(c), 40);
         }
         const count = g.calls.length > 1 ? ` \u00d7${g.calls.length}` : '';
-        return `${verb}${subject ? ` ${subject}` : ''}${count}`;
+        return `${verb}${subject ? ` ${subject}` : ''}${count}${g.calls.every(wasStopped) ? ' (stopped)' : ''}`;
     });
 }
 function stepState(calls) {
     if (calls.some(c => c && (c.status === 'partial' || c.status === 'running'))) return 'running';
-    if (calls.some(c => c && c.status === 'failed')) return 'failed';
+    if (calls.some(hasFailed)) return 'failed';
     return 'done';
 }
 // `pair` (two-model turns) folds the exchange into this same card: its pills
@@ -882,11 +883,13 @@ function stepState(calls) {
 function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair, chips = true }) {
     const calls = Array.isArray(toolCalls) ? toolCalls.length : 0;
     const dur = fmtMs(totalToolMs(toolCalls));
-    const failed = Array.isArray(toolCalls) ? toolCalls.filter(t => t && t.status === 'failed').length : 0;
+    const failed = Array.isArray(toolCalls) ? toolCalls.filter(hasFailed).length : 0;
     const meta = [`${segments.length} step${segments.length === 1 ? '' : 's'}`];
     if (calls !== segments.length) meta.push(`${calls} tool call${calls === 1 ? '' : 's'}`);
     if (failed) meta.push(`${failed} failed`);
     if (dur) meta.push(dur);
+    // A phone has room for the steps and what went wrong; the calls are counted below the answer.
+    const shortMeta = [meta[0], failed ? `${failed} failed` : '', dur].filter(Boolean);
     return (
         <div className={`msg-notes${pair ? ' msg-turn msg-work' : ''}${open ? ' is-open' : ''}`} aria-live={pair && isStreaming ? 'polite' : undefined}>
             <button
@@ -899,7 +902,8 @@ function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair, 
                 <ToolIconStack tools={distinctTools(toolCalls)} />
                 <span className="msg-turn-label">Working notes</span>
                 {pair && <PairPills lead={pair.lead} assistant={pair.assistant} />}
-                <span className="msg-turn-totals">{[...(pair ? pair.totals : []), ...meta].join(' \u00b7 ')}</span>
+                <span className="msg-turn-totals phone:hidden">{[...(pair ? pair.totals : []), ...meta].join(' \u00b7 ')}</span>
+                <span className="msg-turn-totals desk:hidden">{shortMeta.join(' \u00b7 ')}</span>
                 <ChevronDown className="srcx-chev" strokeWidth={1.75} />
             </button>
             <SmoothCollapse open={open}>{() => (<>
@@ -914,17 +918,28 @@ function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair, 
                     {segments.map((seg, i) => {
                         const state = stepState(seg.calls);
                         const summary = stepSummary(seg.calls);
+                        const failedCalls = seg.calls.filter(hasFailed).length;
                         const stepMs = totalToolMs(seg.calls);
                         const text = seg.text.trim();
                         return (
                             <li key={i} className="msg-notes-step" data-state={state}>
                                 <span className="msg-notes-step-dot" aria-hidden="true" />
                                 <div className="msg-notes-step-head">
-                                    <span className="msg-notes-step-n">Step {i + 1}</span>
-                                    <span className="msg-notes-step-sum" title={summary.join(' \u00b7 ')}>{summary.join(' \u00b7 ')}</span>
+                                    <span className="msg-notes-step-n"><span className="msg-notes-step-word">Step </span>{i + 1}</span>
+                                    {/* Before the text, which flows around it on phones. */}
                                     {state === 'running'
                                         ? <span className="msg-turn-meta">in progress</span>
                                         : (stepMs > 0 ? <span className="msg-turn-meta">{fmtMs(stepMs)}</span> : null)}
+                                    {/* Desktop colours the whole line of a failed step instead. */}
+                                    {failedCalls > 0 && <span className="msg-notes-step-bad desk:hidden">{failedCalls} failed</span>}
+                                    <span className="msg-notes-step-sum" title={summary.join(' \u00b7 ')}>
+                                        {summary.map((act, j) => (
+                                            <React.Fragment key={j}>
+                                                {j > 0 && <span className="phone:hidden">{' \u00b7 '}</span>}
+                                                <span className="msg-notes-step-act">{act}</span>
+                                            </React.Fragment>
+                                        ))}
+                                    </span>
                                 </div>
                                 {text ? (
                                     <div className="msg-notes-text">

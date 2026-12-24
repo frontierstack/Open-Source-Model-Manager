@@ -1,4 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { matches, usePhone } from '../../utils/overlay';
+import { pageZoom } from '../../utils/viewport';
+import SideScroll from './SideScroll';
 import {
     LineChart, Line, BarChart, Bar, AreaChart, Area, PieChart, Pie, Cell,
     ScatterChart, Scatter, ZAxis, ComposedChart, RadarChart, Radar, PolarGrid,
@@ -6,6 +9,7 @@ import {
     Treemap, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, LabelList,
     ResponsiveContainer, Customized, Curve,
 } from 'recharts';
+import { BarChart3, FileDown, ImageDown, Table2 } from 'lucide-react';
 
 // Inline renderer for the render_chart tool (server: webapp/services/chartSpec.js).
 //
@@ -17,6 +21,10 @@ import {
 // text always in ink tokens, never in a series colour; a legend for 2+
 // series; hover tooltips everywhere; a table view for every chart (it is also
 // the relief for the three light-mode hues under 3:1 contrast).
+//
+// On a phone, or in any column that narrow, `compact` is on: 12px labels that
+// are measured before they are drawn, an axis only as wide as its numbers,
+// names in two lines, months cut to three letters.
 
 const PALETTE = {
     light: ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948'],
@@ -37,6 +45,8 @@ function parseColor(str) {
     if (m) return [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)];
     m = /^#([0-9a-f]{3})$/i.exec(s);
     if (m) return m[1].split('').map(c => parseInt(c + c, 16));
+    m = /^oklch\(\s*([\d.]+)(%?)/i.exec(s);   // the Research theme; how light it is says enough here
+    if (m) return Array(3).fill(Number(m[1]) * (m[2] ? 2.55 : 255));
     m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i.exec(s);
     return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
 }
@@ -116,6 +126,117 @@ function xKeyOf(spec) {
     if (spec.xKey && spec.xKey in sample) return spec.xKey;
     for (const k of ['x', 'date', 'label', 'name']) if (k in sample) return k;
     return Object.keys(sample)[0] || 'x';
+}
+
+// ── compact: labels that fit ──────────────────────────────────────────────
+// Measured on a canvas: Recharts measures with getBoundingClientRect(), which
+// counts the page zoom of "Desktop site" mode and then drops most labels.
+let pen = null;
+function textWidth(text, size = 12) {
+    if (!pen) pen = document.createElement('canvas').getContext('2d');
+    pen.font = `500 ${size}px ${getComputedStyle(document.body).fontFamily}`;
+    return pen.measureText(String(text)).width;
+}
+function cutText(text, width, size = 12) {
+    let t = String(text);
+    if (textWidth(t, size) <= width) return t;
+    while (t.length > 1 && textWidth(`${t}…`, size) > width) t = t.slice(0, -1);
+    return `${t.trimEnd()}…`;
+}
+function wrapText(text, width, lines, size = 12) {
+    const out = [''];
+    for (const word of String(text).split(/\s+/)) {
+        const last = out[out.length - 1];
+        const next = last ? `${last} ${word}` : word;
+        if (!last || textWidth(next, size) <= width) out[out.length - 1] = next;
+        else out.push(word);
+    }
+    if (out.length > lines) out.splice(lines - 1, out.length, out.slice(lines - 1).join(' '));
+    return out.map(line => cutText(line, width, size));
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const MONTH_RE = new RegExp(`\\b(${MONTHS.join('|')})\\b`, 'gi');
+// Points in time, plain numbers and ranges: the ones left out can be read off
+// from their neighbours. Names cannot.
+const ORDERED_RE = /^((jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec|mon(day)?|tue(sday)?|wed(nesday)?|thu(rsday)?|fri(day)?|sat(urday)?|sun(day)?)\.?[\s\d,’'-]*|\d{1,2} (jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[\s\d,’']*|q[1-4]\b.*|w(eek )?\d+|[-+]?[\d.,:]+[\s%a-z]{0,3}([–-][\d.,:]+[\s%a-z]{0,3})?)$/i;
+// "January" -> "Jan", "2026-03-14" -> "Mar 14"; the year only when it changes.
+function shortLabels(values) {
+    const texts = values.map(v => String(v ?? ''));
+    const dates = texts.map(t => /^(\d{4})-(\d\d)(?:-(\d\d))?(?:T.*)?$/.exec(t));
+    if (texts.length && dates.every(d => d && +d[2] >= 1 && +d[2] <= 12)) {
+        const sameYear = dates.every(d => d[1] === dates[0][1]);
+        return {
+            ordered: true,
+            texts: dates.map(([, y, m, d]) => {
+                const month = MONTHS[m - 1].slice(0, 3);
+                if (!sameYear) return `${month} ’${y.slice(2)}`;
+                return d ? `${month} ${+d}` : month;
+            }),
+        };
+    }
+    const short = texts.map(t => t.replace(MONTH_RE, m => m.slice(0, 3)));
+    return { ordered: short.every(t => ORDERED_RE.test(t)), texts: short };
+}
+
+// How the names under a plot are written: in one line, in two, slanted, or
+// only every second or third.
+function planNames(values, plot) {
+    const { ordered, texts } = shortLabels(values);
+    const band = Math.max(4, plot / Math.max(1, texts.length));
+    const widest = Math.max(0, ...texts.map(t => textWidth(t)));
+    if (widest + 6 <= band) return { texts, step: 1, height: 20 };
+    if (!ordered) {
+        const wrapped = texts.map(t => wrapText(t, band - 6, 2));
+        if (!wrapped.flat().some(line => line.endsWith('…'))) return { texts: wrapped, step: 1, height: 34 };
+        if (texts.length <= 18) return { texts: texts.map(t => cutText(t, 92)), step: 1, slant: true, height: Math.min(76, widest * 0.71 + 16) };
+    }
+    return { texts, step: Math.ceil((widest + 10) / band), height: 20 };
+}
+const nameTick = (plan) => ({ x, y, index }) => {
+    const text = plan.texts[index];
+    if (text == null || index % plan.step) return null;
+    if (plan.slant) return <text x={x + 4} y={y + 8} transform={`rotate(-45 ${x + 4} ${y + 8})`} textAnchor="end" fill="var(--ink-2)" fontSize={12}>{text}</text>;
+    return (
+        <text x={x} y={y + 10} textAnchor="middle" fill="var(--ink-2)" fontSize={12}>
+            {[].concat(text).map((line, i) => <tspan key={i} x={x} dy={i ? 14 : 0}>{line}</tspan>)}
+        </text>
+    );
+};
+// Names beside horizontal bars, in up to two lines.
+const sideTick = (width) => ({ x, y, payload }) => {
+    const lines = wrapText(shortLabels([payload.value]).texts[0], width - 8, 2);
+    return (
+        <text x={x} y={y + (lines.length > 1 ? -3 : 4)} textAnchor="end" fill="var(--ink-2)" fontSize={12}>
+            {lines.map((line, i) => <tspan key={i} x={x} dy={i ? 14 : 0}>{line}</tspan>)}
+        </text>
+    );
+};
+const numberTick = (format, anchor = 'end', extra) => ({ x, y, payload }) => (
+    <text x={x} y={y + (anchor === 'middle' ? 10 : 4)} textAnchor={anchor} fill="var(--ink-2)" fontSize={12} {...extra}>{format(payload.value)}</text>
+);
+// Room for the numbers of an axis that runs over these values.
+function numberRoom(values, format) {
+    const nums = values.map(Number).filter(Number.isFinite);
+    const [lo, hi] = niceDomain(Math.min(0, ...nums), Math.max(0, ...nums), 4);
+    const texts = [0, 1, 2, 3, 4].map(i => format(lo + ((hi - lo) * i) / 4));
+    return Math.ceil(Math.max(...texts.map(t => textWidth(t)))) + 10;
+}
+
+// The card's width in CSS pixels; a guess for the first paint.
+function useWidth(ref) {
+    const [width, setWidth] = useState(() => Math.min(860, window.innerWidth / pageZoom() - 32));
+    useLayoutEffect(() => {
+        const el = ref.current;
+        if (!el) return undefined;
+        const read = () => setWidth(prev => (el.offsetWidth && Math.abs(prev - el.offsetWidth) > 1 ? el.offsetWidth : prev));
+        read();
+        if (typeof ResizeObserver === 'undefined') return undefined;
+        const watch = new ResizeObserver(read);
+        watch.observe(el);
+        return () => watch.disconnect();
+    }, []);
+    return width;
 }
 
 // ── shared pieces ─────────────────────────────────────────────────────────
@@ -200,10 +321,17 @@ function Gradients({ items, id, stacked }) {
 }
 
 const axisTick = { fill: 'var(--ink-3)', fontSize: 11 };
+// Keeps words readable that lie over a bar or a line.
+const halo = { stroke: 'var(--surface)', strokeWidth: 4, strokeLinejoin: 'round', paintOrder: 'stroke' };
+// The title below the x axis. (Compact charts write the y title above the plot.)
+const xTitle = (spec, compact) => (spec.xLabel
+    ? { value: spec.xLabel, position: 'insideBottom', offset: -14, fill: compact ? 'var(--ink-2)' : 'var(--ink-3)', fontSize: compact ? 12 : 11 }
+    : undefined);
 const gridProps = { vertical: false, stroke: 'var(--rule-2)', strokeOpacity: 0.7 };
 
-function refLines(spec, data, keys, fmt, horizontal) {
+function refLines(spec, data, keys, fmt, horizontal, compact) {
     const out = [];
+    const ink = compact ? { fill: 'var(--ink-2)', fontSize: 12, ...halo } : { fill: 'var(--ink-2)', fontSize: 11 };
     (spec.referenceLines || []).forEach((r, i) => {
         let y = r.y;
         if (r.average) {
@@ -211,21 +339,21 @@ function refLines(spec, data, keys, fmt, horizontal) {
             if (!vals.length) return;
             y = vals.reduce((a, b) => a + b, 0) / vals.length;
         }
-        const label = { value: `${r.label || ''}${r.label && y != null ? ' · ' : ''}${y != null ? fmt.axis(y) : ''}`, position: horizontal ? 'top' : 'insideTopRight', fill: 'var(--ink-2)', fontSize: 11 };
+        const label = { value: `${r.label || ''}${r.label && y != null ? ' · ' : ''}${y != null ? fmt.axis(y) : ''}`, position: horizontal ? 'top' : 'insideTopRight', ...ink };
         if (y != null) out.push(horizontal
             ? <ReferenceLine key={`r${i}`} x={y} stroke="var(--ink-3)" strokeDasharray="4 4" label={label} ifOverflow="extendDomain" />
             : <ReferenceLine key={`r${i}`} y={y} yAxisId="left" stroke="var(--ink-3)" strokeDasharray="4 4" label={label} ifOverflow="extendDomain" />);
-        else if (r.x != null) out.push(<ReferenceLine key={`r${i}`} x={r.x} yAxisId="left" stroke="var(--ink-3)" strokeDasharray="4 4" label={{ value: r.label || String(r.x), position: 'insideTopLeft', fill: 'var(--ink-2)', fontSize: 11 }} />);
+        else if (r.x != null) out.push(<ReferenceLine key={`r${i}`} x={r.x} yAxisId="left" stroke="var(--ink-3)" strokeDasharray="4 4" label={{ value: r.label || String(r.x), position: 'insideTopLeft', ...ink }} />);
     });
     return out;
 }
 
 // End-of-line value label for a single line (label the endpoint, not every point).
-function EndLabel({ fmt, last }) {
+function EndLabel({ fmt, last, fontSize = 11 }) {
     return (props) => {
         const { x, y, index, value } = props;
         if (index !== last || value == null) return null;
-        return <text x={x + 6} y={y} dy={4} fill="var(--ink-2)" fontSize={11} fontWeight={600}>{fmt.axis(value)}</text>;
+        return <text x={x + 6} y={y} dy={4} fill="var(--ink-2)" fontSize={fontSize} fontWeight={600}>{fmt.axis(value)}</text>;
     };
 }
 
@@ -261,7 +389,7 @@ function BarTopLine({ formattedGraphicalItems, barKey, barName, color, curve, do
 }
 
 // ── cartesian: line / area / bar / combo (+ histogram) ─────────────────────
-function CartesianChart({ spec, palette, fmt, hidden, gid }) {
+function CartesianChart({ spec, palette, fmt, hidden, gid, compact, width }) {
     const xKey = xKeyOf(spec);
     const { data } = spec;
     const series = resolveSeries(spec, xKey);
@@ -276,9 +404,24 @@ function CartesianChart({ spec, palette, fmt, hidden, gid }) {
     const visible = series.filter(s => !hidden.has(s.dataKey + s.name));
     const many = data.length > 24;
     const singleBar = bars.length === 1 && !spec.stacked;
-    const showBarValues = spec.showValues || (singleBar && data.length <= 12 && series.filter(s => markOf(s) !== 'bar').length === 0);
     const lineCount = series.filter(s => markOf(s) === 'line').length;
     const percent = spec.stacked === 'percent';
+    const axisFormat = percent ? (v) => `${Math.round(v * 100)}%` : fmt.axis;
+
+    // Compact: how much room the numbers need, and what is left for the plot.
+    const valuesOf = (list) => (percent ? [1] : data.flatMap(row => (spec.stacked
+        ? [list.reduce((sum, s) => sum + (Number(row[s.dataKey]) || 0), 0)]
+        : list.map(s => row[s.dataKey]))));
+    const onRight = (s) => hasRight && s.yAxis === 'right';
+    const leftRoom = compact ? numberRoom(valuesOf(series.filter(s => !onRight(s))), axisFormat) : 56;
+    const rightRoom = compact ? numberRoom(valuesOf(series.filter(onRight)), axisFormat) : 56;
+    const valueText = compact ? Math.max(0, ...data.flatMap(row => bars.map(s => (row[s.dataKey] == null ? 0 : textWidth(fmt.axis(row[s.dataKey])))))) : 0;
+    const plot = width - leftRoom - (hasRight ? rightRoom : 0) - (lineCount === 1 && !bars.length ? 44 : 14);
+    const names = compact && !horizontal ? planNames(data.map(d => d[xKey]), plot) : null;
+    const sideRoom = compact && horizontal ? Math.min(width * 0.36, 12 + Math.max(...data.map(d => textWidth(shortLabels([d[xKey]]).texts[0])))) : 0;
+
+    const wantBarValues = spec.showValues || (singleBar && data.length <= 12 && series.filter(s => markOf(s) !== 'bar').length === 0);
+    const showBarValues = wantBarValues && (!compact || horizontal || (valueText + 4) * bars.length <= plot / data.length);
     const lastIdx = data.length - 1;
     const isHist = spec.type === 'bar' && data[0] && 'from' in data[0] && 'to' in data[0];
 
@@ -289,8 +432,8 @@ function CartesianChart({ spec, palette, fmt, hidden, gid }) {
     const ordered = [...visible].sort((a, b) => (markOf(a) === 'bar' ? 0 : 1) - (markOf(b) === 'bar' ? 0 : 1));
     const lastBar = [...ordered].reverse().find(s => markOf(s) === 'bar');
 
-    const valueAxis = { tick: axisTick, axisLine: false, tickLine: false, tickFormatter: percent ? (v) => `${Math.round(v * 100)}%` : fmt.axis, width: 56 };
-    const catAxis = { dataKey: xKey, tick: axisTick, axisLine: { stroke: 'var(--rule)' }, tickLine: false, minTickGap: 12, interval: 'preserveStartEnd' };
+    const valueAxis = { tick: compact ? numberTick(axisFormat, horizontal ? 'middle' : 'end') : axisTick, axisLine: false, tickLine: false, tickFormatter: axisFormat, width: leftRoom, ...(compact && horizontal ? { tickCount: 4, interval: 0 } : {}) };
+    const catAxis = { dataKey: xKey, tick: axisTick, axisLine: { stroke: 'var(--rule)' }, tickLine: false, minTickGap: 12, interval: 'preserveStartEnd', ...(names ? { tick: nameTick(names), interval: 0, height: names.height } : {}) };
 
     // The visible bar series a line traces: same key, or every value equal.
     const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v))) ? null : Number(v);
@@ -314,7 +457,7 @@ function CartesianChart({ spec, palette, fmt, hidden, gid }) {
                 <Bar {...common} stackId={stackId} fill={`url(#${gid}-${horizontal ? 'h' : 'g'}${i})`} maxBarSize={isHist ? 80 : 28}
                     radius={horizontal ? [0, r, r, 0] : [r, r, 0, 0]} stroke={stackId ? 'var(--surface)' : undefined} strokeWidth={stackId ? 1 : 0}>
                     {showBarValues && !stackId && (
-                        <LabelList dataKey={s.dataKey} position={horizontal ? 'right' : 'top'} offset={6} formatter={fmt.axis} style={{ fill: 'var(--ink-2)', fontSize: 10.5, fontWeight: 600 }} />
+                        <LabelList dataKey={s.dataKey} position={horizontal ? 'right' : 'top'} offset={6} formatter={fmt.axis} style={{ fill: 'var(--ink-2)', fontSize: compact ? 12 : 10.5, fontWeight: 600 }} />
                     )}
                 </Bar>
             );
@@ -343,14 +486,14 @@ function CartesianChart({ spec, palette, fmt, hidden, gid }) {
                 activeDot={{ r: 5.5, fill: color, stroke: 'var(--surface)', strokeWidth: 2 }}
                 style={{ filter: s.dashed ? undefined : `drop-shadow(0 3px 6px ${color}55)` }}>
                 {lineCount === 1 && !overBars && !s.dashed && (
-                    <LabelList dataKey={s.dataKey} content={EndLabel({ fmt, last: lastIdx })} />
+                    <LabelList dataKey={s.dataKey} content={EndLabel({ fmt, last: lastIdx, fontSize: compact ? 12 : 11 })} />
                 )}
             </Line>
         );
     });
 
     const right = (lineCount === 1 && !bars.length) ? 44 : (hasRight ? 4 : 16);
-    const margin = { top: showBarValues && !horizontal ? 22 : 12, right: horizontal && showBarValues ? 44 : right, left: 4, bottom: spec.xLabel ? 22 : 4 };
+    const margin = { top: showBarValues && !horizontal ? 22 : 12, right: horizontal && showBarValues ? (compact ? valueText + 12 : 44) : right, left: compact ? 0 : 4, bottom: spec.xLabel ? 22 : compact ? 0 : 4 };
     const Wrapper = combo || isHist || horizontal ? ComposedChart : (base === 'bar' ? BarChart : base === 'area' ? AreaChart : LineChart);
     return (
         <Wrapper data={data} layout={horizontal ? 'vertical' : 'horizontal'} margin={margin} stackOffset={percent ? 'expand' : undefined}
@@ -360,36 +503,44 @@ function CartesianChart({ spec, palette, fmt, hidden, gid }) {
             {horizontal ? (
                 <>
                     <XAxis type="number" {...valueAxis} axisLine={false} height={24} />
-                    <YAxis type="category" {...catAxis} width={Math.min(150, 12 + Math.max(...data.map(d => String(d[xKey] ?? '').length)) * 6.4)} interval={0} />
+                    <YAxis type="category" {...catAxis} interval={0} {...(compact
+                        ? { width: sideRoom, tick: sideTick(sideRoom) }
+                        : { width: Math.min(150, 12 + Math.max(...data.map(d => String(d[xKey] ?? '').length)) * 6.4) })} />
                 </>
             ) : (
                 <>
-                    <XAxis {...catAxis} label={spec.xLabel ? { value: spec.xLabel, position: 'insideBottom', offset: -14, fill: 'var(--ink-3)', fontSize: 11 } : undefined} />
-                    <YAxis yAxisId="left" {...valueAxis} label={spec.yLabel ? { value: spec.yLabel, angle: -90, position: 'insideLeft', offset: 10, fill: 'var(--ink-3)', fontSize: 11, style: { textAnchor: 'middle' } } : undefined} />
-                    {hasRight && <YAxis yAxisId="right" orientation="right" {...valueAxis} label={spec.y2Label ? { value: spec.y2Label, angle: 90, position: 'insideRight', fill: 'var(--ink-3)', fontSize: 11 } : undefined} />}
+                    <XAxis {...catAxis} label={xTitle(spec, compact)} />
+                    <YAxis yAxisId="left" {...valueAxis} label={spec.yLabel && !compact ? { value: spec.yLabel, angle: -90, position: 'insideLeft', offset: 10, fill: 'var(--ink-3)', fontSize: 11, style: { textAnchor: 'middle' } } : undefined} />
+                    {hasRight && <YAxis yAxisId="right" orientation="right" {...valueAxis} {...(compact ? { width: rightRoom, tick: numberTick(axisFormat, 'start') } : {})} label={spec.y2Label && !compact ? { value: spec.y2Label, angle: 90, position: 'insideRight', fill: 'var(--ink-3)', fontSize: 11 } : undefined} />}
                 </>
             )}
             <Tooltip content={<ChartTooltip fmt={fmt} colorMap={Object.fromEntries(series.map(s => [s.name, colorOf(s)]))} />} cursor={bars.length ? { fill: 'var(--ink)', fillOpacity: 0.05 } : { stroke: 'var(--ink-3)', strokeWidth: 1 }} />
-            {refLines(spec, data, visible.map(s => s.dataKey), fmt, horizontal)}
+            {/* In a narrow plot their labels meet the bars, so they lie on top there. */}
+            {!compact && refLines(spec, data, visible.map(s => s.dataKey), fmt, horizontal, compact)}
             {marks.flat()}
+            {compact && refLines(spec, data, visible.map(s => s.dataKey), fmt, horizontal, compact)}
         </Wrapper>
     );
 }
 
 // ── waterfall ─────────────────────────────────────────────────────────────
-function WaterfallChart({ spec, light, fmt, gid }) {
+function WaterfallChart({ spec, light, fmt, compact, width }) {
     const up = light ? UP.light : UP.dark, down = light ? DOWN.light : DOWN.dark, total = light ? PALETTE.light[0] : PALETTE.dark[0];
     const colorOf = (d) => (d._kind === 'total' ? total : d._kind === 'up' ? up : down);
+    const room = compact ? numberRoom(spec.data.flatMap(d => d._range || [d.value]), fmt.axis) : 56;
+    const plot = width - room - 12;
+    const names = compact ? planNames(spec.data.map(d => d.name), plot) : null;
+    const showValues = !compact || Math.max(...spec.data.map(d => textWidth(fmt.axis(d.value)))) + 2 <= plot / spec.data.length;
     return (
-        <ComposedChart data={spec.data} margin={{ top: 22, right: 12, left: 4, bottom: spec.xLabel ? 22 : 4 }} barCategoryGap="22%">
+        <ComposedChart data={spec.data} margin={{ top: 22, right: 12, left: compact ? 0 : 4, bottom: spec.xLabel ? 22 : 4 }} barCategoryGap="22%">
             <CartesianGrid {...gridProps} />
-            <XAxis dataKey="name" tick={axisTick} axisLine={{ stroke: 'var(--rule)' }} tickLine={false} interval={0} minTickGap={4} />
-            <YAxis yAxisId="left" tick={axisTick} axisLine={false} tickLine={false} tickFormatter={fmt.axis} width={56} />
+            <XAxis dataKey="name" tick={names ? nameTick(names) : axisTick} height={names ? names.height : undefined} axisLine={{ stroke: 'var(--rule)' }} tickLine={false} interval={0} minTickGap={4} />
+            <YAxis yAxisId="left" tick={compact ? numberTick(fmt.axis) : axisTick} axisLine={false} tickLine={false} tickFormatter={fmt.axis} width={room} />
             <Tooltip content={<ChartTooltip fmt={fmt} kind="waterfall" />} cursor={{ fill: 'var(--ink)', fillOpacity: 0.05 }} />
             <ReferenceLine y={0} yAxisId="left" stroke="var(--rule)" />
             <Bar yAxisId="left" dataKey="_range" name="Change" maxBarSize={40} radius={4} isAnimationActive animationDuration={650}>
                 {spec.data.map((d, i) => <Cell key={i} fill={colorOf(d)} />)}
-                <LabelList dataKey="value" position="top" offset={6} formatter={(v) => fmt.axis(v)} style={{ fill: 'var(--ink-2)', fontSize: 10.5, fontWeight: 600 }} />
+                {showValues && <LabelList dataKey="value" position="top" offset={6} formatter={(v) => fmt.axis(v)} style={{ fill: 'var(--ink-2)', fontSize: compact ? 12 : 10.5, fontWeight: 600 }} />}
             </Bar>
         </ComposedChart>
     );
@@ -423,19 +574,23 @@ function CandleShape(props) {
         </g>
     );
 }
-function CandleChart({ spec, light, fmt }) {
+function CandleChart({ spec, light, fmt, compact, width }) {
     const up = light ? UP.light : UP.dark, down = light ? DOWN.light : DOWN.dark;
     const xKey = spec.xKey;
     const lows = spec.data.map(d => d.low), highs = spec.data.map(d => d.high);
     const domain = niceDomain(Math.min(...lows), Math.max(...highs));
+    const small = (v) => Number(v).toLocaleString(undefined, { notation: 'compact' });
+    const room = compact ? Math.ceil(Math.max(...domain.map(v => textWidth(fmt.axis(v))), ...(spec.hasVolume ? spec.data.map(d => textWidth(small(d.volume))) : []))) + 10 : 56;
+    const names = compact ? planNames(spec.data.map(d => d[xKey]), width - room - 12) : null;
+    const dayAxis = names ? { tick: nameTick(names), interval: 0 } : { tick: axisTick, minTickGap: 16 };
     return (
         <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
             <div style={{ flex: spec.hasVolume ? '1 1 76%' : '1 1 100%', minHeight: 0 }}>
                 <ResponsiveContainer width="100%" height="100%">
-                    <ComposedChart data={spec.data} syncId={`c-${xKey}`} margin={{ top: 8, right: 12, left: 4, bottom: 0 }} barCategoryGap="18%">
+                    <ComposedChart data={spec.data} syncId={`c-${xKey}`} margin={{ top: 8, right: 12, left: compact ? 0 : 4, bottom: 0 }} barCategoryGap="18%">
                         <CartesianGrid {...gridProps} />
-                        <XAxis dataKey={xKey} tick={spec.hasVolume ? false : axisTick} axisLine={{ stroke: 'var(--rule)' }} tickLine={false} minTickGap={16} height={spec.hasVolume ? 4 : 24} />
-                        <YAxis yAxisId="left" domain={domain} tick={axisTick} axisLine={false} tickLine={false} tickFormatter={fmt.axis} width={56} />
+                        <XAxis dataKey={xKey} {...dayAxis} {...(spec.hasVolume ? { tick: false } : {})} axisLine={{ stroke: 'var(--rule)' }} tickLine={false} height={spec.hasVolume ? 4 : 24} />
+                        <YAxis yAxisId="left" domain={domain} tick={compact ? numberTick(fmt.axis) : axisTick} axisLine={false} tickLine={false} tickFormatter={fmt.axis} width={room} />
                         <Tooltip content={<ChartTooltip fmt={fmt} kind="candle" />} cursor={{ fill: 'var(--ink)', fillOpacity: 0.05 }} />
                         <Bar yAxisId="left" dataKey="_hl" name="Price" shape={(p) => <CandleShape {...p} up={up} down={down} />} isAnimationActive={false}>
                             {spec.data.map((d, i) => <Cell key={i} fill={d.close >= d.open ? up : down} />)}
@@ -446,9 +601,9 @@ function CandleChart({ spec, light, fmt }) {
             {spec.hasVolume && (
                 <div style={{ flex: '0 0 24%', minHeight: 54 }}>
                     <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={spec.data} syncId={`c-${xKey}`} margin={{ top: 4, right: 12, left: 4, bottom: 0 }} barCategoryGap="18%">
-                            <XAxis dataKey={xKey} tick={axisTick} axisLine={{ stroke: 'var(--rule)' }} tickLine={false} minTickGap={16} />
-                            <YAxis tick={axisTick} axisLine={false} tickLine={false} width={56} tickFormatter={(v) => Number(v).toLocaleString(undefined, { notation: 'compact' })} tickCount={2} />
+                        <BarChart data={spec.data} syncId={`c-${xKey}`} margin={{ top: 4, right: 12, left: compact ? 0 : 4, bottom: 0 }} barCategoryGap="18%">
+                            <XAxis dataKey={xKey} {...dayAxis} axisLine={{ stroke: 'var(--rule)' }} tickLine={false} />
+                            <YAxis tick={compact ? numberTick(small) : axisTick} axisLine={false} tickLine={false} width={room} tickFormatter={small} tickCount={2} />
                             <Tooltip content={() => null} cursor={{ fill: 'var(--ink)', fillOpacity: 0.05 }} />
                             <Bar dataKey="volume" name="Volume" radius={[2, 2, 0, 0]} isAnimationActive={false}>
                                 {spec.data.map((d, i) => <Cell key={i} fill={d.close >= d.open ? up : down} fillOpacity={0.45} />)}
@@ -462,18 +617,18 @@ function CandleChart({ spec, light, fmt }) {
 }
 
 // ── scatter / bubble ──────────────────────────────────────────────────────
-function ScatterPlot({ spec, palette, fmt, hidden }) {
+function ScatterPlot({ spec, palette, fmt, hidden, compact }) {
     // Older saved specs carried raw rows; v2 carries normalized points.
     const pts = (spec.data || []).map(d => ({ ...d, x: Number(d.x ?? d[spec.xKey]), y: Number(d.y) })).filter(p => Number.isFinite(p.x) && Number.isFinite(p.y));
     const groups = spec.groups && spec.groups.length ? spec.groups : [null];
     return (
-        <ScatterChart margin={{ top: 12, right: 16, left: 4, bottom: spec.xLabel ? 22 : 4 }}>
+        <ScatterChart margin={{ top: 12, right: 16, left: compact ? 0 : 4, bottom: spec.xLabel ? 22 : 4 }}>
             <CartesianGrid {...gridProps} vertical horizontal />
-            <XAxis type="number" dataKey="x" name={spec.xLabel || 'x'} tick={axisTick} axisLine={{ stroke: 'var(--rule)' }} tickLine={false} tickFormatter={fmt.axis} domain={['auto', 'auto']}
-                label={spec.xLabel ? { value: spec.xLabel, position: 'insideBottom', offset: -14, fill: 'var(--ink-3)', fontSize: 11 } : undefined} />
-            <YAxis type="number" dataKey="y" name={spec.yLabel || 'y'} tick={axisTick} axisLine={false} tickLine={false} tickFormatter={fmt.axis} width={56} domain={['auto', 'auto']}
-                label={spec.yLabel ? { value: spec.yLabel, angle: -90, position: 'insideLeft', offset: 10, fill: 'var(--ink-3)', fontSize: 11, style: { textAnchor: 'middle' } } : undefined} />
-            {spec.bubble && <ZAxis type="number" dataKey="z" range={[50, 900]} />}
+            <XAxis type="number" dataKey="x" name={spec.xLabel || 'x'} tick={compact ? numberTick(fmt.axis, 'middle') : axisTick} axisLine={{ stroke: 'var(--rule)' }} tickLine={false} tickFormatter={fmt.axis} domain={['auto', 'auto']}
+                label={xTitle(spec, compact)} />
+            <YAxis type="number" dataKey="y" name={spec.yLabel || 'y'} tick={compact ? numberTick(fmt.axis) : axisTick} axisLine={false} tickLine={false} tickFormatter={fmt.axis} width={compact ? numberRoom(pts.map(p => p.y), fmt.axis) : 56} domain={['auto', 'auto']}
+                label={spec.yLabel && !compact ? { value: spec.yLabel, angle: -90, position: 'insideLeft', offset: 10, fill: 'var(--ink-3)', fontSize: 11, style: { textAnchor: 'middle' } } : undefined} />
+            {spec.bubble && <ZAxis type="number" dataKey="z" range={compact ? [40, 520] : [50, 900]} />}
             <Tooltip content={<ChartTooltip fmt={fmt} kind="scatter" xLabel={spec.xLabel} />} cursor={{ stroke: 'var(--ink-3)', strokeWidth: 1 }} />
             {groups.map((g, i) => (hidden.has(String(g)) ? null : (
                 <Scatter key={String(g)} name={g || 'Points'} data={g == null ? pts : pts.filter(p => p.group === g)}
@@ -511,7 +666,7 @@ function PartsList({ data, colors, fmt, hidden, onToggle }) {
     );
 }
 
-function PieLike({ spec, palette, fmt, hidden, onToggle, light }) {
+function PieLike({ spec, palette, fmt, hidden, onToggle, light, compact }) {
     const all = partsData(spec);
     const colors = all.map((d, i) => (d.other ? (light ? '#a8a8a3' : '#6a6a66') : palette[i % palette.length]));
     const shown = all.map((d, i) => ({ ...d, fill: colors[i] })).filter(d => !hidden.has(d.name));
@@ -531,7 +686,7 @@ function PieLike({ spec, palette, fmt, hidden, onToggle, light }) {
                         {donut && (
                             <>
                                 <text x="50%" y="47%" textAnchor="middle" dominantBaseline="middle" fill="var(--ink)" fontSize={20} fontWeight={650}>{fmt.axis(total)}</text>
-                                <text x="50%" y="58%" textAnchor="middle" dominantBaseline="middle" fill="var(--ink-3)" fontSize={11}>{spec.centerLabel || 'Total'}</text>
+                                <text x="50%" y="58%" textAnchor="middle" dominantBaseline="middle" fill={compact ? 'var(--ink-2)' : 'var(--ink-3)'} fontSize={compact ? 12 : 11}>{spec.centerLabel || 'Total'}</text>
                             </>
                         )}
                     </PieChart>
@@ -563,7 +718,7 @@ function RadialBars({ spec, palette, fmt, hidden, onToggle }) {
     );
 }
 
-function FunnelPlot({ spec, light, fmt }) {
+function FunnelPlot({ spec, light, fmt, compact, width }) {
     // Centred horizontal bars: an invisible pad on each side keeps every
     // stage centred; the label column shows value and conversion from the
     // first stage. Ordinal blue ramp, darkest = largest.
@@ -576,15 +731,26 @@ function FunnelPlot({ spec, light, fmt }) {
         _label: `${fmt.axis(d.value)}${i ? `  ·  ${((d.value / first) * 100).toFixed(d.value / first < 0.1 ? 1 : 0)}%` : ''}`,
     }));
     const nameW = Math.min(150, 14 + Math.max(...data.map(d => String(d.name).length)) * 6.6);
+    // Compact: the bars take the whole width and each stage is named above its bar.
+    const named = (p) => {
+        const d = data[p.index];
+        if (!d || !Number.isFinite(p.y)) return null;
+        const value = `  ${d._label}`;
+        return (
+            <text x={width / 2} y={p.y - 7} textAnchor="middle" fill="var(--ink-2)" fontSize={12.5} xmlSpace="preserve">
+                <tspan fill="var(--ink)" fontWeight={600}>{cutText(d.name, width - textWidth(value, 12.5) - 12, 13)}</tspan>{value}
+            </text>
+        );
+    };
     return (
-        <BarChart data={data} layout="vertical" margin={{ top: 4, right: 96, left: 4, bottom: 4 }} barCategoryGap="14%">
+        <BarChart data={data} layout="vertical" margin={compact ? { top: 20, right: 2, left: 2, bottom: 0 } : { top: 4, right: 96, left: 4, bottom: 4 }} barCategoryGap={compact ? 13 : '14%'}>
             <XAxis type="number" hide domain={[0, max]} />
-            <YAxis type="category" dataKey="name" tick={{ fill: 'var(--ink-2)', fontSize: 12 }} axisLine={false} tickLine={false} width={nameW} />
+            <YAxis type="category" dataKey="name" hide={compact} tick={{ fill: 'var(--ink-2)', fontSize: 12 }} axisLine={false} tickLine={false} width={nameW} />
             <Tooltip content={<ChartTooltip fmt={fmt} kind="parts" />} cursor={{ fill: 'var(--ink)', fillOpacity: 0.04 }} />
             <Bar dataKey="_pad" stackId="f" fill="transparent" isAnimationActive={false} legendType="none" />
             <Bar dataKey="value" name="Value" stackId="f" radius={5} isAnimationActive animationDuration={650}>
                 {data.map((d, i) => <Cell key={i} fill={d._fill} />)}
-                <LabelList dataKey="_label" content={(p) => {
+                <LabelList dataKey="_label" content={compact ? named : (p) => {
                     const d = data[p.index];
                     if (!d || !Number.isFinite(p.x) || !Number.isFinite(p.width)) return null;
                     return <text x={p.x + p.width + 10} y={p.y + p.height / 2} dy={4} fill="var(--ink-2)" fontSize={11.5} fontWeight={600}>{d._label}</text>;
@@ -595,10 +761,27 @@ function FunnelPlot({ spec, light, fmt }) {
 }
 
 function TreeCell(props) {
-    const { x, y, width, height, name, value, index, colors, fmt, depth } = props;
+    const { x, y, width, height, name, value, index, colors, fmt, depth, compact } = props;
     if (depth !== 1 || width <= 0 || height <= 0) return null;
     const fill = colors[index % colors.length];
     const fits = width > 54 && height > 30;
+    if (compact) {
+        // Measured, wrapped, and dark on the light hues.
+        const [r, g, b] = parseColor(fill).map(v => v / 255);
+        const ink = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5 ? '#17171a' : '#ffffff';
+        const number = fmt.axis(value);
+        const lines = width > 34 && height > 26 ? wrapText(name, width - 14, height > 62 ? 2 : 1) : [];
+        const roomFor = height > 26 + lines.length * 15 && textWidth(number) < width - 14;
+        return (
+            <g>
+                <rect x={x + 1} y={y + 1} width={Math.max(0, width - 2)} height={Math.max(0, height - 2)} rx={6} fill={fill} />
+                <text y={y + 19} fill={ink} fontSize={12}>
+                    {lines.map((line, i) => <tspan key={i} x={x + 8} dy={i ? 15 : 0} fontWeight={600}>{line}</tspan>)}
+                    {lines.length > 0 && roomFor && <tspan x={x + 8} dy={16}>{number}</tspan>}
+                </text>
+            </g>
+        );
+    }
     return (
         <g>
             <rect x={x + 1} y={y + 1} width={Math.max(0, width - 2)} height={Math.max(0, height - 2)} rx={6} fill={fill} fillOpacity={0.92} />
@@ -607,25 +790,46 @@ function TreeCell(props) {
         </g>
     );
 }
-function TreemapPlot({ spec, palette, fmt }) {
+function TreemapPlot({ spec, palette, fmt, compact }) {
     const data = partsData(spec).filter(d => d.value > 0).sort((a, b) => b.value - a.value);
     return (
         <Treemap data={data} dataKey="value" nameKey="name" aspectRatio={4 / 3} isAnimationActive={false}
-            content={<TreeCell colors={palette} fmt={fmt} />}>
+            content={<TreeCell colors={palette} fmt={fmt} compact={compact} />}>
             <Tooltip content={<ChartTooltip fmt={fmt} kind="parts" />} />
         </Treemap>
     );
 }
 
 // ── radar ─────────────────────────────────────────────────────────────────
-function RadarPlot({ spec, palette, fmt, hidden }) {
+// Names around a radar, in up to two lines that stay clear of the web.
+const aroundTick = (width) => ({ x, y, cx, cy, textAnchor, payload }) => {
+    const room = textAnchor === 'middle' ? width * 0.4 : Math.max(48, width / 2 - Math.abs(x - cx) - 4);
+    const lines = wrapText(shortLabels([payload.value]).texts[0], room, 2);
+    const up = (lines.length - 1) * 14;
+    const top = y < cy - 40 ? y - up : y > cy + 40 ? y + 8 : y + 4 - up / 2;
+    return (
+        <text x={x} y={top} textAnchor={textAnchor} fill="var(--ink-2)" fontSize={12}>
+            {lines.map((line, i) => <tspan key={i} x={x} dy={i ? 14 : 0}>{line}</tspan>)}
+        </text>
+    );
+};
+// As large as the names beside it allow; a name may break between words.
+function radarRadius(names, width) {
+    return names.reduce((least, name, i) => {
+        const side = Math.abs(Math.sin((2 * Math.PI * i) / names.length));
+        if (side < 0.1) return least;
+        const word = Math.max(...String(name ?? '').split(/\s+/).map(w => textWidth(w)));
+        return Math.min(least, Math.max(64, (width / 2 - word - 6) / side - 8));
+    }, 110);
+}
+function RadarPlot({ spec, palette, fmt, hidden, compact, width }) {
     const xKey = xKeyOf(spec);
     const series = resolveSeries(spec, xKey);
     return (
-        <RadarChart data={spec.data} outerRadius="76%" margin={{ top: 8, right: 24, left: 24, bottom: 8 }}>
+        <RadarChart data={spec.data} outerRadius={compact ? radarRadius(shortLabels(spec.data.map(d => d[xKey])).texts, width) : '76%'} margin={compact ? { top: 12, right: 8, left: 8, bottom: 12 } : { top: 8, right: 24, left: 24, bottom: 8 }}>
             <PolarGrid stroke="var(--rule-2)" />
-            <PolarAngleAxis dataKey={xKey} tick={{ fill: 'var(--ink-2)', fontSize: 11 }} />
-            <PolarRadiusAxis tick={{ fill: 'var(--ink-3)', fontSize: 9.5 }} axisLine={false} tickFormatter={fmt.axis} angle={90 - 180 / Math.max(3, spec.data.length)} tickCount={4} />
+            <PolarAngleAxis dataKey={xKey} tick={compact ? aroundTick(width) : { fill: 'var(--ink-2)', fontSize: 11 }} />
+            <PolarRadiusAxis tick={compact ? numberTick(fmt.axis, 'end', halo) : { fill: 'var(--ink-3)', fontSize: 9.5 }} axisLine={false} tickFormatter={fmt.axis} angle={90 - 180 / Math.max(3, spec.data.length)} tickCount={compact ? 3 : 4} />
             <Tooltip content={<ChartTooltip fmt={fmt} />} />
             {series.filter(s => !hidden.has(s.dataKey + s.name)).map((s) => {
                 const color = s.color || palette[series.indexOf(s) % palette.length];
@@ -637,15 +841,67 @@ function RadarPlot({ spec, palette, fmt, hidden }) {
 }
 
 // ── heatmap (SVG grid) ────────────────────────────────────────────────────
-function Heatmap({ spec, light, fmt }) {
+function Heatmap({ spec, light, fmt, compact, width }) {
     const [hover, setHover] = useState(null);
     const ramp = light ? SEQ : SEQ_DARK;
     const { xs = [], ys = [], cells = [], min = 0, max = 1 } = spec;
     const lookup = useMemo(() => { const m = new Map(); for (const c of cells) m.set(`${c.x}\u0000${c.y}`, c.v); return m; }, [cells]);
+    const colorOf = (v) => (v == null ? 'transparent' : ramp[Math.round(((v - min) / ((max - min) || 1)) * (ramp.length - 1))]);
+    const cell = (x, y, box) => {
+        const v = lookup.get(`${x}\u0000${y}`);
+        const on = hover && hover.x === x && hover.y === y;
+        return <rect key={x} {...box} rx={4}
+            fill={v == null ? 'var(--ink)' : colorOf(v)} fillOpacity={v == null ? 0.04 : 1}
+            stroke={on ? 'var(--ink)' : 'none'} strokeWidth={on ? 1.5 : 0}
+            onClick={() => setHover({ x, y, v })}
+            onMouseEnter={() => setHover({ x, y, v })} onMouseLeave={compact ? undefined : () => setHover(null)} />;
+    };
+    const scale = (
+        <defs>
+            <linearGradient id="heat-scale" x1="0" x2="1" y1="0" y2="0">
+                {ramp.map((c, i) => <stop key={i} offset={`${(i / (ramp.length - 1)) * 100}%`} stopColor={c} />)}
+            </linearGradient>
+        </defs>
+    );
+    const readout = <div className="chart-heat__hover">{hover ? <><b>{hover.y}</b> · {hover.x}: <b>{fmt.full(hover.v)}</b></> : <span>{matches('(hover: hover)') ? 'Hover' : 'Tap'} a cell for its value</span>}</div>;
+
+    if (compact) {
+        // Cells big enough for a finger, in a box that scrolls sideways; the
+        // names of the rows stay where they are.
+        const names = shortLabels(ys).texts.map(t => cutText(t, width * 0.3));
+        const heads = shortLabels(xs).texts.map(t => cutText(t, 56));
+        const nameW = Math.ceil(Math.max(0, ...names.map(t => textWidth(t)))) + 10;
+        const cw = Math.max(32, Math.min(72, (width - nameW) / Math.max(1, xs.length)));
+        const ch = 32, top = 22, H = top + ys.length * ch;
+        const step = Math.ceil((Math.max(0, ...heads.map(t => textWidth(t))) + 8) / cw);
+        const [from, to] = [fmt.axis(min), fmt.axis(max)];
+        return (
+            <div className="chart-heat">
+                <div className="chart-heat__grid">
+                    <svg viewBox={`0 0 ${nameW} ${H}`} width={nameW} height={H} aria-hidden="true">
+                        {names.map((t, j) => <text key={j} x={nameW - 8} y={top + j * ch + ch / 2 + 3} textAnchor="end" fill="var(--ink-2)" fontSize={12}>{t}</text>)}
+                    </svg>
+                    <SideScroll className="chart-heat__cells">
+                        <svg viewBox={`0 0 ${xs.length * cw} ${H}`} width={xs.length * cw} height={H} role="img">
+                            {heads.map((t, i) => (i % step ? null : <text key={i} x={step > 1 ? i * cw + 2 : (i + 0.5) * cw} y={13} textAnchor={step > 1 ? 'start' : 'middle'} fill="var(--ink-2)" fontSize={12}>{t}</text>))}
+                            {ys.map((y, j) => <g key={y}>{xs.map((x, i) => cell(x, y, { x: i * cw + 1, y: top + j * ch + 1, width: cw - 2, height: ch - 2 }))}</g>)}
+                        </svg>
+                    </SideScroll>
+                </div>
+                <svg className="chart-heat__scale" viewBox={`0 0 ${width} 16`} width={width} height={16}>
+                    {scale}
+                    <text x={0} y={12} fill="var(--ink-2)" fontSize={12}>{from}</text>
+                    <rect x={textWidth(from) + 8} y={4} width={120} height={8} rx={4} fill="url(#heat-scale)" />
+                    <text x={textWidth(from) + 136} y={12} fill="var(--ink-2)" fontSize={12}>{to}</text>
+                </svg>
+                {readout}
+            </div>
+        );
+    }
+
     const labelW = Math.min(120, 10 + Math.max(0, ...ys.map(y => String(y).length)) * 6.5);
     const cw = 34, ch = 26, gap = 2, top = 22;
     const W = labelW + xs.length * (cw + gap), H = top + ys.length * (ch + gap) + 30;
-    const colorOf = (v) => (v == null ? 'transparent' : ramp[Math.round(((v - min) / ((max - min) || 1)) * (ramp.length - 1))]);
     const step = Math.max(1, Math.ceil(xs.length / 14));
     return (
         <div className="chart-heat">
@@ -654,26 +910,15 @@ function Heatmap({ spec, light, fmt }) {
                 {ys.map((y, j) => (
                     <g key={y}>
                         <text x={labelW - 8} y={top + j * (ch + gap) + ch / 2 + 4} textAnchor="end" fill="var(--ink-3)" fontSize={10.5}>{String(y).slice(0, 16)}</text>
-                        {xs.map((x, i) => {
-                            const v = lookup.get(`${x}\u0000${y}`);
-                            const on = hover && hover.x === x && hover.y === y;
-                            return <rect key={x} x={labelW + i * (cw + gap)} y={top + j * (ch + gap)} width={cw} height={ch} rx={4}
-                                fill={v == null ? 'var(--ink)' : colorOf(v)} fillOpacity={v == null ? 0.04 : 1}
-                                stroke={on ? 'var(--ink)' : 'none'} strokeWidth={on ? 1.5 : 0}
-                                onMouseEnter={() => setHover({ x, y, v })} onMouseLeave={() => setHover(null)} />;
-                        })}
+                        {xs.map((x, i) => cell(x, y, { x: labelW + i * (cw + gap), y: top + j * (ch + gap), width: cw, height: ch }))}
                     </g>
                 ))}
-                <defs>
-                    <linearGradient id="heat-scale" x1="0" x2="1" y1="0" y2="0">
-                        {ramp.map((c, i) => <stop key={i} offset={`${(i / (ramp.length - 1)) * 100}%`} stopColor={c} />)}
-                    </linearGradient>
-                </defs>
+                {scale}
                 <rect x={labelW} y={H - 18} width={Math.min(180, W - labelW)} height={8} rx={4} fill="url(#heat-scale)" />
                 <text x={labelW - 6} y={H - 10} textAnchor="end" fill="var(--ink-3)" fontSize={10}>{fmt.axis(min)}</text>
                 <text x={labelW + Math.min(180, W - labelW) + 6} y={H - 10} fill="var(--ink-3)" fontSize={10}>{fmt.axis(max)}</text>
             </svg>
-            <div className="chart-heat__hover">{hover ? <><b>{hover.y}</b> · {hover.x}: <b>{fmt.full(hover.v)}</b></> : <span>Hover a cell for its value</span>}</div>
+            {readout}
         </div>
     );
 }
@@ -707,12 +952,12 @@ function tableOf(spec) {
 function DataTable({ spec, fmt }) {
     const { cols, rows } = tableOf(spec);
     return (
-        <div className="chart-table">
+        <SideScroll className="chart-table">
             <table>
-                <thead><tr>{cols.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
+                <thead><tr>{cols.map((c, i) => <th key={i} className={rows.length && typeof rows[0][i] === 'number' ? 'is-num' : ''}>{c}</th>)}</tr></thead>
                 <tbody>{rows.slice(0, 500).map((r, i) => <tr key={i}>{r.map((v, j) => <td key={j} className={typeof v === 'number' ? 'is-num' : ''}>{typeof v === 'number' ? fmt.full(v) : (v ?? '—')}</td>)}</tr>)}</tbody>
             </table>
-        </div>
+        </SideScroll>
     );
 }
 
@@ -732,23 +977,52 @@ function csvOf(spec) {
 }
 
 // Inline computed paint so the exported SVG does not depend on CSS variables.
-async function exportPng(root, title, light) {
-    const svgs = [...root.querySelectorAll('svg')].filter(s => s.getBoundingClientRect().width > 60 && !s.closest('.chart-actions'));
+async function exportPng(card, title, light) {
+    const root = card.querySelector('.chart-card__plot');
+    if (!root) return;
+    const svgs = [...root.querySelectorAll('svg')].filter(s => s.getBoundingClientRect().width > 24);
     if (!svgs.length) return;
-    const box = root.getBoundingClientRect();
+    // The legend and the list of a pie are HTML; their words are drawn below.
+    const words = [...card.querySelectorAll('.chart-legend__item:not(.is-off) > span, .chart-parts__row:not(.is-off) > span')];
+    // A wide heatmap is saved whole, not only the part in view.
+    const rects = [root, ...svgs, ...words].map(el => el.getBoundingClientRect());
+    const box = { left: Math.min(...rects.map(r => r.left)), top: Math.min(...rects.map(r => r.top)) };
+    box.width = Math.max(...rects.map(r => r.right)) - box.left;
+    box.height = Math.max(...rects.map(r => r.bottom)) - box.top;
+    const zoom = pageZoom();
+    const pad = 14 * zoom;
+    box.left -= pad; box.width += 2 * pad; box.height += pad;
     const scale = 2;
     const canvas = document.createElement('canvas');
-    const headH = title ? 34 : 8;
+    // wrapText measures at 12px, the title is 15px and bold.
+    const titleLines = title ? wrapText(title, ((box.width - 2 * pad) / zoom) * 0.74, 3) : [];
+    const headH = (title ? 14 + titleLines.length * 20 : 8) * zoom;
     canvas.width = Math.ceil(box.width * scale);
     canvas.height = Math.ceil((box.height + headH) * scale);
     const ctx = canvas.getContext('2d');
-    const cs = getComputedStyle(root);
+    const cs = getComputedStyle(card);
     ctx.fillStyle = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' ? cs.backgroundColor : (light ? '#ffffff' : '#161618');
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     if (title) {
         ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--text-primary') || (light ? '#111' : '#eee');
-        ctx.font = `600 ${15 * scale}px system-ui, -apple-system, Segoe UI, sans-serif`;
-        ctx.fillText(title, 14 * scale, 22 * scale);
+        ctx.font = `600 ${15 * scale * zoom}px system-ui, -apple-system, Segoe UI, sans-serif`;
+        titleLines.forEach((line, i) => ctx.fillText(line, pad * scale, (22 + i * 20) * scale * zoom));
+    }
+    for (const el of words) {
+        const r = el.getBoundingClientRect();
+        const st = getComputedStyle(el);
+        const x = (r.left - box.left) * scale, y = (r.top - box.top + headH) * scale;
+        if (!el.textContent) {
+            ctx.fillStyle = st.backgroundColor;
+            ctx.fillRect(x, y, r.width * scale, r.height * scale);
+            continue;
+        }
+        const right = st.textAlign === 'right';
+        ctx.font = `${st.fontWeight} ${parseFloat(st.fontSize) * scale * zoom}px ${st.fontFamily}`;
+        ctx.fillStyle = st.color;
+        ctx.textAlign = right ? 'right' : 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(el.textContent, x + (right ? r.width * scale : 0), y + (r.height * scale) / 2);
     }
     for (const svg of svgs) {
         const r = svg.getBoundingClientRect();
@@ -776,6 +1050,11 @@ async function exportPng(root, title, light) {
     canvas.toBlob((b) => b && downloadBlob(b, `${slug(title)}.png`), 'image/png');
 }
 
+// Phones: icons only, in the app's icon set.
+const PhoneIcon = {
+    table: <Table2 strokeWidth={1.9} />, chart: <BarChart3 strokeWidth={1.9} />,
+    image: <ImageDown strokeWidth={1.9} />, csv: <FileDown strokeWidth={1.9} />,
+};
 const Icon = {
     table: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M3 15h18M9 4v16" /></svg>,
     chart: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>,
@@ -791,6 +1070,10 @@ export default function ChartBlock({ spec, summary }) {
     const [view, setView] = useState('chart');
     const gid = useRef(`ch${++chartSeq}`).current;
     const cardRef = useRef(null);
+    const headRef = useRef(null);
+    const phone = usePhone();
+    const width = useWidth(headRef);
+    const compact = phone || width < 420;
     const toggle = useCallback((k) => setHidden(prev => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; }), []);
 
     const valid = spec && ((Array.isArray(spec.data) && spec.data.length) || (spec.type === 'heatmap' && Array.isArray(spec.cells) && spec.cells.length));
@@ -813,16 +1096,21 @@ export default function ChartBlock({ spec, summary }) {
     }
 
     const n = Array.isArray(spec.data) ? spec.data.length : 0;
+    const cartesian = ['line', 'bar', 'area', 'combo', 'histogram'].includes(type);
     let height = 300;
-    if (spec.horizontal) height = Math.max(180, Math.min(640, 34 + n * 32));
-    else if (type === 'candlestick') height = spec.hasVolume ? 360 : 300;
+    if (spec.horizontal) {
+        // Compact rows are high enough for a name in two lines and for each bar of a group.
+        const row = compact ? 24 + 9 * (spec.stacked ? 1 : legendItems.length) : 32;
+        height = Math.max(180, Math.min(640, 34 + n * row));
+    } else if (type === 'candlestick') height = spec.hasVolume ? 360 : 300;
     else if (['pie', 'donut', 'radialBar'].includes(type)) height = 260;
-    else if (type === 'funnel') height = Math.max(200, Math.min(420, n * 54));
+    else if (type === 'funnel') height = Math.max(200, Math.min(compact ? 560 : 420, n * 54));
     else if (type === 'treemap') height = 300;
-    else if (type === 'radar') height = 320;
+    else if (type === 'radar') height = compact ? 300 : 320;
+    else if (compact) height = 260;
 
     let body = null;
-    const props = { spec, palette, fmt, hidden, onToggle: toggle, light, gid };
+    const props = { spec, palette, fmt, hidden, onToggle: toggle, light, gid, compact, width };
     if (type === 'heatmap') body = <Heatmap {...props} />;
     else if (type === 'candlestick') body = <CandleChart {...props} />;
     else if (['pie', 'donut'].includes(type)) body = <PieLike {...props} />;
@@ -832,7 +1120,7 @@ export default function ChartBlock({ spec, summary }) {
         // hands width/height to its DIRECT child, which must be the Recharts
         // chart itself (a wrapper component in between renders nothing).
         let inner = null;
-        if (['line', 'bar', 'area', 'combo', 'histogram'].includes(type)) inner = CartesianChart({ ...props, spec: type === 'histogram' ? { ...spec, type: 'bar' } : spec });
+        if (cartesian) inner = CartesianChart({ ...props, spec: type === 'histogram' ? { ...spec, type: 'bar' } : spec });
         else if (type === 'waterfall') inner = WaterfallChart(props);
         else if (type === 'scatter') inner = ScatterPlot(props);
         else if (type === 'funnel') inner = FunnelPlot(props);
@@ -844,33 +1132,38 @@ export default function ChartBlock({ spec, summary }) {
     const title = spec.title || '';
     const sub = summary || spec.subtitle || '';
     const fixedHeight = type !== 'heatmap';
+    const asTable = view === 'table';
+    const icons = phone ? PhoneIcon : Icon;
+    // Beside the axis there is no room for its title on a small plot.
+    const axisTitles = compact && !asTable && !spec.horizontal && (cartesian || type === 'scatter') && (spec.yLabel || spec.y2Label);
     return (
-        <figure className="chart-card" ref={cardRef} aria-label={title || 'Chart'}>
-            <div className="chart-card__head">
+        <figure className={`chart-card${compact ? ' is-compact' : ''}`} ref={cardRef} aria-label={title || 'Chart'}>
+            <div className="chart-card__head" ref={headRef}>
                 <div className="chart-card__titles">
                     {title && <figcaption className="chart-card__title">{title}</figcaption>}
                     {sub && <div className="chart-card__sub">{sub}</div>}
                 </div>
                 <div className="chart-actions">
-                    <button type="button" className="chart-actions__btn" onClick={() => setView(v => (v === 'chart' ? 'table' : 'chart'))} title={view === 'chart' ? 'Show the data as a table' : 'Show the chart'}>
-                        {view === 'chart' ? Icon.table : Icon.chart}<span>{view === 'chart' ? 'Table' : 'Chart'}</span>
+                    <button type="button" className="chart-actions__btn" onClick={() => setView(asTable ? 'chart' : 'table')} aria-label={asTable ? 'Show the chart' : 'Show the data as a table'} title={asTable ? 'Show the chart' : 'Show the data as a table'}>
+                        {asTable ? icons.chart : icons.table}<span>{asTable ? 'Chart' : 'Table'}</span>
                     </button>
-                    <button type="button" className="chart-actions__btn" title="Download (PNG; Shift-click for CSV)"
+                    <button type="button" className="chart-actions__btn" aria-label={asTable ? 'Save the data as a CSV file' : 'Save as a picture'} title="Download (PNG; Shift-click for CSV)"
                         onClick={(e) => {
-                            if (e.shiftKey || view === 'table') downloadBlob(new Blob([csvOf(spec)], { type: 'text/csv' }), `${slug(title)}.csv`);
-                            else if (cardRef.current) exportPng(cardRef.current.querySelector('.chart-card__plot') || cardRef.current, title, light).catch(() => {});
+                            if (e.shiftKey || asTable) downloadBlob(new Blob([csvOf(spec)], { type: 'text/csv' }), `${slug(title)}.csv`);
+                            else if (cardRef.current) exportPng(cardRef.current, title, light).catch(() => {});
                         }}>
-                        {Icon.image}<span>{view === 'table' ? 'CSV' : 'PNG'}</span>
+                        {asTable && phone ? icons.csv : icons.image}<span>{asTable ? 'CSV' : 'PNG'}</span>
                     </button>
                 </div>
             </div>
-            {view === 'chart' && <Legend items={legendItems} hidden={hidden} onToggle={toggle} />}
-            {view === 'chart' ? (
+            {!asTable && <Legend items={legendItems} hidden={hidden} onToggle={toggle} />}
+            {axisTitles && <div className="chart-card__axis"><span>{spec.yLabel}</span><span>{spec.y2Label}</span></div>}
+            {!asTable ? (
                 <div className="chart-card__plot" style={fixedHeight ? { height } : undefined}>{body}</div>
             ) : (
                 <DataTable spec={spec} fmt={fmt} />
             )}
-            {spec.type === 'histogram' && spec.sampleSize && view === 'chart' && <div className="chart-card__foot">{spec.sampleSize.toLocaleString()} values · {n} bins</div>}
+            {spec.type === 'histogram' && spec.sampleSize && !asTable && <div className="chart-card__foot">{spec.sampleSize.toLocaleString()} values · {n} bins</div>}
         </figure>
     );
 }
