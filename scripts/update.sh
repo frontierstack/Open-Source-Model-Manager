@@ -75,6 +75,14 @@ if [ -f "$SCRIPT_DIR/lib/engineswitch.sh" ]; then
     MS_ENGINES_OFF_FILE="$(ms_engines_off_file "$PROJECT_DIR")"
 else
     ms_engine_off() { return 1; }
+    ms_engine_label() { echo "$1"; }
+fi
+
+# Build cache clean-up by whole chains of old layers.
+if [ -f "$SCRIPT_DIR/lib/buildcache.sh" ]; then
+    . "$SCRIPT_DIR/lib/buildcache.sh"
+else
+    ms_prune_build_cache() { docker builder prune -f --filter "until=$(( ${1:-30} * 24 ))h" 2>/dev/null | tail -1 || true; }
 fi
 
 BUILD_STATE_DIR="$PROJECT_DIR/.build-state"
@@ -325,6 +333,22 @@ container_image_stale() {
     cur=$(docker image inspect -f '{{.Id}}' "$tag" 2>/dev/null)
     run=$(docker inspect -f '{{.Image}}' "$cid" 2>/dev/null)
     [ -n "$cur" ] && [ -n "$run" ] && [ "$cur" != "$run" ]
+}
+
+# Every image this install needs is there.
+check_images() {
+    local comp
+    for comp in "${COMPONENTS[@]}"; do
+        [ "${CUR_HASH[$comp]}" = "missing" ] && continue
+        if image_exists "${COMP_IMAGE[$comp]}"; then
+            test_pass "image ${COMP_IMAGE[$comp]}  ${DIM}$(docker image inspect -f '{{.Id}}' "${COMP_IMAGE[$comp]}" | cut -c8-19)${NC}"
+        elif { [ "$comp" = llamacpp ] || [ "$comp" = sglang ]; } && ms_engine_off "$comp"; then
+            # Turned off and uninstalled in My Models: nothing is missing.
+            log_skip "$(ms_engine_label "$comp") is turned off and not installed"
+        else
+            test_fail "image ${COMP_IMAGE[$comp]} missing"
+        fi
+    done
 }
 
 # Files to compare host↔container for a component (relative to PROJECT_DIR).
@@ -1027,14 +1051,7 @@ wait_http() {
 if [ "$DO_TEST" = true ] && [ "$SERVICES_RUNNING" = false ]; then
     section "Tests"
     log_warning "App is not running — only the images were checked"
-    for comp in "${COMPONENTS[@]}"; do
-        [ "${CUR_HASH[$comp]}" = "missing" ] && continue
-        if image_exists "${COMP_IMAGE[$comp]}"; then
-            test_pass "image ${COMP_IMAGE[$comp]}  ${DIM}$(docker image inspect -f '{{.Id}}' "${COMP_IMAGE[$comp]}" | cut -c8-19)${NC}"
-        else
-            test_fail "image ${COMP_IMAGE[$comp]} missing"
-        fi
-    done
+    check_images
     echo -e "      ${DIM}Start the app (sudo ./start.sh) and re-run  sudo ./update.sh --no-pull  for the full checks.${NC}"
     DO_TEST=false
 fi
@@ -1043,14 +1060,7 @@ if [ "$DO_TEST" = true ]; then
     section "Tests"
 
     # --- images -------------------------------------------------------------
-    for comp in "${COMPONENTS[@]}"; do
-        [ "${CUR_HASH[$comp]}" = "missing" ] && continue
-        if image_exists "${COMP_IMAGE[$comp]}"; then
-            test_pass "image ${COMP_IMAGE[$comp]}  ${DIM}$(docker image inspect -f '{{.Id}}' "${COMP_IMAGE[$comp]}" | cut -c8-19)${NC}"
-        else
-            test_fail "image ${COMP_IMAGE[$comp]} missing"
-        fi
-    done
+    check_images
 
     # --- containers ---------------------------------------------------------
     for svc in webapp chat; do
@@ -1239,13 +1249,14 @@ if [ "$DO_CLEANUP" = true ]; then
     fi
 
     # Build cache: keep the recent layers (they make the next webapp rebuild
-    # minutes instead of tens of minutes); drop entries older than 30 days.
+    # minutes instead of tens of minutes); drop whole chains of layers that no
+    # build has used for 30 days (see lib/buildcache.sh for why not `until=`).
     if [ "$DEEP_CLEAN" = true ]; then
         docker builder prune -af > /dev/null 2>&1 || true
         log_success "Build cache pruned (all)"
     else
-        out=$(docker builder prune -f --filter "until=720h" 2>/dev/null | tail -1 || true)
-        log_success "Build cache pruned (older than 30 days)  ${DIM}${out:-}${NC}"
+        out=$(ms_prune_build_cache 30 || true)
+        log_success "Build cache pruned (unused for 30 days)  ${DIM}${out:-}${NC}"
     fi
 
     # Orphaned build-state files for components that no longer exist (e.g. n8n).
