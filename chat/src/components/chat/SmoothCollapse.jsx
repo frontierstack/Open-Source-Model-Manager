@@ -1,20 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { pageZoom } from '../../utils/viewport';
 
 // Keep in step with the .smooth-collapse transition in index.css.
 const SETTLE_MS = 300;
-
-// On a phone the bar of a long open panel stays at the top of the screen. When
-// it is closed from there, go back to where the panel began: otherwise the page
-// closes up and the reader is left far below in the conversation.
-const BAR_ROOM = 54;
-function showStart(panel) {
-    let box = panel.parentElement;
-    while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
-    if (!box) return;
-    const above = (box.getBoundingClientRect().top - panel.getBoundingClientRect().top) / pageZoom();
-    if (above > 0) box.scrollTop -= above + BAR_ROOM;
-}
 
 // Height animation for a panel that used to mount and unmount on toggle. The
 // content stays mounted until the close has finished, and is not mounted at all
@@ -32,10 +19,7 @@ export default function SmoothCollapse({ open, children }) {
         if (firstRun.current) { firstRun.current = false; return undefined; }
         setSettled(false);
         if (open) setMounted(true);
-        else {
-            if (rootRef.current) showStart(rootRef.current);
-            setExpanded(false);
-        }
+        else setExpanded(false);
         const timer = setTimeout(() => {
             if (open) setSettled(true); else setMounted(false);
         }, SETTLE_MS);
