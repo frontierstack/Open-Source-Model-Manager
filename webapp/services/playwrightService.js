@@ -47,7 +47,7 @@ async function installRequestPolicy(context, { blockTypes = [], captureJson = nu
     // (applyNativePage): Chrome blocks the ad list itself, JSON is read from
     // responses as they arrive.
     const entry = browserPool.find(b => b.browser && b.browser === context.browser());
-    if (entry && entry.mode === 'native') {
+    if (entry && entry.mode !== 'legacy') {
         context.__msPolicy = { st, blockTypes, captureJson };
         return st;
     }
@@ -96,8 +96,18 @@ if (sslBypassEnabled) {
     console.log('[Playwright] SSL bypass enabled for corporate proxy environment');
 }
 
-// Browser fingerprint modes (2026-11-12). Two setups, because no single one
-// passes every bot check (measured, 2-3 runs each, 20-site matrix):
+// Which browser reads pages.
+//  * 'chrome' (used whenever the image has it, since 2026-12-24): the installed
+//    Google Chrome, in a normal window on the virtual screen, driven by
+//    Patchright (Playwright without the DevTools Runtime domain, which pages can
+//    notice). Nothing is spoofed: user agent, client hints, codecs, fonts and
+//    window sizes are the browser's own. Measured on two network routes:
+//    gsmarena, Zillow, Realtor, Lowe's, Best Buy, Yelp, Yellow Pages, Reddit,
+//    Redfin and Indeed all open; each of the two setups below fails some of
+//    them. `locale` must be set on the context: Reddit answers "Prove your
+//    humanity" without it.
+//  The two setups below are the fallback when Chrome or the screen is missing
+//  (measured 2026-11-12, 2-3 runs each, 20-site matrix):
 //  * 'native': plain Playwright on the FULL Chromium binary (new
 //    headless), the real browser's Linux user agent and client hints with the
 //    "Google Chrome" brand (DevTools override, so headers and JS agree), no
@@ -114,22 +124,35 @@ if (sslBypassEnabled) {
 // What broke native on the way: the headless shell (fails whatever the UA), the
 // stealth plugin, a Windows UA on this Linux host, a random US timezone, a
 // "Chromium"-only brand list (Reddit), and Playwright request routing (Reddit).
-// PLAYWRIGHT_STEALTH_MODE=auto (default) reads with legacy, retries a page that
-// came back as a bot check once with native, and remembers per host which one
-// got through. 'legacy' or 'native' pins one.
-const STEALTH_MODE = (() => { const m = String(process.env.PLAYWRIGHT_STEALTH_MODE || 'auto').toLowerCase(); return m === 'legacy' || m === 'native' ? m : 'auto'; })();
+// PLAYWRIGHT_STEALTH_MODE=auto (default) uses chrome when it is ready; without
+// it, reads with legacy, retries a page that came back as a bot check once with
+// native, and remembers per host which one got through. 'legacy', 'native' or
+// 'chrome' pins one.
+const STEALTH_MODE = (() => { const m = String(process.env.PLAYWRIGHT_STEALTH_MODE || 'auto').toLowerCase(); return ['legacy', 'native', 'chrome'].includes(m) ? m : 'auto'; })();
+const virtualDisplay = require('./virtualDisplay');
+const pageText = require('./pageText');
+const pageFacts = require('./pageFacts');
+let patchright = null;
+try { patchright = require('patchright-core').chromium; } catch (_) { /* older image: the bundled browsers read */ }
+let chromeBrokenUntil = 0;
+/** Is the installed Google Chrome what reads pages right now? */
+function realBrowserReady() {
+    return !!(patchright && virtualDisplay.chromePath()) && Date.now() > chromeBrokenUntil && (STEALTH_MODE === 'auto' || STEALTH_MODE === 'chrome');
+}
 const vanillaChromium = require('playwright').chromium;
 const { chromium: playwrightChromium } = require('playwright-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 playwrightChromium.use(StealthPlugin());
 const chromium = playwrightChromium; // legacy launcher (kept under its old name)
-console.log(`[Playwright] browser fingerprint mode: ${STEALTH_MODE}`);
+console.log(`[Playwright] pages are read with ${realBrowserReady() ? `Google Chrome (${virtualDisplay.chromePath()})` : `the bundled Chromium (mode ${STEALTH_MODE})`}`);
 
 // host -> { mode, until }: the setup that last got through a bot check there.
 const HOST_PERSONA_TTL_MS = 6 * 3600 * 1000;
 const hostPersona = new Map();
 function hostOfUrl(url) { try { return new URL(url).hostname.toLowerCase().replace(/^www\./, ''); } catch (_) { return ''; } }
 function personaFor(url) {
+    if (realBrowserReady()) return 'chrome';
+    if (STEALTH_MODE === 'chrome') return 'legacy';
     if (STEALTH_MODE !== 'auto') return STEALTH_MODE;
     const h = hostOfUrl(url);
     const m = h && hostPersona.get(h);
@@ -144,14 +167,6 @@ function notePersona(url, mode) {
     hostPersona.set(h, { mode, until: Date.now() + HOST_PERSONA_TTL_MS });
     if (hostPersona.size > 500) hostPersona.delete(hostPersona.keys().next().value);
 }
-
-// Headed-browser support was removed when getBrowser() was pinned to headless
-// (see the comment there): `USE_HEADED_MODE` was assigned at require time and
-// then never read by anything, so the Xvfb it started was pure overhead — a
-// synchronous `which Xvfb` on the server's boot path plus a detached X server
-// holding ~72 MB RSS for the process lifetime, verified running in the
-// container with zero consumers. Stealth/anti-detection lives in
-// scrapling_fetch (patchright + curl_cffi), not in a virtual display.
 
 /**
  * Flatten a JSON object/array into human-readable text.
@@ -339,7 +354,14 @@ function randomDelay(min = 50, max = 200) {
 /**
  * Generate stealth browser context options
  */
+/* The page's own proxy address: everything the page loads takes its route. */
+async function pageProxy(url) {
+    try { return { proxy: { server: await require('./webRoute').proxyFor(url) } }; } catch (_) { return {}; }
+}
+
 function getStealthContextOptions(mode = 'legacy') {
+    // Google Chrome as it is: its own window size, user agent and headers.
+    if (mode === 'chrome') return { viewport: null, locale: 'en-US', ignoreHTTPSErrors: true };
     const viewport = randomChoice(VIEWPORTS);
     // Build the UA from the REAL browser major (detected at launch) so the HTTP-header
     // UA, navigator.userAgent (stealth-plugin-corrected to the real version), the
@@ -411,7 +433,8 @@ function getStealthContextOptions(mode = 'legacy') {
 // reports only "Chromium" + a GREASE brand). Set through a DevTools override
 // so the Sec-CH-UA headers and navigator.userAgentData agree: Reddit refused
 // the header alone ("Prove your humanity") and let the full override through.
-async function applyNativeIdentity(page, { identity = true } = {}) {
+const phoneUA = (major) => `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Mobile Safari/537.36`;
+async function applyNativeIdentity(page, { identity = true, phone = false } = {}) {
     try {
         const browser = page.context().browser();
         const full = browser ? browser.version() : `${stealthChromeMajor()}.0.0.0`;
@@ -419,6 +442,16 @@ async function applyNativeIdentity(page, { identity = true } = {}) {
         const cdp = await page.context().newCDPSession(page);
         page.__msIdentity = cdp; // detaching the session would drop the override
         await applyNativePolicy(page, cdp);
+        if (phone) {
+            // As Chrome's own device mode does it: Chrome on an Android phone. (An
+            // iPhone's Safari on this engine contradicts itself and is refused.)
+            const brands = (v) => [{ brand: 'Google Chrome', version: v }, { brand: 'Chromium', version: v }, { brand: 'Not:A-Brand', version: v === major ? '99' : '99.0.0.0' }];
+            await cdp.send('Emulation.setUserAgentOverride', {
+                userAgent: phoneUA(major), acceptLanguage: 'en-US', platform: 'Linux armv81',
+                userAgentMetadata: { brands: brands(major), fullVersionList: brands(full), fullVersion: full, platform: 'Android', platformVersion: '15.0.0', architecture: '', bitness: '', model: 'Pixel 8', mobile: true, wow64: false },
+            });
+            return;
+        }
         if (!identity) return;
         await cdp.send('Network.setUserAgentOverride', {
             userAgent: linuxChromeUA(major),
@@ -476,6 +509,7 @@ async function applyNativePolicy(page, cdp) {
 }
 
 async function applyStealthPatches(page, mode = 'legacy') {
+    if (mode === 'chrome') { await applyNativeIdentity(page, { identity: false }); return; } // the request policy only
     if (mode === 'native') { await applyNativeIdentity(page); return; } // no spoofing script: spoofed properties are what checks look for
     await page.addInitScript(() => {
         // Override webdriver detection - comprehensive
@@ -718,7 +752,7 @@ async function getBrowser(lease = null, mode = 'legacy') {
         const idle = browserPool.find(b => !b.inUse && b.browser && (b.mode || 'legacy') !== mode);
         if (idle) {
             browserPool.splice(browserPool.indexOf(idle), 1);
-            idle.browser.close().catch(() => {});
+            closeEntry(idle);
         }
     }
 
@@ -739,13 +773,16 @@ async function getBrowser(lease = null, mode = 'legacy') {
         };
         browserPool.push(poolEntry);
         try {
-        // Always launch headless. The previous boot-time Xvfb spawn could die
-        // silently — stdio: 'ignore' swallows any crash — leaving the headed flag
-        // cached as true while no X server was actually serving. The result was:
-        // every chromium launch died with "Missing X server or $DISPLAY" and the
-        // chat's playwright_fetch path was completely broken. Stealth/anti-
-        // detection lives in scrapling_fetch (patchright + curl_cffi);
-        // playwright_fetch is the simple JS-render path and headless is fine.
+        if (mode === 'chrome') {
+            const real = await launchRealChrome().catch((e) => {
+                chromeBrokenUntil = Date.now() + 5 * 60 * 1000;
+                console.warn(`[Playwright] Google Chrome did not start (${String(e.message).split('\n')[0].slice(0, 200)}); the bundled browser reads for the next 5 minutes`);
+                return null;
+            });
+            if (real) { poolEntry.browser = real; startPoolCleanup(); return poolEntry; }
+            mode = poolEntry.mode = 'legacy';
+        }
+        // The bundled browsers run headless.
         const browser = await launchChromium(mode, {
             headless: true,
             // Every page load leaves through the route proxy (Tor first, this
@@ -824,6 +861,56 @@ async function getBrowser(lease = null, mode = 'legacy') {
     return getBrowser(lease, mode);
 }
 
+// One Google Chrome serves every pool slot: a slot is a separate session
+// (its own cookies and cache, like an incognito window), so three pages cost
+// one browser process instead of three. It is replaced after CHROME_MAX_USES
+// sessions, once no page is open in it.
+const CHROME_MAX_USES = 200;
+let realChrome = null;        // { browser, uses }
+let realChromeStart = null;
+async function launchRealChrome() {
+    if (realChrome && realChrome.browser.isConnected()) return realChrome.browser;
+    if (!realChromeStart) {
+        realChromeStart = (async () => {
+            const display = await virtualDisplay.ensure();
+            if (!display) throw new Error('no virtual screen');
+            const browser = await patchright.launch({
+                headless: false,
+                executablePath: virtualDisplay.chromePath(),
+                proxy: { server: require('./webRoute').PROXY_URL },
+                env: { ...process.env, DISPLAY: display },
+                args: [
+                    '--no-sandbox', '--no-first-run', '--password-store=basic',
+                    // WebRTC may only use the proxy (direct UDP would show the
+                    // server's own address next to the Tor or VPN one).
+                    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+                    '--disable-blink-features=AutomationControlled',
+                    '--window-size=1440,900', '--window-position=0,0',
+                    // Read-only visits: a broken certificate must not hide a page.
+                    // (The context option alone comes too late for the first
+                    // navigation of a new window.)
+                    '--ignore-certificate-errors',
+                    // 3D graphics in software: without it a page finds no WebGL at all.
+                    '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+                ],
+            });
+            realChrome = { browser, uses: 0 };
+            console.log(`[Playwright] Google Chrome ${browser.version()} started`);
+            return browser;
+        })().finally(() => { realChromeStart = null; });
+    }
+    return realChromeStart;
+}
+// Close a pool entry's browser, unless another slot still uses the same one.
+function closeEntry(entry) {
+    if (!entry || !entry.browser) return Promise.resolve();
+    if (entry.mode === 'chrome') {
+        if (browserPool.some(b => b !== entry && b.browser === entry.browser)) return Promise.resolve();
+        if (realChrome && realChrome.browser === entry.browser) realChrome = null;
+    }
+    return entry.browser.close().catch(() => {});
+}
+
 // Native mode runs the full Chromium binary in new-headless mode (the separate
 // headless shell is fingerprinted by bot checks); falls back to the default
 // binary if the full one is missing from the image.
@@ -848,6 +935,12 @@ async function launchChromium(mode, opts) {
 function releaseBrowser(poolEntry) {
     poolEntry.inUse = false;
     poolEntry.lastUsed = Date.now();
+    if (poolEntry.mode !== 'chrome' || !realChrome || realChrome.browser !== poolEntry.browser) return;
+    if (++realChrome.uses < CHROME_MAX_USES || browserPool.some(b => b.browser === realChrome.browser && b.inUse)) return;
+    const old = realChrome.browser;
+    realChrome = null;
+    browserPool = browserPool.filter(b => b.browser !== old);
+    old.close().catch(() => {});
 }
 
 /**
@@ -862,7 +955,7 @@ function startPoolCleanup() {
         // Out of the pool first: a caller must not be handed a browser that is
         // closing, and the pool may change while they close.
         browserPool = browserPool.filter(b => !idle.includes(b));
-        await Promise.allSettled(idle.map(b => b.browser.close()));
+        await Promise.allSettled(idle.map(closeEntry));
 
         if (browserPool.length === 0) {
             clearInterval(poolCleanupInterval);
@@ -872,538 +965,425 @@ function startPoolCleanup() {
 }
 
 /**
- * Extract readable content from a page
+ * A page as text. Everything visible, in reading order (services/pageText.js),
+ * plus what the page declares about itself, list entries with their links,
+ * videos, captioned pictures and the text of embedded frames. With `find`,
+ * the matching lines and links instead.
  */
 async function extractContent(page, options = {}) {
     const { includeLinks = false, maxLength = 8000, linkFilter = null, find = null } = options;
+    await page.evaluate(removeAdSlots, { tokenSrc: adBlock.AD_TOKEN_RE.source, idPrefixSrc: adBlock.AD_ID_PREFIX_RE.source, attrSelectors: adBlock.AD_ATTR_SELECTORS }).catch(() => {});
+    const col = await page.evaluate(pageText.pageScript({ ld: true }));
+    const parts = await page.evaluate(collectPageParts, { wantLinks: includeLinks || !!find || !!linkFilter }).catch(() => ({ items: [], images: [], videos: [], links: [] }));
+    let facts = [];
+    try { facts = pageFacts.factsFromLd(col.ld); } catch (_) { /* optional */ }
+    const frames = await frameTexts(page).catch(() => []);
 
-    const adArgs = { tokenSrc: adBlock.AD_TOKEN_RE.source, idPrefixSrc: adBlock.AD_ID_PREFIX_RE.source, attrSelectors: adBlock.AD_ATTR_SELECTORS };
-    try {
-        return await extractContentInner(page, { includeLinks, maxLength, adArgs, linkFilter, find });
-    } finally {
-        // Put back what the extractor detached (not iframes — re-inserting one
-        // reloads it; they were never restored before either).
-        await page.evaluate(() => {
-            const list = window.__msDetached || [];
-            for (let i = list.length - 1; i >= 0; i--) {
-                const [marker, el] = list[i];
-                if (!marker.isConnected) continue;
-                if (el.tagName === 'IFRAME') marker.remove(); else marker.replaceWith(el);
-            }
-            window.__msDetached = [];
-        }).catch(() => {});
+    if (find) {
+        for (const f of frames) for (const l of f.lines) col.lines.push([l[0], 'r', l[2], l[3], l[4]]);
+        return pageText.findView(col, { find, links: parts.links, facts, maxLength }).content;
     }
+
+    // Links (want:"links"): content links before menu links, with a share of
+    // the budget that the text is cut to make room for.
+    let linkSec = '';
+    if (includeLinks) {
+        const terms = String(linkFilter || '').split('|').map((t) => t.trim().toLowerCase()).filter((t) => t.length >= 2);
+        let links = parts.links;
+        if (terms.length) {
+            links = links.filter((l) => { let h = `${l.text} ${l.href}`; try { h = `${l.text} ${decodeURIComponent(l.href)}`; } catch (_) { /* raw */ } h = h.toLowerCase(); return terms.some((t) => h.includes(t)); });
+        } else links = [...links].sort((x, y) => (x.navish === y.navish ? 0 : x.navish ? 1 : -1));
+        const cap = Math.floor(maxLength * (terms.length ? 0.8 : 0.6));
+        linkSec = terms.length ? `Links matching "${linkFilter}" (${links.length} of ${parts.links.length} links on the page):\n` : `Links (${links.length} on the page):\n`;
+        let shown = 0;
+        for (const l of links) { const line = `- ${l.text}: ${l.href}\n`; if (linkSec.length + line.length > cap) break; linkSec += line; shown++; }
+        if (shown < links.length) linkSec += `… +${links.length - shown} more links not shown — narrow them with find:"<term>" (matches link text or URL, alternatives separated by |).\n`;
+        if (terms.length && !links.length) linkSec += '(none — the term does not occur in any link text or URL on this page; the page may load this list dynamically, or the item may be named differently)\n';
+    }
+    const budget = Math.max(400, maxLength - (linkSec ? linkSec.length + 2 : 0));
+    const section = (title, lines, share) => {
+        let out = '';
+        for (const l of lines) { if (out.length + l.length + 1 > budget * share) break; out += `${l}\n`; }
+        return out ? `${title}\n${out}\n` : '';
+    };
+    // One line per entry of a list page, with its link: many feeds show only
+    // metadata and keep the name in the address, and a change monitor needs a
+    // new entry to be exactly one added line.
+    const pre = (parts.items.length > 1 ? section('Items:', parts.items.map((t) => `- ${t}`), 0.35) : '')
+        + (parts.videos.length ? section('Videos:', parts.videos.map((v) => `- [${v.kind}] ${v.url}`), 0.1) : '');
+    let extra = '';
+    for (const f of frames) {
+        const t = pageText.linesToText(pageText.cleanLines(f.lines)).slice(0, Math.floor(budget * 0.25));
+        if (t) extra += `Embedded on the page from ${f.host}:\n${t}\n\n`;
+    }
+    if (parts.images.length) extra += section('Images:', parts.images.map((im) => `- ${im.alt}${im.link ? `\n  post: ${im.link}` : ''}${im.src ? `\n  image: ${im.src}` : ''}`), 0.3);
+    let out = pageText.render(col, { maxLength: budget, facts, pre, extra });
+    if (linkSec) out += `\n\n${linkSec}`;
+    return out.slice(0, maxLength);
 }
 
-async function extractContentInner(page, { includeLinks, maxLength, adArgs, linkFilter, find }) {
-    return await page.evaluate(({ includeLinks, maxLength, adArgs, linkFilter, find }) => {
-        // Ad slots first — only elements that DECLARE themselves ads (id/class
-        // TOKENS, data-ad-* attributes), and never one holding a large share of
-        // the page text (a content column named "sponsored" is content). Whole
-        // tokens only: a substring test on "ad" would strip "header"/"read".
-        {
-            const TOKEN = new RegExp(adArgs.tokenSrc, 'i');
-            const IDPFX = new RegExp(adArgs.idPrefixSrc, 'i');
-            const bodyLen = ((document.body && document.body.innerText) || '').length || 1;
-            const declares = (el) => {
-                const id = el.id || '';
-                if (id && (TOKEN.test(id) || IDPFX.test(id))) return true;
-                const cls = typeof el.className === 'string' ? el.className : '';
-                if (!cls) return false;
-                for (const t of cls.split(/\s+/)) if (t && TOKEN.test(t)) return true;
-                return false;
-            };
-            const victims = new Set();
-            try { document.querySelectorAll(adArgs.attrSelectors.join(',')).forEach(el => victims.add(el)); } catch (_) {}
-            document.querySelectorAll('div, section, aside, ins, span, li, figure, iframe').forEach(el => { if (declares(el)) victims.add(el); });
-            for (const el of victims) {
-                if (!el.isConnected) continue;
-                if (((el.innerText || '').length) / bodyLen > 0.4) continue;
-                el.remove();
-            }
-        }
-        // Snapshot provider <iframe> video embeds (YouTube/Vimeo/etc.) BEFORE the
-        // cleanup below strips all iframes — otherwise the video harvest further
-        // down can never see them.
-        const EMBED_HOST = /(youtube\.com\/embed|youtube-nocookie\.com|youtu\.be|player\.vimeo\.com|vimeo\.com\/video|dailymotion\.com\/embed|geo\.dailymotion\.com|player\.twitch\.tv|facebook\.com\/plugins\/video|streamable\.com\/[eo]\/|wistia|brightcove|jwplayer|kaltura)/i;
-        const embedIframeSrcs = [];
-        document.querySelectorAll('iframe[src]').forEach(f => {
-            const s = f.getAttribute('src') || '';
-            if (EMBED_HOST.test(s)) { try { embedIframeSrcs.push(new URL(s, location.href).href); } catch (_) {} }
-        });
-
-        // Remove unwanted elements
-        const removeSelectors = [
-            'script', 'style', 'noscript', 'iframe', 'svg',
-            'nav', 'footer', 'header', 'aside',
-            '.ad', '.ads', '.advertisement', '.sidebar',
-            '.cookie-banner', '.popup', '.modal',
-            '[role="navigation"]', '[role="banner"]', '[role="complementary"]',
-            '.social-share', '.comments', '.related-posts'
-        ];
-
-        // Detach REVERSIBLY: the caller restores these after reading, so the
-        // page stays usable — a crawl or an interact run that reads a page and
-        // then clicks "Next" used to find the pager (a <nav>) deleted.
-        window.__msDetached = [];
-        removeSelectors.forEach(sel => {
-            document.querySelectorAll(sel).forEach(el => {
-                if (!el.isConnected) return;
-                const marker = document.createComment('ms-detached');
-                el.replaceWith(marker);
-                window.__msDetached.push([marker, el]);
-            });
-        });
-
-        // Get title
-        const title = document.title || document.querySelector('h1')?.textContent?.trim() || '';
-
-        // Get meta description
-        const metaDesc = document.querySelector('meta[name="description"]')?.content ||
-                         document.querySelector('meta[property="og:description"]')?.content || '';
-
-        // Get main content area - check specific article body selectors first
-        // (Blogger, WordPress, news sites), then the semantic landmarks.
-        //
-        // The pick is SIZE-CHECKED, not first-match. These selectors assume the
-        // element wraps the whole article, which holds on a news/blog POST but not
-        // on a listing: an activity feed, a model/product grid, a search-results or
-        // blog INDEX page wraps EACH CARD in its own <article>, so first-match
-        // grabbed one ~40-character row and every extraction step below then
-        // queried inside that single row — discarding the entire page. (Live case:
-        // a HuggingFace activity feed with 20 <article> cards extracted 57 chars,
-        // which made the caller fall back to publishing captured bot-telemetry as
-        // the page.) A candidate that holds well under half the body text is a
-        // fragment, not the content, so it loses to the landmark elements.
-        const CONTENT_SELECTORS = [
-            '.post-body', '.articlebody', '.post-body-container', '[itemprop="articleBody"]',
-            '.story-body', '.storycontent', '.entry-content', '.be__contents',
-            '.be__contents-wrapper', '.blog-contents', '.section--article',
-            'article', 'main', '[role="main"]', '.content', '.article', '.post',
-        ];
-        const bodyTextLen = (document.body?.innerText || '').length;
-        let mainContent = document.body;
-        for (const sel of CONTENT_SELECTORS) {
-            const els = document.querySelectorAll(sel);
-            if (!els.length) continue;
-            // Repeated <article> = one per card. The page is their container, not
-            // any single one of them.
-            if (sel === 'article' && els.length > 1) continue;
-            const len = (els[0].innerText || '').length;
-            if (len >= 200 && (!bodyTextLen || len >= bodyTextLen * 0.4)) {
-                mainContent = els[0];
-                break;
-            }
-        }
-
-        // Extract headings
-        const headings = [];
-        mainContent.querySelectorAll('h1, h2, h3').forEach(h => {
-            const text = h.textContent?.trim();
-            if (text && text.length > 2 && text.length < 200) {
-                headings.push(text);
-            }
-        });
-
-        // Extract paragraphs from multiple element types (not just p/li)
-        const paragraphs = [];
-        const seenText = new Set();
-        mainContent.querySelectorAll('p, li, td, th, dd, dt, blockquote, pre, figcaption, [class*="description"], [class*="content"], [class*="detail"], [class*="result"], [class*="detection"], [class*="info"], [class*="summary"], [class*="value"], [class*="label"]').forEach(el => {
-            const text = el.textContent?.trim()
-                .replace(/\s+/g, ' ')
-                .replace(/\n+/g, ' ');
-            if (text && text.length > 20 && !seenText.has(text)) {
-                seenText.add(text);
-                paragraphs.push(text);
-            }
-        });
-
-        // Links (want:"links" / find). The old harvest read only the detected
-        // main region, kept relative hrefs, and the renderer then emitted the
-        // FIRST TEN — appended after the text, i.e. usually cut off entirely by
-        // the char budget. Live (2026-09-09): a 430-link policy directory came
-        // back with zero links, the model guessed the policy's URL from its
-        // number, and spent 24 calls on the guess. Now: the whole document,
-        // absolute hrefs, de-duplicated, content links before nav/footer
-        // links, an optional filter (`linkFilter`/`find`: case-insensitive,
-        // alternatives separated by |, matched on link text AND URL), and a
-        // reserved share of the budget rendered at the very end.
-        const splitTerms = (v) => String(v || '').split('|').map(t => t.trim().toLowerCase()).filter(t => t.length >= 2);
-        const findTerms = splitTerms(find);
-        const linkTerms = splitTerms(linkFilter || find);
-        const links = [];
-        let linksTotal = 0, linksMatched = 0;
-        if (includeLinks) {
-            const NAVISH = 'nav, header, footer, [role="navigation"], [role="banner"], [role="contentinfo"], .breadcrumb, .breadcrumbs, [class*="cookie"], [id*="cookie"]';
-            const seenHref = new Set();
-            document.querySelectorAll('a[href]').forEach(a => {
-                let href = '';
-                try { href = a.href; } catch (_) { href = ''; }
-                if (!href || !/^https?:/i.test(href)) return;
-                href = href.replace(/#.*$/, '');
-                if (!href || seenHref.has(href)) return;
-                let text = (a.textContent || '').replace(/\s+/g, ' ').trim();
-                if (!text) text = (a.getAttribute('aria-label') || a.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
-                if (!text) { const im = a.querySelector('img[alt]'); if (im) text = (im.getAttribute('alt') || '').replace(/\s+/g, ' ').trim(); }
-                if (!text) return;
-                seenHref.add(href);
-                linksTotal++;
-                if (linkTerms.length) {
-                    let hay;
-                    try { hay = (text + ' ' + decodeURIComponent(href)).toLowerCase(); } catch (_) { hay = (text + ' ' + href).toLowerCase(); }
-                    if (!linkTerms.some(t => hay.includes(t))) return;
-                    linksMatched++;
-                }
-                let navish = false;
-                try { navish = !!a.closest(NAVISH); } catch (_) { navish = false; }
-                links.push({ text: text.substring(0, 100), href, navish });
-            });
-            // Stable: document order within each group, content links first.
-            if (!linkTerms.length) links.sort((a, b) => (a.navish === b.navish ? 0 : (a.navish ? 1 : -1)));
-        }
-        // With links (or a find) requested, the prose gets a smaller share of
-        // the budget so the part the caller asked for is never the part cut.
-        const textBudget = (includeLinks && (links.length || linkTerms.length))
-            ? Math.floor(maxLength * (linkTerms.length ? 0.55 : 0.45))
-            : maxLength;
-
-        // Extract table data (important for sites like VirusTotal)
-        const tables = [];
-        mainContent.querySelectorAll('table').forEach(table => {
-            const rows = [];
-            table.querySelectorAll('tr').forEach(tr => {
-                const cells = [];
-                tr.querySelectorAll('td, th').forEach(cell => {
-                    const text = cell.textContent?.trim().replace(/\s+/g, ' ');
-                    if (text) cells.push(text);
-                });
-                if (cells.length > 0) rows.push(cells.join(' | '));
-            });
-            if (rows.length > 0) tables.push(rows.join('\n'));
-        });
-
-        // Repeated cards / list items → ONE LINE EACH.
-        //
-        // A feed, activity list, release list, job board or product grid keeps
-        // every entry in its own <article>/<li>, but innerText runs them together
-        // into one unbroken paragraph. That costs any line-oriented consumer its
-        // precision: a change monitor watching such a page can only say "the whole
-        // page differs" when a single new entry appears, and whatever reads the
-        // diff then has to re-derive which entry is new. One line per entry makes
-        // a new entry exactly one added line.
-        const cardItems = [];
-        {
-            let group = null;
-            const arts = document.querySelectorAll('article');
-            if (arts.length > 1) group = arts;
-            else {
-                const lis = document.querySelectorAll('main li, [role="list"] > [role="listitem"], main ul > li');
-                if (lis.length > 2) group = lis;
-            }
-            const seenCard = new Set();
-            for (const el of (group || [])) {
-                const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
-                // The card's own link IS its identity — on many feeds the visible
-                // text is just metadata ("Text-to-Video • Updated 2 hours ago") and
-                // the name lives only in the permalink, so without it every card
-                // reads identically and a new entry is indistinguishable.
-                const a = el.querySelector('a[href]');
-                let href = '';
-                if (a) {
-                    href = a.getAttribute('href') || '';
-                    try { href = new URL(href, location.href).pathname; } catch (_) {}
-                }
-                const line = href ? `${href}${t ? ' — ' + t : ''}` : t;
-                if (line.length < 12 || line.length > 400 || seenCard.has(line)) continue;
-                seenCard.add(line);
-                cardItems.push(line);
-                if (cardItems.length >= 60) break;
-            }
-        }
-
-        // Extract image captions + per-image links. Image-heavy pages
-        // (Instagram, Pinterest, photo galleries) carry their per-image TEXT in
-        // the <img alt> accessibility caption and the post/permalink on the
-        // wrapping <a> — an image-only feed has almost no <p> content, so
-        // without this the extractor returns a near-empty page. Scan the whole
-        // document (tiles often sit outside the detected main region) and drop
-        // decorative/sprite alts.
-        const imageItems = [];
-        const seenAlt = new Set();
-        const ALT_DECOR = /^(image|photo|picture|logo|icon|avatar|thumbnail)$|sprite|placeholder|spinner|loading|profile picture|may be an image of nothing/i;
-        document.querySelectorAll('img[alt]').forEach(img => {
-            const alt = (img.getAttribute('alt') || '').trim().replace(/\s+/g, ' ');
-            if (!alt || alt.length < 10 || ALT_DECOR.test(alt) || seenAlt.has(alt)) return;
-            // Skip sub-icon images (avatars, inline glyphs, tracking pixels) —
-            // they carry alts like "Go to X's profile" that aren't page content.
-            const rect = img.getBoundingClientRect();
-            const w = img.naturalWidth || rect.width;
-            const h = img.naturalHeight || rect.height;
-            if ((w && w < 64) || (h && h < 64)) return;
-            seenAlt.add(alt);
-            const a = img.closest('a[href]');
-            const src = img.currentSrc || img.src || img.getAttribute('data-src') || '';
-            imageItems.push({ alt, link: a ? a.href : '', src });
-        });
-
-        // Extract video sources + provider embeds from the rendered DOM. A
-        // page's playable video is a <video>/<source> file, a provider <iframe>
-        // player (YouTube/Vimeo/Dailymotion/etc.), or an og:video — JS injects
-        // these after load, so a static fetch misses them entirely. Surfacing
-        // the real url here lets the model hand it straight to find_video
-        // instead of eyeballing raw HTML.
-        const videoItems = [];
-        const seenVid = new Set();
-        const addVid = (u, kind) => {
-            if (!u) return;
-            let abs; try { abs = new URL(u, location.href).href; } catch (_) { return; }
-            if (!/^https?:/i.test(abs) || seenVid.has(abs)) return;
-            seenVid.add(abs); videoItems.push({ url: abs, kind });
-        };
-        document.querySelectorAll('video[src]').forEach(v => addVid(v.getAttribute('src') || v.currentSrc, 'file'));
-        document.querySelectorAll('video source[src]').forEach(s => addVid(s.getAttribute('src'), 'file'));
-        embedIframeSrcs.forEach(s => addVid(s, 'embed'));   // provider iframes snapshotted pre-cleanup
-        const ogv = document.querySelector('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"],meta[name="twitter:player:stream"]');
-        if (ogv) addVid(ogv.getAttribute('content'), 'og:video');
-
-        // Build output
-        let output = '';
-
-        if (title) {
-            output += `Title: ${title}\n\n`;
-        }
-
-        if (metaDesc) {
-            output += `Summary: ${metaDesc}\n\n`;
-        }
-        // Everything above is page metadata, present on every page whether or not
-        // the extraction actually worked. The rescue below must judge itself
-        // against the REAL content it produced, not against this preamble.
-        const preambleLen = output.length;
-
-        if (headings.length > 0) {
-            output += 'Key Points:\n';
-            headings.slice(0, 8).forEach(h => {
-                output += `- ${h}\n`;
-            });
-            output += '\n';
-        }
-
-        const itemsSection = cardItems.length > 1
-            ? 'Items:\n' + cardItems.map(t => `- ${t}`).join('\n') + '\n\n'
-            : '';
-        if (itemsSection) output += itemsSection;
-
-        // `find`: the ctrl-F view. The lines of the page's text that mention
-        // the term (with one line of context each) go FIRST, so a long
-        // index/directory page answers "where is item X" in one read.
-        const findSection = (() => {
-            if (!findTerms.length) return '';
-            const src = (document.body && document.body.innerText) || '';
-            const lines = src.split('\n').map(l => l.replace(/\s+/g, ' ').trim());
-            const hit = (l) => { const x = l.toLowerCase(); return findTerms.some(t => x.includes(t)); };
-            const keep = new Set();
-            let matches = 0;
-            for (let i = 0; i < lines.length; i++) {
-                if (!lines[i] || !hit(lines[i])) continue;
-                matches++;
-                for (let j = Math.max(0, i - 1); j <= Math.min(lines.length - 1, i + 1); j++) if (lines[j]) keep.add(j);
-                if (matches >= 40) break;
-            }
-            if (!matches) {
-                return `Matches for "${find}" in the page text: none — no line of this page's text mentions it` +
-                    (lines.some(Boolean) ? '' : ' (the page text is empty)') +
-                    '. Check the Links section, or try a different spelling / a shorter term.\n\n';
-            }
-            const budget = Math.floor(maxLength * 0.4);
-            let sec = `Matches for "${find}" in the page text (${matches}${matches >= 40 ? '+' : ''}):\n`;
-            let last = -2;
-            for (const j of [...keep].sort((a, b) => a - b)) {
-                if (sec.length > budget) { sec += '  …\n'; break; }
-                if (j !== last + 1) sec += '  ---\n';
-                sec += `  ${hit(lines[j]) ? '>' : ' '} ${lines[j].slice(0, 300)}\n`;
-                last = j;
-            }
-            return sec + '\n';
-        })();
-        if (findSection) output += findSection;
-
-        // Videos first — there are only ever a handful and they're high-value
-        // (the model passes them to find_video), so emit them before the bulky
-        // paragraph content can exhaust the char budget.
-        if (videoItems.length > 0) {
-            output += 'Videos:\n';
-            videoItems.forEach(v => {
-                if (output.length < textBudget - 300) output += `- [${v.kind}] ${v.url}\n`;
-            });
-            output += '\n';
-        }
-
-        if (paragraphs.length > 0) {
-            output += 'Content:\n';
-            paragraphs.forEach(p => {
-                if (output.length < textBudget - 500) {
-                    output += `${p}\n\n`;
-                }
-            });
-        }
-
-        if (tables.length > 0) {
-            output += '\nData:\n';
-            tables.forEach(t => {
-                if (output.length < textBudget - 500) {
-                    output += `${t}\n\n`;
-                }
-            });
-        }
-
-        if (imageItems.length > 0) {
-            output += '\nImages:\n';
-            imageItems.forEach(im => {
-                if (output.length < textBudget - 500) {
-                    output += `- ${im.alt}\n`;
-                    if (im.link) output += `  post: ${im.link}\n`;
-                    if (im.src) output += `  image: ${im.src}\n`;
-                }
-            });
-            output += '\n';
-        }
-
-        // If structured extraction returned too little content, fall back to innerText.
-        // This handles SPAs, shadow DOM, and sites with non-standard HTML structure.
-        //
-        // "Too little" is measured on the extracted BODY (output minus the
-        // title/description preamble) and relative to the page: a card/list page
-        // can yield a few hundred characters of nav crumbs while the rendered body
-        // holds thousands, and the old absolute `output.length < 300` test — with
-        // the preamble counted in — meant the rescue never fired on exactly the
-        // pages that needed it.
-        const bodyPortionLen = output.length - preambleLen;
-        const pageTextLen = (document.body?.innerText || '').length;
-        if (bodyPortionLen < 300 || (pageTextLen > 800 && bodyPortionLen < pageTextLen * 0.25)) {
-            // Recursive function to get text including shadow DOM
-            function getAllText(element) {
-                let text = '';
-                if (element.shadowRoot) {
-                    text += getAllText(element.shadowRoot);
-                }
-                for (const child of (element.childNodes || [])) {
-                    if (child.nodeType === Node.TEXT_NODE) {
-                        const trimmed = child.textContent.trim();
-                        if (trimmed) text += trimmed + ' ';
-                    } else if (child.nodeType === Node.ELEMENT_NODE) {
-                        const tag = child.tagName?.toLowerCase();
-                        if (!['script', 'style', 'noscript', 'svg'].includes(tag)) {
-                            text += getAllText(child);
-                        }
-                    }
-                }
-                return text;
-            }
-
-            // Rescue from whichever of the detected region / the document body
-            // actually holds the text. Re-reading only `mainContent` re-reads the
-            // very element the selector chain got wrong, so the rescue could
-            // never recover from a bad pick.
-            const src = ((document.body?.innerText || '').length > (mainContent.innerText || '').length)
-                ? document.body : mainContent;
-            const shadowText = getAllText(src);
-            const innerText = src.innerText || '';
-            // Prefer innerText: it preserves the page's LINE structure, which is
-            // what makes a diff (and any per-item reading of a feed/listing) work.
-            // getAllText walks into shadow roots but joins every text node with a
-            // space, so it is almost always the longer of the two and used to win
-            // on length alone — flattening every page to a single line. Only take
-            // it when it found materially more text, i.e. real shadow-DOM content
-            // innerText could not see.
-            const fallbackText = shadowText.length > innerText.length * 1.2 + 50 ? shadowText : innerText;
-
-            if (fallbackText.length > bodyPortionLen) {
-                output = '';
-                if (title) output += `Title: ${title}\n\n`;
-                if (metaDesc) output += `Summary: ${metaDesc}\n\n`;
-                // Keep the per-entry lines: they are the structured half of the
-                // answer, and the flat rescue text cannot reproduce them.
-                if (itemsSection) output += itemsSection;
-                if (findSection) output += findSection;
-                // Collapse horizontal whitespace only. The old blanket /\s+/ → ' '
-                // put the entire page on ONE line (and made the following
-                // paragraph-break restore dead code), which costs every
-                // line-oriented consumer its precision: a change monitor could
-                // only report "this whole page differs" instead of the one row
-                // that actually appeared.
-                output += 'Content:\n' + fallbackText
-                    .replace(/[^\S\n]+/g, ' ')
-                    .replace(/\n{3,}/g, '\n\n')
-                    .replace(/[ \t]*\n[ \t]*/g, '\n')
-                    .trim();
-            }
-        }
-
-        // Links go LAST but inside a reserved share of the budget: the prose
-        // above is cut to make room, never the other way round.
-        if (includeLinks && (links.length || linkTerms.length)) {
-            const filtered = linkTerms.length > 0;
-            const cap = Math.floor(maxLength * (filtered ? 0.8 : 0.6));
-            let sec = filtered
-                ? `\nLinks matching "${linkFilter || find}" (${linksMatched} of ${linksTotal} links on the page):\n`
-                : `\nLinks (${linksTotal} on the page):\n`;
-            let shown = 0;
-            for (const l of links) {
-                const line = `- ${l.text}: ${l.href}\n`;
-                if (sec.length + line.length > cap) break;
-                sec += line;
-                shown++;
-            }
-            if (shown < links.length) sec += `… +${links.length - shown} more links not shown — narrow them with find:"<term>" (matches link text or URL, alternatives separated by |).\n`;
-            if (filtered && !linksMatched) sec += '(none — the term does not occur in any link text or URL on this page; the page may load this list dynamically, or the item may be named differently)\n';
-            const keepText = Math.max(preambleLen, maxLength - sec.length - 2);
-            output = output.substring(0, keepText).replace(/\s+$/, '') + '\n' + sec;
-        }
-        return output.substring(0, maxLength);
-    }, { includeLinks, maxLength, adArgs, linkFilter, find });
-}
-
-// A Cloudflare/Turnstile "managed challenge" returns a 403/503 (or a 200 "Just a
-// moment" interstitial) that its own JS AUTO-CLEARS for a sufficiently real browser
-// after a few seconds, then reloads to the real content. Our stealth context now
-// presents a coherent Windows-Chrome fingerprint, so waiting for that auto-solve
-// (instead of throwing on the challenge status immediately) recovers a large class
-// of pages the browser was giving up on. Interactive challenges that need a real
-// click never clear here and fall through to a hard failure (cascade / host-block).
-const CF_CHALLENGE_RE = /just a moment|checking your browser|verify(?:ing)? you are (?:human|a human)|attention required|cf-browser-verification|cf-challenge|challenge-platform|__cf_chl|enable javascript and cookies|ddos protection by cloudflare|please (?:wait|stand by) while|needs to review the security of your connection|www\.cloudflare\.com\/(?:5xx|learning)|turnstile check|one (?:more )?quick check before you continue|verifying your connection/i;
-const CF_CHALLENGE_WAIT_MS = parseInt(process.env.CF_CHALLENGE_WAIT_MS, 10) || 12000;
-
-async function pageLooksLikeChallenge(page) {
-    try {
-        const [sig, widget] = await page.evaluate(() => {
-            const text = document.body ? document.body.innerText : '';
-            // A site's own wall page around an embedded Turnstile (status 200,
-            // no cf-mitigated header, wording of its own): a short page holding
-            // the widget is the check, not content.
-            const w = text.length < 1500 && !!document.querySelector('.cf-turnstile,[data-sitekey][class*="turnstile"],iframe[src*="challenges.cloudflare.com"],script[src*="challenges.cloudflare.com/turnstile"]');
-            return [(document.title + '\n' + text).slice(0, 4000), w];
-        });
-        return widget || CF_CHALLENGE_RE.test(sig);
-    } catch (_) { return false; }   // eval race during a challenge redirect — treat as "still working"
-}
-
-// Poll until the interstitial is gone AND real content is present, or the deadline
-// passes. Returns true if the challenge cleared. Exits early the moment content
-// appears so a fast auto-solve isn't penalised.
-async function waitForChallengeToClear(page, maxMs = CF_CHALLENGE_WAIT_MS) {
-    const deadline = Date.now() + maxMs;
-    while (Date.now() < deadline) {
-        await page.waitForTimeout(1000);
+// Embedded frames people read as part of the page (hours, menus, booking and
+// listing widgets). Ads, players and check widgets are not text.
+const FRAME_SKIP_RE = /doubleclick|googlesyndication|google\.com\/(?:recaptcha|maps)|recaptcha|hcaptcha|challenges\.cloudflare|captcha-delivery|facebook\.com|twitter\.com|platform\.x\.com|youtube|vimeo|taboola|outbrain|adservice|googletagmanager|criteo|about:blank|stripe\.com|intercom|zendesk|livechat|drift\.com|consent|onetrust|cookie/i;
+async function frameTexts(page) {
+    const out = [];
+    for (const f of page.frames()) {
+        if (f === page.mainFrame() || out.length >= 3) continue;
+        const src = f.url();
+        if (!/^https?:/i.test(src) || FRAME_SKIP_RE.test(src) || adBlock.isAdUrl(src)) continue;
         try {
-            const [title, body] = await page.evaluate(() => [document.title, (document.body ? document.body.innerText : '')]);
-            const stillChallenge = CF_CHALLENGE_RE.test(title + '\n' + body.slice(0, 4000));
-            if (!stillChallenge && body.trim().length > 300) return true;
-        } catch (_) { /* execution context destroyed = Cloudflare is reloading the page; keep waiting */ }
+            const el = await f.frameElement();
+            const box = await el.boundingBox();
+            if (!box || box.width < 250 || box.height < 80) continue;
+            const c = await Promise.race([f.evaluate(pageText.pageScript({ ld: false, maxChars: 20000 })), new Promise((r) => setTimeout(r, 2500, null))]);
+            if (!c) continue;
+            const n = c.lines.reduce((t, l) => t + l[0].length, 0);
+            if (n >= 60) out.push({ host: new URL(src).hostname, lines: c.lines });
+        } catch (_) { /* detached or cross-process */ }
     }
-    return false;
+    return out;
 }
 
+/* In the page: ad slots go first, only elements that DECLARE themselves ads
+ * (id/class TOKENS, data-ad-* attributes), and never one holding a large share
+ * of the page text (a content column named "sponsored" is content). Whole
+ * tokens only: a substring test on "ad" would strip "header"/"read". */
+function removeAdSlots(adArgs) {
+    const TOKEN = new RegExp(adArgs.tokenSrc, 'i');
+    const IDPFX = new RegExp(adArgs.idPrefixSrc, 'i');
+    const bodyLen = ((document.body && document.body.innerText) || '').length || 1;
+    const declares = (el) => {
+        const id = el.id || '';
+        if (id && (TOKEN.test(id) || IDPFX.test(id))) return true;
+        const cls = typeof el.className === 'string' ? el.className : '';
+        if (!cls) return false;
+        for (const t of cls.split(/\s+/)) if (t && TOKEN.test(t)) return true;
+        return false;
+    };
+    const victims = new Set();
+    try { document.querySelectorAll(adArgs.attrSelectors.join(',')).forEach(el => victims.add(el)); } catch (_) {}
+    document.querySelectorAll('div, section, aside, ins, span, li, figure, iframe').forEach(el => { if (declares(el)) victims.add(el); });
+    for (const el of victims) {
+        if (!el.isConnected) continue;
+        if (((el.innerText || '').length) / bodyLen > 0.4) continue;
+        el.remove();
+    }
+}
+
+/* In the page: what plain text cannot carry. Reads only, so the page stays
+ * usable (a crawl that reads and then clicks "Next" needs its pager). */
+function collectPageParts({ wantLinks }) {
+    const CHROME = 'nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"], [role="complementary"], .breadcrumb, .breadcrumbs, [class*="cookie"], [id*="cookie"]';
+    const inChrome = (el) => { try { return !!el.closest(CHROME); } catch (_) { return false; } };
+
+    const items = [];
+    {
+        let group = null;
+        const arts = [...document.querySelectorAll('article')].filter((e) => !inChrome(e));
+        if (arts.length > 1) group = arts;
+        else {
+            const lis = [...document.querySelectorAll('main li, [role="list"] > [role="listitem"], main ul > li')].filter((e) => !inChrome(e));
+            if (lis.length > 2) group = lis;
+        }
+        const seen = new Set();
+        for (const el of (group || [])) {
+            const t = (el.innerText || '').replace(/\s+/g, ' ').trim();
+            const a = el.querySelector('a[href]');
+            let href = '';
+            if (a) { href = a.getAttribute('href') || ''; try { href = new URL(href, location.href).pathname; } catch (_) {} }
+            const line = href ? `${href}${t ? ' — ' + t : ''}` : t;
+            if (line.length < 12 || line.length > 400 || seen.has(line)) continue;
+            seen.add(line);
+            items.push(line);
+            if (items.length >= 60) break;
+        }
+        // Plain bullet points without links are in the text already.
+        if (!items.some((l) => l[0] === '/')) items.length = 0;
+    }
+
+    // Picture captions and the post each picture links to: an image feed has
+    // almost no other text.
+    const images = [];
+    const seenAlt = new Set();
+    const ALT_DECOR = /^(image|photo|picture|logo|icon|avatar|thumbnail)$|sprite|placeholder|spinner|loading|profile picture|may be an image of nothing/i;
+    document.querySelectorAll('img[alt]').forEach((img) => {
+        const alt = (img.getAttribute('alt') || '').trim().replace(/\s+/g, ' ');
+        if (!alt || alt.length < 10 || ALT_DECOR.test(alt) || seenAlt.has(alt) || inChrome(img)) return;
+        const rect = img.getBoundingClientRect();
+        const w = img.naturalWidth || rect.width, h = img.naturalHeight || rect.height;
+        if ((w && w < 64) || (h && h < 64)) return;
+        seenAlt.add(alt);
+        const a = img.closest('a[href]');
+        images.push({ alt: alt.slice(0, 300), link: a ? a.href : '', src: (img.currentSrc || img.src || img.getAttribute('data-src') || '').slice(0, 500) });
+    });
+
+    // Playable video: a file, a provider's player frame, or og:video.
+    const EMBED_HOST = /(youtube\.com\/embed|youtube-nocookie\.com|youtu\.be|player\.vimeo\.com|vimeo\.com\/video|dailymotion\.com\/embed|geo\.dailymotion\.com|player\.twitch\.tv|facebook\.com\/plugins\/video|streamable\.com\/[eo]\/|wistia|brightcove|jwplayer|kaltura)/i;
+    const videos = [];
+    const seenVid = new Set();
+    const addVid = (u, kind) => {
+        if (!u) return;
+        let abs; try { abs = new URL(u, location.href).href; } catch (_) { return; }
+        if (!/^https?:/i.test(abs) || seenVid.has(abs) || videos.length >= 40) return;
+        seenVid.add(abs); videos.push({ url: abs, kind });
+    };
+    document.querySelectorAll('video[src]').forEach((v) => addVid(v.getAttribute('src') || v.currentSrc, 'file'));
+    document.querySelectorAll('video source[src]').forEach((x) => addVid(x.getAttribute('src'), 'file'));
+    document.querySelectorAll('iframe[src]').forEach((f) => { const x = f.getAttribute('src') || ''; if (EMBED_HOST.test(x)) addVid(x, 'embed'); });
+    const ogv = document.querySelector('meta[property="og:video"],meta[property="og:video:url"],meta[property="og:video:secure_url"],meta[name="twitter:player:stream"]');
+    if (ogv) addVid(ogv.getAttribute('content'), 'og:video');
+
+    const links = [];
+    if (wantLinks) {
+        const seen = new Set();
+        for (const a of document.querySelectorAll('a[href]')) {
+            if (links.length >= 3000) break;
+            let href = '';
+            try { href = String(a.href || ''); } catch (_) { href = ''; }
+            if (!/^https?:/i.test(href)) continue;
+            href = href.replace(/#.*$/, '');
+            if (!href || seen.has(href)) continue;
+            let text = (a.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!text) text = (a.getAttribute('aria-label') || a.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+            if (!text) { const im = a.querySelector('img[alt]'); if (im) text = (im.getAttribute('alt') || '').replace(/\s+/g, ' ').trim(); }
+            if (!text) continue;
+            seen.add(href);
+            links.push({ text: text.slice(0, 100), href, navish: inChrome(a) });
+        }
+    }
+    return { items, images: images.slice(0, 80), videos, links };
+}
+
+// Cloudflare's own wording for "checking your browser". Its script clears by
+// itself for a browser it trusts, then loads the page (openPage waits for that).
+const CF_CHALLENGE_RE = /just a moment|checking your browser|verify(?:ing)? you are (?:human|a human)|attention required|cf-browser-verification|cf-challenge|challenge-platform|__cf_chl|enable javascript and cookies|ddos protection by cloudflare|please (?:wait|stand by) while|needs to review the security of your connection|performing security verification|www\.cloudflare\.com\/(?:5xx|learning)|turnstile check|one (?:more )?quick check before you continue|verifying your connection/i;
+
+// ---------------------------------------------------------------------------
+// Opening a page, and telling the page from what may stand in front of it.
+// ---------------------------------------------------------------------------
+// What a site does with a browser it wants to check first is often answered by
+// waiting: Yelp and Yellow Pages send a 403 whose script looks at the browser
+// for 5-12 s and then loads the page; Realtor does the same with a 429. The
+// readers gave up on the number after two seconds. And the number alone says
+// little: openingtimes.co answers 403 with its complete page.
+const CHECK_WAIT_MS = Math.max(4000, parseInt(process.env.BROWSER_CHECK_WAIT_MS, 10) || 11000);
+// Cloudflare decides within a few seconds; after that it wants a click.
+// A blocked page is tried over another route only while the reader has not
+// waited this long already.
+const REROUTE_WITHIN_MS = 30000;
+const CF_CHECK_WAIT_MS = Math.min(CHECK_WAIT_MS, 9000);
+const DENIED_RE = /access denied|you don'?t have permission to access|errors\.edgesuite\.net|reference #\s*\d+\.[0-9a-f]+|request (?:was )?blocked|you have been blocked|error 10(?:0[56]|15|20)\b|access to this page has been denied|automated (?:bot )?(?:activity|access|requests?)|too many requests|rate limit(?:ed)?\b|your ip (?:address )?(?:has been|is) (?:blocked|banned)|403 forbidden|not authori[sz]ed to (?:access|view)|pardon our interruption|blocked by network security/i;
+const CHECK_TEXT_RE = /prove your humanity|are you a (?:robot|human)|robot or human|press (?:&|and) hold|verify(?:ing)? (?:that )?you are (?:not a |a )?(?:human|robot|bot)|confirm you are human|this is taking longer than|enable js and disable|one more step|security check/i;
+
+async function lookAtPage(page) {
+    return page.evaluate(() => {
+        const text = document.body ? document.body.innerText || '' : '';
+        const frames = [...document.querySelectorAll('iframe')].map((f) => f.src || '').filter(Boolean).slice(0, 40);
+        const widget = !!document.querySelector('.cf-turnstile,[data-sitekey][class*="turnstile"],iframe[src*="challenges.cloudflare.com"],script[src*="challenges.cloudflare.com/turnstile"],input[name="cf-turnstile-response"]');
+        const hold = !!document.querySelector('#px-captcha,[id^="px-captcha"]');
+        const fields = [...document.querySelectorAll('input:not([type]),input[type=text],input[type=email],input[type=password],input[type=search],input[type=tel],textarea')].filter((e) => e.getBoundingClientRect().width > 20).length;
+        return { fields, scripts: document.scripts.length, title: document.title || '', len: text.length, solid: text.replace(/\s+/g, '').length, text: text.slice(0, 6000), frames, widget, hold, ready: document.readyState };
+    });
+}
+
+/** null = this is the page. Else { kind: 'check'|'denied'|'puzzle'|'error', vendor, text } */
+function wallOf(status, st) {
+    const sig = `${st.title}\n${st.text}`;
+    const short = st.len < 1500;
+    const frame = (re) => st.frames.some((f) => re.test(f));
+    const seen = (kind, vendor) => ({ kind, vendor: vendor || null, status: status || 0, text: sig.replace(/\s+/g, ' ').trim().slice(0, 200) });
+    if (short && frame(/captcha-delivery\.com\/captcha/i)) return seen('puzzle', 'datadome');
+    if (short && frame(/arkoselabs\.com|funcaptcha/i)) return seen('puzzle', 'arkose');
+    if (short && frame(/geetest/i)) return seen('puzzle', 'geetest');
+    if (short && frame(/captcha-delivery\.com/i)) return seen('check', 'datadome');
+    if (short && st.hold) return seen('check', 'perimeterx');
+    if (short && DENIED_RE.test(sig)) return seen('denied', /edgesuite|reference #/i.test(sig) ? 'akamai' : /cloudflare|ray id|error 10(?:0[56]|15|20)/i.test(sig) ? 'cloudflare' : null);
+    if (st.len < 2500 && CF_CHALLENGE_RE.test(sig)) return seen('check', 'cloudflare');
+    // (A sign-in or contact form may carry the same widget next to its fields.)
+    if (short && st.widget && (!st.fields || status >= 400)) return seen('check', 'cloudflare');
+    if (short && CHECK_TEXT_RE.test(sig)) return seen('check');
+    if (!status || status < 400) return null;
+    if (status === 404 || status === 410 || status === 451 || status === 400 || status >= 500 && status !== 503) return seen('error');
+    // An (almost) empty refusal is a check still running, if it has a script to
+    // run; "Please go back to the home page" without one is the site's answer.
+    if (st.solid < 150) return seen(st.solid >= 12 && !st.scripts ? 'denied' : 'check');
+    return st.len >= 1000 ? null : seen('denied');         // the whole page came with it: that is the page
+}
+
+/**
+ * Open `url` and wait until the page is there.
+ * Not an exception on a slow image or a chatty script: once the document has
+ * arrived it is used (a full "load" over Tor took more than 15 s on a page
+ * whose text was there after 4).
+ * @returns {Promise<{response, status, wall}>} wall = null, or what is still in the way
+ */
+async function openPage(page, url, opts = {}) {
+    const parts = watchParts(page);
+    try {
+        let opened = await openPageOnce(page, url, opts);
+        // The page came, but the server of its scripts and styles refused this
+        // route (huhot.com over Tor: every file 403). Such a page is a bare
+        // skeleton: send those files over the next route and load it again.
+        for (let hop = 0; hop < 2 && !opened.wall; hop++) {
+            const hosts = parts.refused();
+            if (!hosts.length) break;
+            let moved = false;
+            for (const h of hosts) if (await require('./webRoute').noteBlockedAsync(`https://${h}/`, 'browser: scripts and styles refused')) moved = true;
+            if (!moved) break;
+            console.log(`[Playwright] ${url.slice(0, 100)}: ${hosts.join(', ')} refused the page's files; loading it again over the next route`);
+            parts.reset();
+            opened = await openPageOnce(page, url, opts);
+        }
+        return opened;
+    } finally { parts.stop(); }
+}
+
+/* Click the box of a Cloudflare check like a person would. False while the
+   check has not put one on the page. */
+async function tickCheckbox(page) {
+    try {
+        const frame = page.frames().find((f) => /^https:\/\/challenges\.cloudflare\.com\/cdn-cgi\/challenge-platform\//.test(f.url()));
+        const box = frame && await (await frame.frameElement()).boundingBox();
+        if (!box || box.width < 120 || box.height < 40) return false;
+        // It shows a spinner for up to 5 s before the box; a click there is lost.
+        if (!await frame.locator('input[type="checkbox"]').first().isVisible().catch(() => false)) return false;
+        const rnd = (a, b) => a + Math.random() * (b - a);
+        const x = box.x + rnd(25, 31), y = box.y + box.height / 2 + rnd(-3, 3);
+        await page.mouse.move(x + rnd(120, 260), y + rnd(60, 160), { steps: 6 });
+        await page.mouse.move(x, y, { steps: 14 });
+        await page.waitForTimeout(rnd(80, 200));
+        await page.mouse.click(x, y, { delay: rnd(70, 150) });
+        return true;
+    } catch (_) { return false; } // the page moved on: the check passed
+}
+
+/* Which servers refuse a page's scripts and styles. Read from the DevTools
+   events: a refused file reaches the page only as "blocked", without status. */
+function watchParts(page) {
+    const cdp = page.__msIdentity;
+    if (!cdp) return { refused: () => [], reset() {}, stop() {} };
+    let wanted = new Map(), bad = new Map();
+    const onAsk = (e) => { if (e.type === 'Script' || e.type === 'Stylesheet') wanted.set(e.requestId, { url: e.request.url, css: e.type === 'Stylesheet' }); };
+    const onAnswer = (e) => {
+        const w = wanted.get(e.requestId);
+        if (!w || ![403, 429, 503].includes(e.statusCode)) return;
+        const check = Object.keys(e.headers || {}).some((k) => /^cf-mitigated$/i.test(k));
+        let host; try { host = new URL(w.url).hostname; } catch (_) { return; }
+        if (adBlock.isAdUrl(w.url)) return;
+        // One refused stylesheet or two scripts with a check; three without.
+        bad.set(host, (bad.get(host) || 0) + (check ? (w.css ? 3 : 1.5) : 1));
+    };
+    cdp.on('Network.requestWillBeSent', onAsk); cdp.on('Network.responseReceivedExtraInfo', onAnswer);
+    return {
+        refused: () => [...bad].filter(([, n]) => n >= 3).map(([h]) => h),
+        reset() { wanted = new Map(); bad = new Map(); },
+        stop() { try { cdp.off('Network.requestWillBeSent', onAsk); cdp.off('Network.responseReceivedExtraInfo', onAnswer); } catch (_) { /* closed */ } },
+    };
+}
+
+async function openPageOnce(page, url, { timeout = 15000, checkWaitMs = CHECK_WAIT_MS } = {}) {
+    let last = null;
+    const onResponse = (r) => { try { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) last = r; } catch (_) { /* frame gone */ } };
+    page.on('response', onResponse);
+    try {
+        const first = await page.goto(url, { timeout, waitUntil: 'commit' });
+        if (!first) throw new Error('HTTP no response');
+        last = last || first;
+        const unreachable = routeConnectFailure(first);
+        if (unreachable) throw new Error(unreachable);
+        // A browser window opens a PDF in its viewer; there is no page to read.
+        const type = String(first.headers()['content-type'] || '').toLowerCase();
+        if (/^application\/(?:pdf|octet-stream|zip|x-|vnd\.)/.test(type) && !/xhtml/.test(type)) throw new Error(`Download is starting: this address is a file (${type.split(';')[0]}), not a page`);
+        await page.waitForLoadState('domcontentloaded', { timeout: Math.max(4000, Math.min(timeout, 15000)) }).catch(() => {});
+        await page.waitForLoadState('load', { timeout: 2500 }).catch(() => {});
+        const t0 = Date.now();
+        let wall = null, deniedAt = 0, clicks = 0, lastClick = 0;
+        for (;;) {
+            let st = null;
+            try { st = await lookAtPage(page); } catch (_) { /* the page is being replaced: that is the check passing */ }
+            const status = last.status();
+            if (st) {
+                wall = wallOf(status, st);
+                if (!wall || wall.kind === 'error' || wall.kind === 'puzzle') break;
+                // A refusal in words is final; one more look a moment later,
+                // because some checks flash one before the page loads.
+                if (wall.kind === 'denied') { if (!deniedAt) deniedAt = Date.now(); else if (Date.now() - deniedAt >= 1500) break; } else deniedAt = 0;
+            }
+            // "Verify you are human" with one box to tick: tick it. (Pictures,
+            // sliders and puzzles are never answered: those are reported.)
+            if (checkWaitMs > 4000 && wall && wall.vendor === 'cloudflare' && clicks < 2 && Date.now() - lastClick >= 2500 && await tickCheckbox(page)) { clicks++; lastClick = Date.now(); }
+            // Words of refusal that no known check wrote: not worth the full wait.
+            const plain = wall && wall.kind === 'check' && !wall.vendor && st && st.solid >= 12;
+            const limit = wall && wall.vendor === 'cloudflare' ? Math.min(checkWaitMs, CF_CHECK_WAIT_MS) : plain ? Math.min(checkWaitMs, 6000) : checkWaitMs;
+            if (Date.now() - t0 >= limit && Date.now() - lastClick >= 6000) break;
+            await page.waitForTimeout(500);
+        }
+        if (wall && wall.kind === 'check' && checkWaitMs > 4000) console.log(`[Playwright] ${url.slice(0, 120)}: the site's check did not pass in ${Math.round((Date.now() - t0) / 1000)} s${clicks ? `, box ticked ${clicks}x` : ''} (${wall.text.slice(0, 80)})`);
+        return { response: last, status: last.status(), wall };
+    } finally {
+        page.off('response', onResponse);
+    }
+}
+function wallError(opened) {
+    const st = opened.status >= 400 ? opened.status : 403;
+    const e = new Error(`HTTP ${st}`);
+    e.wall = opened.wall;
+    return e;
+}
+
+/**
+ * Wait until scripts have filled the page: the network is quiet, or the text
+ * has stopped growing. Replaces a fixed wait of up to 8 s for a quiet network,
+ * which pages with ads or live data never reach.
+ */
+async function settlePage(page, { maxMs = 8000, minMs = 700 } = {}) {
+    const t0 = Date.now();
+    let idle = false, len = -1, since = t0;
+    page.waitForLoadState('networkidle', { timeout: maxMs }).then(() => { idle = true; }, () => {});
+    while (Date.now() - t0 < maxMs) {
+        await page.waitForTimeout(200);
+        let st;
+        try { st = await page.evaluate(() => [document.readyState, (document.body ? document.body.innerText || '' : '').trim().length]); } catch (_) { continue; }
+        // A ticker or a counter is not the page still loading.
+        if (Math.abs(st[1] - len) > Math.max(20, len * 0.01)) { len = st[1]; since = Date.now(); }
+        const quiet = Date.now() - since, spent = Date.now() - t0;
+        if (idle && quiet >= 300 && spent >= minMs) break;
+        // One hanging picture or tracker keeps a page from ever being "complete".
+        if (len >= 500 && quiet >= (st[0] === 'complete' ? 1500 : 2200)) break;
+    }
+    return Math.max(0, len);
+}
+
+// A site that has checked this browser says so in a cookie, and a person's
+// browser brings it along on the next visit. Every read here starts a fresh
+// session, so without this each page of a site is checked again from the
+// start. Only the cookies of the check itself, never a login or a cart, kept
+// for a short while per site and network route.
+const CHECK_COOKIE_RE = /^(?:cf_clearance|__cf_bm|datadome|_px\w*|pxcts|_abck|ak_bmsc|bm_\w+|incap_ses\w*|visid_incap\w*|nlbi_\w*|reese84|aws-waf-token|KP_\w+|tkrm_\w+)$/i;
+const CHECK_COOKIE_TTL_MS = 20 * 60 * 1000;
+const checkCookies = new Map();
+function checkKey(url) {
+    const webRoute = require('./webRoute');
+    const h = webRoute.hostOfUrl(url);
+    return h ? `${webRoute.siteOf(h)}|${webRoute.routeFor(h)}` : '';
+}
+async function restoreChecks(context, url) {
+    try {
+        const e = checkCookies.get(context.__msCheckKey = checkKey(url));
+        if (e && e.until > Date.now()) await context.addCookies(e.cookies);
+    } catch (_) { /* optional */ }
+}
+async function rememberChecks(context, url) {
+    try {
+        const k = checkKey(url);
+        if (context.__msCheckKey && context.__msCheckKey !== k) return; // the route changed meanwhile
+        const cookies = (await context.cookies(url)).filter((c) => CHECK_COOKIE_RE.test(c.name));
+        if (!k || !cookies.length) return;
+        checkCookies.delete(k);
+        checkCookies.set(k, { cookies, until: Date.now() + CHECK_COOKIE_TTL_MS });
+        if (checkCookies.size > 200) checkCookies.delete(checkCookies.keys().next().value);
+    } catch (_) { /* optional */ }
+}
 
 // ---------------------------------------------------------------------------
 // Overlay dismissal — cookie-consent walls and simple age gates.
@@ -1421,64 +1401,62 @@ async function waitForChallengeToClear(page, maxMs = CF_CHALLENGE_WAIT_MS) {
 const { CONSENT_SELECTORS, CONSENT_BUTTON_RE, AGE_RE: AGE_GATE_RE } = require('./pageObstacles');
 const AGE_ENTER_RE = /^\s*(?:view page|enter(?: site)?|continue|confirm|submit|proceed|i am (?:over )?(?:18|19|21)(?:\+| or older)?|yes,? i(?:'m| am)(?: over)? (?:18|19|21)|yes|ok|verify|go)\s*$/i;
 
+/* In a frame: the button that accepts the cookie notice, or null. */
+function findConsentButton({ selectors, reSrc }) {
+    const isVisible = (el) => {
+        const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+        return r.width > 4 && r.height > 4 && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
+    };
+    const pick = (el, via) => { el.setAttribute('data-ms-consent', via); return el; };
+    // 1. Known consent-management-platform buttons.
+    for (const sel of selectors) {
+        let el = null;
+        try { el = document.querySelector(sel); } catch (_) { continue; }
+        if (el && isVisible(el)) return pick(el, sel);
+    }
+    // 2. A visible accept/agree button inside an overlay-ish container.
+    const re = new RegExp(reSrc, 'i');
+    const OVERLAYISH = /cookie|consent|gdpr|privacy|cmp|banner|modal|overlay|popup|dialog|notice|age-?gate|agegate|interstitial|paywall|onboard|welcome/i;
+    const inOverlay = (el) => {
+        let n = el;
+        for (let i = 0; i < 10 && n && n !== document.body; i++, n = n.parentElement) {
+            const cs = getComputedStyle(n);
+            if (cs.position === 'fixed' || cs.position === 'sticky') return true;
+            if (n.getAttribute('role') === 'dialog' || n.getAttribute('aria-modal') === 'true') return true;
+            if (OVERLAYISH.test(`${n.id} ${typeof n.className === 'string' ? n.className : ''}`)) return true;
+        }
+        // The whole frame IS the overlay (CMP iframes): body-level buttons count.
+        return window !== window.top;
+    };
+    for (const el of document.querySelectorAll('button, [role="button"], a, input[type="submit"], input[type="button"]')) {
+        const t = (el.textContent || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+        if (t && t.length <= 40 && re.test(t) && isVisible(el) && inOverlay(el)) return pick(el, `text:${t}`);
+    }
+    return null;
+}
+
 async function dismissOverlays(page, { maxRounds = 2 } = {}) {
     const dismissed = [];
-    const visibleWithin = async (loc) => {
-        try { if (!(await loc.count())) return false; return await loc.isVisible(); } catch (_) { return false; }
-    };
+    const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms, null))]).catch(() => null);
     for (let round = 0; round < maxRounds; round++) {
         let clicked = null;
         let frames = [];
-        try { frames = [page.mainFrame(), ...page.frames().filter(f => f !== page.mainFrame())]; } catch (_) { break; }
-        for (const frame of frames) {
-            // 1. Known consent-management-platform buttons.
-            for (const sel of CONSENT_SELECTORS) {
+        try {
+            frames = [page.mainFrame(), ...page.frames().filter((f) => f !== page.mainFrame() && /^https?:/i.test(f.url()) && !adBlock.isAdUrl(f.url())).slice(0, 14)];
+        } catch (_) { break; }
+        // One question per frame, all frames at once. (Asking for each of the 60
+        // selectors separately took 5-27 s on pages with many frames.)
+        const found = await Promise.all(frames.map((f) => within(f.evaluateHandle(findConsentButton, { selectors: CONSENT_SELECTORS, reSrc: CONSENT_BUTTON_RE.source }), 2500)));
+        for (const handle of found) {
+            const el = handle && !clicked ? handle.asElement() : null;
+            if (el) {
                 try {
-                    const loc = frame.locator(sel).first();
-                    if (await visibleWithin(loc)) {
-                        await loc.click({ timeout: 1500 });
-                        clicked = { kind: 'consent', via: sel };
-                        break;
-                    }
-                } catch (_) { /* detached / covered — next candidate */ }
-            }
-            if (clicked) break;
-            // 2. Visible accept/agree button inside an overlay-ish container.
-            try {
-                const handle = await frame.evaluateHandle((btnReSrc) => {
-                    const re = new RegExp(btnReSrc, 'i');
-                    const cands = Array.from(document.querySelectorAll('button, [role="button"], a, input[type="submit"], input[type="button"]'));
-                    const isVisible = (el) => {
-                        const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
-                        return r.width > 4 && r.height > 4 && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
-                    };
-                    const OVERLAYISH = /cookie|consent|gdpr|privacy|cmp|banner|modal|overlay|popup|dialog|notice|age-?gate|agegate|interstitial|paywall|onboard|welcome/i;
-                    const inOverlay = (el) => {
-                        let n = el;
-                        for (let i = 0; i < 10 && n && n !== document.body; i++, n = n.parentElement) {
-                            const cs = getComputedStyle(n);
-                            if (cs.position === 'fixed' || cs.position === 'sticky') return true;
-                            if (n.getAttribute('role') === 'dialog' || n.getAttribute('aria-modal') === 'true') return true;
-                            if (OVERLAYISH.test(`${n.id} ${typeof n.className === 'string' ? n.className : ''}`)) return true;
-                        }
-                        // The whole frame IS the overlay (CMP iframes): body-level buttons count.
-                        return window !== window.top;
-                    };
-                    for (const el of cands) {
-                        const t = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
-                        if (t && t.length <= 40 && re.test(t) && isVisible(el) && inOverlay(el)) return el;
-                    }
-                    return null;
-                }, CONSENT_BUTTON_RE.source);
-                const el = handle.asElement();
-                if (el) {
-                    const label = (await el.innerText().catch(() => '')).trim().slice(0, 40);
+                    const via = await el.evaluate((n) => n.getAttribute('data-ms-consent') || '');
                     await el.click({ timeout: 1500 });
-                    clicked = { kind: 'consent', via: `text:${label || '?'}` };
-                }
-                await handle.dispose().catch(() => {});
-            } catch (_) { /* frame navigated away — fine */ }
-            if (clicked) break;
+                    clicked = { kind: 'consent', via };
+                } catch (_) { /* detached / covered — the next frame's */ }
+            }
+            if (handle) handle.dispose().catch(() => {});
         }
         // 3. Age gate: only when the visible page text says so.
         if (!clicked) {
@@ -1508,12 +1486,29 @@ async function dismissOverlays(page, { maxRounds = 2 } = {}) {
                         const re = new RegExp(enterSrc, 'i');
                         const btn = Array.from(document.querySelectorAll('button, [role="button"], a, input[type="submit"], input[type="button"]'))
                             .find(el => { const t = (el.innerText || el.value || '').trim(); const r = el.getBoundingClientRect(); return t && t.length <= 30 && re.test(t) && r.width > 4 && r.height > 4; });
-                        if (btn) { btn.click(); return { touched, clicked: (btn.innerText || btn.value || '').trim().slice(0, 30) }; }
+                        if (btn) { btn.setAttribute('data-ms-age', '1'); return { touched, clicked: (btn.innerText || btn.value || '').trim().slice(0, 30) }; }
                         return { touched, clicked: null };
                     }, { enterSrc: AGE_ENTER_RE.source });
                     if (done && done.clicked) {
+                        // Date lists that are not real <select>s: the year decides.
+                        const lists = page.locator('[role="combobox"][aria-haspopup="listbox"]');
+                        for (let i = 0, n = Math.min(await lists.count().catch(() => 0), 6); i < n; i++) {
+                            const shown = await lists.nth(i).innerText({ timeout: 500 }).catch(() => '');
+                            if (!/^\s*(?:19|20)\d\d\s*$/.test(shown)) continue;
+                            const year = page.locator('[role="option"]').filter({ hasText: /^\s*1990\s*$/ }).first();
+                            // Clicks do nothing until the page's scripts are ready.
+                            for (let tries = 0; tries < 4; tries++) {
+                                await lists.nth(i).click({ timeout: 1500 }).catch(() => {});
+                                if (await year.waitFor({ state: 'visible', timeout: 1200 }).then(() => true, () => false)) break;
+                            }
+                            await year.click({ timeout: 1500 }).catch(() => {});
+                        }
+                        // A mouse click: a scripted one does not run "javascript:" links.
+                        const btn = page.locator('[data-ms-age="1"]').first(), before = page.url();
+                        await btn.click({ timeout: 2000 }).catch(() => btn.evaluate((el) => el.click()).catch(() => {}));
                         clicked = { kind: 'age_gate', via: `text:${done.clicked}` };
-                        try { await page.waitForLoadState('load', { timeout: 6000 }); } catch (_) {}
+                        await page.waitForURL((u) => String(u) !== before, { timeout: 4000, waitUntil: 'domcontentloaded' }).catch(() => {});
+                        await settlePage(page, { maxMs: 6000 }).catch(() => {});
                     }
                 }
             } catch (_) { /* best-effort */ }
@@ -1558,15 +1553,17 @@ function looksBotWalled(r) {
  * the one that got through is remembered for the host (see STEALTH_MODE).
  */
 async function fetchUrlContent(url, options = {}) {
+    const t0 = Date.now();
     const r = await fetchUrlContentPersona(url, options);
     // A bot wall while the site was going over Tor or the VPN: mark the site
     // (it now takes the next route: Proton VPN, then this host's own IP) and
     // read it again — up to twice, once per remaining route.
     const hops = Number(options._rerouted) || 0;
-    if (hops < 2 && looksBotWalled(r)) {
+    const startedAt = options._startedAt || t0;
+    if (hops < 2 && Date.now() - startedAt < REROUTE_WITHIN_MS && looksBotWalled(r)) {
         const why = r && r.success === false ? r.error : ((r && r.title) || 'bot check');
         if (await require('./webRoute').noteBlockedAsync(url, `browser: ${String(why).slice(0, 60)}`)) {
-            const r2 = await fetchUrlContent(url, { ...options, _rerouted: hops + 1 });
+            const r2 = await fetchUrlContent(url, { ...options, _rerouted: hops + 1, _startedAt: startedAt });
             return { ...r2, rerouted: true };
         }
     }
@@ -1577,7 +1574,8 @@ async function fetchUrlContentPersona(url, options = {}) {
     if (STEALTH_MODE !== 'auto' || options._persona) return fetchUrlContentAs(url, options);
     const first = personaFor(url);
     const r = await fetchUrlContentAs(url, { ...options, _persona: first });
-    if (!looksBotWalled(r)) return { ...r, persona: first };
+    // Google Chrome has no better stand-in here: the next step is another route.
+    if (first === 'chrome' || !looksBotWalled(r)) return { ...r, persona: first };
     const other = first === 'legacy' ? 'native' : 'legacy';
     const why = r.success === false ? r.error : (r.title || 'bot check');
     console.log(`[Playwright] ${url.slice(0, 120)}: ${String(why).slice(0, 80)} with the ${first} browser — retrying with the ${other} one`);
@@ -1617,8 +1615,9 @@ async function fetchUrlContentAs(url, options = {}) {
         poolEntry = await getBrowser(lease, options._persona || personaFor(url));
 
         // Create stealth context
-        context = await poolEntry.browser.newContext(getStealthContextOptions(poolEntry.mode));
+        context = await poolEntry.browser.newContext({ ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url) });
         lease.context = context;
+        await restoreChecks(context, url);
 
         // Capture JSON API responses from XHR/fetch calls (SPAs load data this
         // way); block ads/trackers and, unless we need a screenshot, the heavy
@@ -1638,100 +1637,34 @@ async function fetchUrlContentAs(url, options = {}) {
         // Random pre-navigation delay
         await page.waitForTimeout(randomDelay(30, 100));
 
-        // Navigate with stealth - use 'load' instead of 'networkidle' for better reliability
-        const response = await page.goto(url, {
-            timeout,
-            waitUntil: waitForJS ? 'load' : 'domcontentloaded'
-        });
-
-        if (!response) {
-            throw new Error('HTTP no response');
-        }
-        // Distinguish a bot-CHALLENGE interstitial (wait for it to auto-clear) from a
-        // hard error status (real failure — throw so the cascade escalates / the
-        // host-block memo strikes). Only an actual Cloudflare/Turnstile interstitial
-        // gets the wait; a plain 403/429 error PAGE (no challenge markers) must NOT be
-        // mistaken for a "cleared challenge" just because it has some text.
-        const navStatus = response.status();
-        const unreachable = routeConnectFailure(response);
-        if (unreachable) throw new Error(unreachable);
-        // cf-mitigated:challenge is Cloudflare's explicit "this is a challenge" flag —
-        // it catches a Turnstile challenge whose visible text doesn't match our markers
-        // (and is NOT set on a hard block, so it won't false-enter on g2/zillow-style walls).
-        let cfMitigated = '';
-        try { cfMitigated = String(response.headers()['cf-mitigated'] || '').toLowerCase(); } catch (_) { /* headers race */ }
-        const looksChallenge = cfMitigated === 'challenge' || (waitForJS && await pageLooksLikeChallenge(page));
-        if (looksChallenge) {
-            const cleared = await waitForChallengeToClear(page, CF_CHALLENGE_WAIT_MS);
-            if (!cleared) {
-                throw new Error(`HTTP ${navStatus >= 400 ? navStatus : 403}`);
-            }
-            // Cleared — fall through to the normal JS-render wait + extraction, which
-            // now runs against the real content Cloudflare redirected us to.
-        } else if (navStatus >= 400) {
-            throw new Error(`HTTP ${navStatus}`);
-        }
+        const opened = await openPage(page, url, { timeout, checkWaitMs: waitForJS ? CHECK_WAIT_MS : 0 });
+        const response = opened.response;
+        if (opened.wall) throw wallError(opened);
 
         // Wait for JS to render content
         if (waitForJS) {
-            // Wait for networkidle first (best signal that JS frameworks have loaded data)
-            // Kept at 8s and BEFORE the settle poll so the XHR-capture window
-            // (page.on('response') → capturedJsonResponses) is unchanged — the
-            // "Structured data:" enrichment is not cut short.
-            try {
-                await page.waitForLoadState('networkidle', { timeout: 8000 });
-            } catch (e) {
-                // Ignore timeout, continue with what we have
-            }
-
-            // Bounded content-settle poll — replaces a flat 3-5s hydration wait.
-            // Exit as soon as the document is complete AND body text has stabilized
-            // (>=500 chars, unchanged across two 250ms samples), capped at ~3s. The
-            // readyState gate keeps an XHR-hydrating SPA from being cut early; a
-            // ~700-900ms floor preserves the anti-bot "human dwell" signal and gives
-            // the DOM a beat to paint. A genuinely thin page never satisfies the
-            // >=500 condition, polls to the cap, and the <500 slow-SPA path below
-            // still runs — slow-render recovery is unchanged. Net: a fast-rendering
-            // page returns in ~1-1.5s instead of a fixed 3-5s.
-            await page.waitForTimeout(randomDelay(700, 900));   // hard floor
-            {
-                let lastLen = -1, stable = 0;
-                for (let i = 0; i < 10; i++) {
-                    let ready = 'complete', len = 0;
-                    try {
-                        [ready, len] = await page.evaluate(() => [
-                            document.readyState, (document.body?.innerText || '').trim().length
-                        ]);
-                    } catch (_) { break; }   // navigation/eval race — stop polling, proceed
-                    if (ready === 'complete' && len >= 500 && len === lastLen) { stable++; if (stable >= 1) break; }
-                    else stable = 0;
-                    lastLen = len;
-                    await page.waitForTimeout(250);
-                }
-            }
+            await settlePage(page);
 
             // Cookie-consent walls / age gates answer INSTEAD of the page — dismiss
             // them now, before the thin-content wait and the lazy scroll, so the
             // extraction below sees the real content.
             if (options.dismissOverlays !== false) {
                 const d = await dismissOverlays(page).catch(() => []);
-                if (d.length) { dismissed.push(...d); try { await page.waitForLoadState('networkidle', { timeout: 3000 }); } catch (_) {} }
+                if (d.length) { dismissed.push(...d); await settlePage(page, { maxMs: 3000, minMs: 300 }); }
             }
 
-            // Check if page has meaningful content, if not wait longer for late-loading SPAs
-            const bodyTextLength = await page.evaluate(() => (document.body?.innerText || '').trim().length);
-            if (bodyTextLength < 500) {
-                // Page likely still rendering - wait extra time for SPA hydration
-                await page.waitForTimeout(randomDelay(5000, 8000));
-
-                // If still thin, try scrolling to trigger lazy loading
-                let stillThin = false;
-                try { stillThin = await page.evaluate(() => (document.body?.innerText || '').trim().length < 500); } catch (_) {}
-                if (stillThin) {
-                    // body can be null mid-redirect (Google News interstitials) — never let
-                    // a scroll nudge fail the whole fetch.
-                    try { await page.evaluate(() => window.scrollTo(0, (document.body?.scrollHeight || 0) / 2)); } catch (_) {}
-                    await page.waitForTimeout(randomDelay(2000, 3000));
+            // Almost no text yet: a slow app may still be starting. Wait for its
+            // text, not for a fixed time.
+            const textLen = () => page.evaluate(() => (document.body ? document.body.innerText || '' : '').trim().length).catch(() => 0);
+            if (await textLen() < 500) {
+                // body can be null mid-redirect (Google News interstitials)
+                await page.evaluate(() => window.scrollTo(0, (document.body ? document.body.scrollHeight : 0) / 2)).catch(() => {});
+                const quietAt = Date.now() + 2500, until = Date.now() + 8000;
+                for (let last = await textLen(), still = Date.now(); Date.now() < until;) {
+                    await page.waitForTimeout(300);
+                    const n = await textLen();
+                    if (n !== last) { last = n; still = Date.now(); }
+                    if (Date.now() - still >= (n >= 500 ? 600 : 2500) && Date.now() >= (n >= 500 ? 0 : quietAt)) break;
                 }
             }
         }
@@ -1748,7 +1681,7 @@ async function fetchUrlContentAs(url, options = {}) {
                         const step = () => {
                             window.scrollBy(0, window.innerHeight);
                             total += window.innerHeight;
-                            if (total < document.body.scrollHeight && total < 18000) setTimeout(step, 150);
+                            if (total < document.body.scrollHeight && total < 18000) setTimeout(step, 100);
                             else { window.scrollTo(0, 0); resolve(); }
                         };
                         step();
@@ -1875,9 +1808,11 @@ async function fetchUrlContentAs(url, options = {}) {
             });
             if (published) { const d = new Date(published); published = /^\d{4}-\d{2}-\d{2}/.test(published) ? published.slice(0, 10) : (isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10)); }
         } catch (_) { published = null; }
-        const pagination = await domPagination(page);
+        const anchors = await domAnchors(page).catch(() => []);
+        const pagination = await domPagination(page, anchors);
+        await rememberChecks(context, url);
         let fileLinks = null;
-        try { const fl = require('./fileLinks').fileLinksFromAnchors(await domAnchors(page)); fileLinks = fl.length ? fl : null; } catch (_) { fileLinks = null; }
+        try { const fl = require('./fileLinks').fileLinksFromAnchors(anchors); fileLinks = fl.length ? fl : null; } catch (_) { fileLinks = null; }
         let structuredOut = null;
         if (structured) {
             let html = '';
@@ -1895,6 +1830,7 @@ async function fetchUrlContentAs(url, options = {}) {
             ...(structuredOut || {}),
             finalUrl: page.url(),
             httpStatus: navStatusOut,
+            ...(navStatusOut >= 400 ? { servedWithStatus: navStatusOut } : {}),
             ...(pagination ? { pagination } : {}),
             ...(fileLinks ? { fileLinks } : {}),
             ...(published ? { published } : {}),
@@ -1907,6 +1843,7 @@ async function fetchUrlContentAs(url, options = {}) {
         return {
             success: false,
             error: lease.errorOf(error),
+            ...(error && error.wall ? { wall: error.wall } : {}),
             url
         };
     } finally {
@@ -2580,19 +2517,16 @@ async function interactAndFetch(url, actions = [], options = {}) {
             if (sess) closeInteractSession(sessionKey);
             if (!url) throw new Error('no url given and no page is open from an earlier interact call this turn');
             poolEntry = await getBrowser(lease, personaFor(url));
-            context = await poolEntry.browser.newContext(getStealthContextOptions(poolEntry.mode));
+            context = await poolEntry.browser.newContext({ ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url) });
             lease.context = context;
             await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
             page = await context.newPage();
             await applyStealthPatches(page, poolEntry.mode);
 
-            await page.goto(url, { timeout, waitUntil: 'load' });
-
-            // Give a Cloudflare/Turnstile interstitial a chance to auto-clear before we
-            // start clicking/typing against what would otherwise be the challenge page.
-            if (await pageLooksLikeChallenge(page)) {
-                await waitForChallengeToClear(page, CF_CHALLENGE_WAIT_MS);
-            }
+            // Steps against a refusal page would only click at nothing.
+            const opened = await openPage(page, url, { timeout });
+            if (opened.wall && opened.wall.kind !== 'check') throw wallError(opened);
+            await settlePage(page, { maxMs: 5000, minMs: 400 });
             if (options.dismissOverlays !== false) await dismissOverlays(page).catch(() => []);
         }
         const sessionPoolEntry = continued ? sess.poolEntry : poolEntry;
@@ -2967,6 +2901,21 @@ async function interactAndFetch(url, actions = [], options = {}) {
  *
  * @returns {Object} { success, buffer, filename, contentType, via } or { success:false, error }
  */
+/* A browser window shows PDFs, text and pictures instead of saving them. Mark
+   the main answer as an attachment so that it always arrives as a download. */
+async function saveInsteadOfShow(page) {
+    const cdp = await page.context().newCDPSession(page);
+    cdp.on('Fetch.requestPaused', (ev) => {
+        const headers = ev.responseHeaders || [];
+        const type = (headers.find((h) => /^content-type$/i.test(h.name)) || {}).value || '';
+        const isFile = ev.responseStatusCode === 200 && type && !/text\/html|xhtml/i.test(type) && !headers.some((h) => /^content-disposition$/i.test(h.name) && /attachment/i.test(h.value));
+        const params = { requestId: ev.requestId };
+        if (isFile) Object.assign(params, { responseCode: 200, responseHeaders: [...headers.filter((h) => !/^content-disposition$/i.test(h.name)), { name: 'Content-Disposition', value: 'attachment' }] });
+        cdp.send('Fetch.continueResponse', params).catch(() => cdp.send('Fetch.continueRequest', { requestId: ev.requestId }).catch(() => {}));
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Response' }] });
+}
+
 async function downloadFile(url, options = {}) {
     const { timeout = 30000, maxBytes = 50 * 1024 * 1024 } = options;
     const fs = require('fs');
@@ -2979,13 +2928,14 @@ async function downloadFile(url, options = {}) {
     try {
         poolEntry = await getBrowser(lease, personaFor(url));
         context = await poolEntry.browser.newContext({
-            ...getStealthContextOptions(poolEntry.mode),
+            ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url),
             acceptDownloads: true,
         });
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
         page = await context.newPage();
         await applyStealthPatches(page, poolEntry.mode);
+        if (poolEntry.mode === 'chrome') await saveInsteadOfShow(page).catch(() => {});
 
         // Listen BEFORE goto — the download event fires while goto is throwing.
         const downloadPromise = page.waitForEvent('download', { timeout }).catch(() => null);
@@ -3069,6 +3019,7 @@ async function cleanup() {
     }
 
     browserPool = [];
+    realChrome = null;
 }
 
 /**
@@ -3079,7 +3030,7 @@ function getPoolStatus() {
         size: browserPool.length,
         maxSize: MAX_POOL_SIZE,
         inUse: browserPool.filter(b => b.inUse).length,
-        available: browserPool.filter(b => !b.inUse && b.browser.isConnected()).length
+        available: browserPool.filter(b => !b.inUse && b.browser && b.browser.isConnected()).length
     };
 }
 
@@ -3171,7 +3122,7 @@ async function domAnchors(page) {
                 out.push({
                     href,
                     rel: (el.getAttribute('rel') || '').toLowerCase(),
-                    text: isA ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) : '',
+                    text: isA ? (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80) : '',
                     label: (el.getAttribute('aria-label') || el.getAttribute('title') || '').slice(0, 80),
                     cls: `${cls} ${el.id || ''}${ctx}`.slice(0, 200),
                     disabled: el.getAttribute('aria-disabled') === 'true' || /\bdisabled\b/i.test(cls),
@@ -3182,8 +3133,8 @@ async function domAnchors(page) {
     } catch (_) { return []; }
 }
 
-async function domPagination(page) {
-    try { return paginationSvc.detectPagination(await domAnchors(page), page.url()); } catch (_) { return null; }
+async function domPagination(page, anchors = null) {
+    try { return paginationSvc.detectPagination(anchors || await domAnchors(page), page.url()); } catch (_) { return null; }
 }
 
 // Cheap fingerprint of what is on screen — tells whether an action DID
@@ -3333,14 +3284,15 @@ async function crawlPages(url, options = {}) {
 
     try {
         poolEntry = await getBrowser(lease, personaFor(url));
-        context = await poolEntry.browser.newContext(getStealthContextOptions(poolEntry.mode));
+        context = await poolEntry.browser.newContext({ ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url) });
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
         page = await context.newPage();
         await applyStealthPatches(page, poolEntry.mode);
 
-        await page.goto(url, { timeout, waitUntil: 'load' });
-        if (await pageLooksLikeChallenge(page)) await waitForChallengeToClear(page, CF_CHALLENGE_WAIT_MS);
+        const opened = await openPage(page, url, { timeout });
+        if (opened.wall) throw wallError(opened);
+        await settlePage(page, { maxMs: 5000, minMs: 400 });
         await dismissOverlays(page).catch(() => []);
         if (waitForSelector) {
             await page.waitForSelector(waitForSelector, { timeout }).catch(() => {});
@@ -3514,7 +3466,7 @@ async function sniffMediaStreams(url, options = {}) {
 
     try {
         poolEntry = await getBrowser(lease, personaFor(url));
-        context = await poolEntry.browser.newContext(getStealthContextOptions(poolEntry.mode));
+        context = await poolEntry.browser.newContext({ ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url) });
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
         page = await context.newPage();
@@ -3722,19 +3674,20 @@ async function extractPageImages(url, options = {}) {
 
     try {
         poolEntry = await getBrowser(lease, personaFor(url));
-        context = await poolEntry.browser.newContext(getStealthContextOptions(poolEntry.mode));
+        context = await poolEntry.browser.newContext({ ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url) });
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
         page = await context.newPage();
         await applyStealthPatches(page, poolEntry.mode);
 
-        const resp = await page.goto(url, { timeout, waitUntil: 'domcontentloaded' });
-        const httpStatus = resp ? resp.status() : null;
+        const opened = await openPage(page, url, { timeout });
+        const httpStatus = opened.status || null;
         if (httpStatus === 404 || httpStatus === 410) {
             return { success: false, notFound: true, httpStatus, error: `HTTP ${httpStatus} — the page does not exist`, url, images: [] };
         }
-        try { await page.waitForLoadState('networkidle', { timeout: 8000 }); } catch (_) {}
-        await page.waitForTimeout(settleMs);
+        if (opened.wall) throw wallError(opened);
+        await settlePage(page, { maxMs: 8000 });
+        await page.waitForTimeout(Math.min(settleMs, 800));
         // A cookie/age wall covers the page and stops lazy images from loading.
         try { await dismissOverlays(page); } catch (_) {}
 
@@ -3961,15 +3914,16 @@ async function screenshotPageImages(url, options = {}) {
 
     try {
         poolEntry = await getBrowser(lease, personaFor(url));
-        context = await poolEntry.browser.newContext(getStealthContextOptions(poolEntry.mode));
+        context = await poolEntry.browser.newContext({ ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url) });
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
         page = await context.newPage();
         await applyStealthPatches(page, poolEntry.mode);
 
-        await page.goto(url, { timeout, waitUntil: 'domcontentloaded' });
-        try { await page.waitForLoadState('networkidle', { timeout: 8000 }); } catch (_) {}
-        await page.waitForTimeout(settleMs);
+        const opened = await openPage(page, url, { timeout });
+        if (opened.wall) return { success: false, aborted: 'challenge', error: `Page is a bot-challenge/error wall (HTTP ${opened.status}) — refusing to screenshot it`, wall: opened.wall, url };
+        await settlePage(page, { maxMs: 8000 });
+        await page.waitForTimeout(Math.min(settleMs, 800));
 
         // Challenge/error wall? Give an auto-resolving challenge (Cloudflare
         // JS check) one grace wait, then abort rather than screenshot a wall.
@@ -4449,8 +4403,13 @@ function routeConnectFailure(response) {
     } catch (_) { return null; }
 }
 
+/* options.light: a thumbnail nobody asked for. It takes what the page shows at
+   once: no waiting for or answering a site's check, no trying other routes
+   (one answer's link previews visited Yelp three times that way and had it
+   refuse every route before the real read came along). */
 async function capturePage(url, options = {}) {
     const r = await capturePageOnce(url, options);
+    if (options.light) return r;
     if (r && !r.success && !options._rerouted
         && (r.aborted === 'challenge' || r.blank || /bot-check|HTTP (?:401|403|406|429|503)\b/i.test(String(r.error || '')))) {
         const refusedBy = x => x && !x.success && (x.aborted === 'challenge' || x.blank || /bot-check|HTTP (?:401|403|406|429|503)\b/i.test(String(x.error || '')));
@@ -4473,6 +4432,7 @@ async function capturePage(url, options = {}) {
 async function captureOtherPersona(url, options, r) {
     if (STEALTH_MODE !== 'auto' || options._persona || !(r.aborted === 'challenge' || r.blank || /bot-check|HTTP (?:401|403|406|429|503)\b/i.test(String(r.error || '')))) return r;
     const first = personaFor(url);
+    if (first === 'chrome') return r;
     const other = first === 'legacy' ? 'native' : 'legacy';
     const r2 = await capturePageOnce(url, { ...options, _persona: other, _rerouted: true });
     if (r2 && r2.success) { notePersona(url, other); return { ...r2, persona: other, rerouted: r.rerouted }; }
@@ -4492,30 +4452,32 @@ async function capturePageOnce(url, options = {}) {
     const lease = armDeadline('capturePage', url, hardDeadlineFor(timeout, 20000));
     try {
         poolEntry = await getBrowser(lease, options._persona || personaFor(url));
-        const base = getStealthContextOptions(poolEntry.mode);
+        const base = { ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url) };
         const mobile = device === 'mobile';
         const viewport = mobile ? { width: 390, height: 844 } : { width: 1366, height: 860 };
         context = await poolEntry.browser.newContext({
             ...base, viewport, screen: viewport,
             ...(mobile ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2,
-                userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1' } : {}),
+                userAgent: poolEntry.mode === 'chrome' ? phoneUA(String(poolEntry.browser.version()).split('.')[0]) : 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1' } : {}),
             ignoreHTTPSErrors: true,
         });
         lease.context = context;
         const stats = { adsBlocked: 0 };
         await installRequestPolicy(context, { stats });
         page = await context.newPage();
-        if (mobile && poolEntry.mode === 'native') await applyNativeIdentity(page, { identity: false }); // a mobile shot keeps its iPhone identity
+        if (mobile && poolEntry.mode !== 'legacy') await applyNativeIdentity(page, poolEntry.mode === 'chrome' ? { phone: true } : { identity: false }); // the bundled browser keeps its iPhone identity
         else await applyStealthPatches(page, poolEntry.mode);
-        const resp = await page.goto(url, { timeout, waitUntil: 'domcontentloaded' });
-        const status = resp ? resp.status() : 0;
-        const unreachable = routeConnectFailure(resp);
-        if (unreachable) return { success: false, error: unreachable, unreachable: true, url };
-        if (status >= 400) {
-            const pageText = await page.evaluate(() => (document.body ? document.body.innerText || '' : '').trim().slice(0, 400)).catch(() => '');
-            return { success: false, error: `HTTP ${status}${status === 403 || status === 406 || status === 429 ? ' (the site refused this automated browser)' : ''}`, httpStatus: status, url, pageText };
+        await restoreChecks(context, url);
+        if (page.__msIdentity) await page.__msIdentity.send('Emulation.setScrollbarsHidden', { hidden: true }).catch(() => {}); // a window shows them, a picture need not
+        const opened = await openPage(page, url, { timeout, ...(options.light ? { checkWaitMs: 2000 } : {}) });
+        const status = opened.status;
+        if (opened.wall) {
+            if (opened.wall.kind === 'check') return { success: false, aborted: 'challenge', error: 'the site answered with a bot-check page instead of the content', wall: opened.wall, httpStatus: status, url };
+            const st = status >= 400 ? status : 403;
+            return { success: false, error: `HTTP ${st}${st === 403 || st === 406 || st === 429 ? ' (the site refused this automated browser)' : ''}`, httpStatus: st, wall: opened.wall, url, pageText: opened.wall.text };
         }
-        try { await page.waitForLoadState('networkidle', { timeout: 7000 }); } catch (_) {}
+        await rememberChecks(context, url);
+        await settlePage(page, { maxMs: 7000 });
 
         const CHALLENGE = /just a moment|checking your browser|verify you are human|are you a robot|attention required|request blocked|press (&|and) hold/i;
         const blocked = async () => {
@@ -4684,7 +4646,8 @@ async function capturePageOnce(url, options = {}) {
         }, selector && !/\s/.test(selector) ? selector : null).catch(() => '');
         return { success: true, url, finalUrl, title, buffer, width, height, text, dismissed, adsBlocked: stats.adsBlocked || 0 };
     } catch (error) {
-        return { success: false, error: lease.errorOf(error), url };
+        const msg = lease.errorOf(error);
+        return { success: false, error: msg, ...(/^Could not connect to/.test(msg) ? { unreachable: true } : {}), url };
     } finally {
         lease.clear();
         if (page) await page.close().catch(() => {});
@@ -4694,6 +4657,7 @@ async function capturePageOnce(url, options = {}) {
 }
 
 module.exports = {
+    realBrowserReady,
     capturePage,
     rankPageImages,
     imageIdentity,
@@ -4715,4 +4679,5 @@ module.exports = {
     _domAnchors: domAnchors,
     _hardDeadlineFor: hardDeadlineFor,
     _HARD_DEADLINE_MS: PLAYWRIGHT_HARD_DEADLINE_MS,
+    _wallOf: wallOf,
 };

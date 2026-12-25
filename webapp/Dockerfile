@@ -200,6 +200,29 @@ RUN pip3 install --break-system-packages --no-cache-dir --no-deps "tokenizers==0
 RUN python3 -c "from model2vec import StaticModel; print('[embed] model ok', StaticModel.from_pretrained('minishlab/potion-retrieval-32M').encode(['x']).shape)" \
     || echo "[embed] embedding model prefetch deferred to runtime"
 
+# Google Chrome, the browser people use, and Patchright's driver for it
+# (services/playwrightService.js, web_engine.py and the browser agent open pages
+# in it, in a normal window on a virtual screen). Playwright's own Chromium is a
+# test build a version ahead of every real Chrome, and sites refuse it. The
+# bundled browsers above stay as the fallback: Google ships Chrome for amd64
+# only, and a build without access to dl.google.com must not fail.
+# CHROME_REFRESH changes once a month (update.sh, build.sh), so the image gets a
+# current Chrome with the first update of a month.
+# CJK and wide-coverage fonts: without them Japanese, Chinese or Korean pages
+# are drawn as empty boxes, also in screenshots.
+ARG CHROME_REFRESH=1
+RUN echo "[chrome] refresh ${CHROME_REFRESH}"; \
+    apt-get update && apt-get install -y --no-install-recommends fonts-noto-core fonts-noto-cjk fonts-freefont-ttf; \
+    if [ "$(dpkg --print-architecture)" = amd64 ] && curl -fsSL --retry 3 -o /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; then \
+        apt-get install -y --no-install-recommends /tmp/chrome.deb && /opt/google/chrome/chrome --version || echo "[chrome] WARNING: install failed; the bundled Chromium reads pages"; \
+    else echo "[chrome] WARNING: Google Chrome is not available here; the bundled Chromium reads pages"; fi; \
+    rm -rf /tmp/chrome.deb /etc/apt/sources.list.d/google-chrome.list /etc/cron.daily/google-chrome /var/lib/apt/lists/*
+# In a folder of its own first: "npm install <one package>" here also moves the
+# other packages, and Playwright then looks for browsers this image lacks.
+RUN npm install --prefix /tmp/pr --no-audit --no-fund patchright-core@1.58.2 \
+    && mv /tmp/pr/node_modules/patchright-core node_modules/ && rm -rf /tmp/pr \
+    && node -e "require('patchright-core').chromium.launch; require('htmlparser2'); const f=require('fs').existsSync; if (!f(require('playwright').chromium.executablePath())) throw new Error('playwright has lost its browser')"
+
 COPY . .
 RUN npm run build
 

@@ -33,11 +33,15 @@ let engineBackoffUntil = 0;
 
 function elog(...a) { console.log('[web-engine]', ...a); }
 
-function spawnEngine() {
+async function spawnEngine() {
+    // The stealth browsers are Google Chrome in a window when the image has it.
+    const virtualDisplay = require('./virtualDisplay');
+    const screen = await virtualDisplay.ensure().catch(() => null);
+    const realChrome = screen ? { WEB_REAL_CHROME: '1', DISPLAY: screen } : {};
     return new Promise((resolve, reject) => {
         let settled = false;
         const proc = spawn('python3', [ENGINE_SCRIPT], {
-            env: { ...process.env, WEB_ENGINE_PORT: '0', WEB_ROUTE_PROXY: require('./webRoute').PROXY_URL },
+            env: { ...process.env, WEB_ENGINE_PORT: '0', WEB_ROUTE_PROXY: require('./webRoute').PROXY_URL, ...realChrome },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         engineProc = proc;
@@ -156,6 +160,23 @@ function hideAnchors(r) {
     return r;
 }
 
+// The engine sends the page's own HTML along and the text is read from it here
+// (services/pageContent.js): its Python extraction works by tag and class and
+// loses lines. Kept NON-enumerable for the same reason as anchorsHtml.
+function applyPageHtml(r, maxLength) {
+    if (!r || typeof r !== 'object' || typeof r.html !== 'string') return r;
+    const html = r.html;
+    delete r.html;
+    Object.defineProperty(r, 'pageHtml', { value: html, enumerable: false, writable: true, configurable: true });
+    if (r.success && html) {
+        try {
+            const t = require('./pageContent').pageContentFromHtml(html, { maxLength: maxLength || 50000, url: r.finalUrl || r.url });
+            if (t && t.content) r.content = t.content;
+        } catch (e) { elog(`page text failed for ${r.url}: ${e.message}`); }
+    }
+    return r;
+}
+
 /**
  * curl_cffi browser-impersonating HTTP fetch — NO browser, ~0.3-0.6 s. Beats
  * TLS/JA3-fingerprint walls that 403 Node's axios (Cloudflare basic, Akamai,
@@ -163,14 +184,14 @@ function hideAnchors(r) {
  * bodyHead included) so the caller can classify a refusal.
  */
 async function fetchImpersonated(url, options = {}) {
-    const { timeout = 12000, extractLinks = false, profile = null, maxLength = 50000, rawBody = false } = options;
+    const { timeout = 12000, extractLinks = false, profile = null, maxLength = 50000, rawBody = false, keepOwnIp = false } = options;
     try {
         const r = await engineCall('/fetch', {
-            url, layer: 'impersonate', timeout, extractLinks, maxLength,
+            url, layer: 'impersonate', ...(keepOwnIp ? { keepOwnIp: true } : {}), timeout, extractLinks, maxLength, pageHtml: true,
             ...(rawBody ? { rawBody: true } : {}),
             ...(profile ? { impersonate: profile } : {}),
         }, { timeoutMs: timeout + 15000 });
-        return hideAnchors(r);
+        return applyPageHtml(hideAnchors(r), options.maxLength);
     } catch (e) {
         return { success: false, url, layer: 'impersonate', content: '', error: `engine: ${e.message}`, engineDown: true };
     }
@@ -209,9 +230,9 @@ async function fetchUrl(url, options = {}) {
         try {
             const r = await engineCall('/fetch', {
                 url, layer: 'stealth', timeout, extractLinks,
-                maxLength: options.maxLength || 50000, networkIdle: !!options.networkIdle,
+                maxLength: options.maxLength || 50000, networkIdle: !!options.networkIdle, pageHtml: true,
             }, { timeoutMs: timeout + 60000 });
-            return hideAnchors(r);
+            return applyPageHtml(hideAnchors(r), options.maxLength);
         } catch (e) {
             elog(`stealth via engine failed (${e.message}); using cold subprocess for ${url}`);
         }

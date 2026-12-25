@@ -853,7 +853,10 @@ build_component() {
             docker compose --profile build-only build "${BUILD_ARGS[@]}" "${ref_args[@]}" "${NO_CACHE_ARGS[@]}" "$comp" > "$log" 2>&1 || rc=$?
             ;;
         *)
-            docker compose build "${BUILD_ARGS[@]}" "${NO_CACHE_ARGS[@]}" "$comp" > "$log" 2>&1 || rc=$?
+            local -a refresh_args=()
+            # Once a month a webapp build installs the current Google Chrome.
+            [ "$comp" = webapp ] && refresh_args=(--build-arg "CHROME_REFRESH=$(date +%Y-%m)")
+            docker compose build "${BUILD_ARGS[@]}" "${refresh_args[@]}" "${NO_CACHE_ARGS[@]}" "$comp" > "$log" 2>&1 || rc=$?
             ;;
     esac
     echo $(( $(date +%s) - start )) > "$BUILD_STATE_DIR/$comp.duration"

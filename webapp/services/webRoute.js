@@ -51,6 +51,7 @@ const PROXY_URL = `http://127.0.0.1:${PROXY_PORT}`;
 const BLOCK_TTL_MS = parseInt(process.env.WEB_ROUTE_BLOCK_TTL_MS || String(6 * 3600 * 1000), 10);
 const FAIL_TTL_MS = parseInt(process.env.WEB_ROUTE_FAIL_TTL_MS || String(30 * 60 * 1000), 10);
 const SLOW_TTL_MS = parseInt(process.env.WEB_ROUTE_SLOW_TTL_MS || String(2 * 3600 * 1000), 10);
+const TOR_HANDOVER_MS = parseInt(process.env.TOR_HANDOVER_MS || '6000', 10);
 const TOR_CONNECT_TIMEOUT_MS = parseInt(process.env.TOR_CONNECT_TIMEOUT_MS || '20000', 10);
 const TLS_HANDSHAKE_TIMEOUT_MS = parseInt(process.env.WEB_ROUTE_TLS_TIMEOUT_MS || '30000', 10);
 const EXIT_NODES = process.env.TOR_EXIT_NODES === undefined ? '{us}' : process.env.TOR_EXIT_NODES;
@@ -283,6 +284,25 @@ function plan(host) {
     return [...open.filter(routeReady), 'direct'];
 }
 
+/**
+ * The routes for a host that a web page asked for. What a page loads goes the
+ * way the page itself went: a site's check is run by a server of its own
+ * (captcha-delivery.com, challenges.cloudflare.com), and one passed from
+ * another address than the page's does not count. Routed one by one, yelp.com
+ * went over the VPN and its check over Tor, and it never opened.
+ * On the server's own IP only the check servers follow; everything else a page
+ * embeds keeps its private route.
+ */
+const CHECK_HOST_RE = /(?:^|\.)(?:captcha-delivery\.com|datadome\.co|challenges\.cloudflare\.com|hcaptcha\.com|recaptcha\.net|perimeterx\.net|px-cdn\.net|px-cloud\.net|px-client\.net|awswaf\.com|kasada\.io|queue-it\.net|arkoselabs\.com|funcaptcha\.com|geetest\.com|incapsula\.com|imperva\.com)$/i;
+function planFor(host, page) {
+    const list = plan(host);
+    if (!page || list.length < 2 || siteOf(page) === siteOf(host)) return list;
+    let r = lastRouteFor(page, Date.now() - 2 * 60000);
+    if (!r || (isPrivateRoute(r) && refusedEntry(siteOf(page), r))) r = routeFor(page);
+    if (!list.includes(r) || (r === 'direct' && !CHECK_HOST_RE.test(siteOf(host)))) return list;
+    return [r, ...list.filter((x) => x !== r)];
+}
+
 /** How a connection to `host` leaves right now: 'tor', 'proton', 'direct' or 'refused'. */
 function routeFor(host) {
     return plan(host)[0] || 'refused';
@@ -379,6 +399,17 @@ function noteBlockedAsync(urlOrHost, reason) {
         req.on('error', () => resolve(false));
         req.on('timeout', () => { req.destroy(); resolve(false); });
     });
+}
+
+/* Would marking this route leave the site only the server's own IP, while the
+   VPN is what it uses now? The quick readers are refused for what they are (not
+   a browser), on every route. If they moved the site on, the browser that
+   follows could only use the own IP: Yelp opens in Chrome over the VPN, but was
+   left with the one address it had already flagged. */
+function lastPrivateRoute(host, route) {
+    if (route !== 'proton') return false;
+    const list = plan(host);
+    return list[list.indexOf('proton') + 1] === 'direct';
 }
 
 /** The route of the last connection to this host ('tor' | 'proton' | 'direct' | null). */
@@ -558,8 +589,8 @@ function waitForRoute(route, ms) {
  * (Tor -> Proton VPN -> own IP, as far as they are on and allowed for the
  * site); two failures in a row park the site on the next route for a while.
  */
-async function connect(host, port, { via = '', addressGuard = null } = {}) {
-    const list = plan(host);
+async function connect(host, port, { via = '', addressGuard = null, page = '' } = {}) {
+    const list = planFor(host, page);
     const noFb = isPublicHost(host) && isNoFallbackHost(host);
     if (!list.length) {
         stats.noFallbackRefused++; record(host, 'refused', via, 'private routes are off');
@@ -580,7 +611,9 @@ async function connect(host, port, { via = '', addressGuard = null } = {}) {
             if (!(await waitForRoute(r, 30000))) { lastErr = new Error(`${ROUTE_LABEL[r]} is not connected`); failedRoute = r; continue; }
         }
         try {
-            const sock = await socksConnect(host, port, TOR_CONNECT_TIMEOUT_MS, r);
+            // A Tor circuit that hangs hands over early when the VPN is up.
+            const wait = r === 'tor' && later.some((x) => isPrivateRoute(x) && routeReady(x)) ? Math.min(TOR_HANDOVER_MS, TOR_CONNECT_TIMEOUT_MS) : TOR_CONNECT_TIMEOUT_MS;
+            const sock = await socksConnect(host, port, wait, r);
             failCounts.delete(rkey(r, host));
             trackTor(host, sock, r);
             record(host, r, via, failedRoute ? `${failedRoute} failed` : '');
@@ -692,10 +725,7 @@ function installAxios(axios) {
     // Null when no other route may carry the site.
     const reroute = (config, reason) => {
         const ctx = routeCtx.getStore();
-        if (ctx && ctx.keepOwnIpLast && config._msRoute === 'proton') {
-            const list = plan(config._msHost);
-            if (list[list.indexOf('proton') + 1] === 'direct') return null;
-        }
+        if (ctx && ctx.keepOwnIpLast && lastPrivateRoute(config._msHost, config._msRoute)) return null;
         noteBlocked(config._msHost, reason, config._msRoute);
         const next = routeFor(config._msHost);
         if (next === config._msRoute || next === 'refused') return null;
@@ -733,6 +763,8 @@ function controlRequest(req, res) {
     const u = new URL(req.url, 'http://x');
     res.setHeader('Content-Type', 'application/json');
     if (u.pathname === '/__route/blocked') {
+        const h = hostOfUrl(u.searchParams.get('url') || '');
+        if (u.searchParams.get('keepOwnIp') && h && lastPrivateRoute(h, lastRouteFor(h, Date.now() - 10 * 60000) || routeFor(h))) return res.end(JSON.stringify({ ok: true, changed: false, kept: true }));
         const changed = noteBlocked(u.searchParams.get('url') || u.searchParams.get('host') || '', u.searchParams.get('reason') || 'blocked', u.searchParams.get('route') || undefined);
         return res.end(JSON.stringify({ ok: true, changed }));
     }
@@ -743,7 +775,39 @@ function controlRequest(req, res) {
     res.statusCode = 404; res.end('{}');
 }
 
-async function onProxyRequest(req, res) {
+// Readers on the shared port do not say which page they are on: a check server
+// belongs to the page asked for last.
+let sharedPage = { host: '', at: 0 };
+function pageOf(host, page) {
+    if (page) return page;
+    if (CHECK_HOST_RE.test(siteOf(host))) return Date.now() - sharedPage.at < 20000 ? sharedPage.host : '';
+    sharedPage = { host, at: Date.now() };
+    return '';
+}
+
+// A proxy address of its own per site, so that a browser page's requests can be
+// told apart from those of the pages open next to it.
+const pageProxies = new Map();    // site -> { server, url, used }
+function proxyFor(url) {
+    const page = hostOfUrl(url);
+    const site = siteOf(page);
+    if (!server || !routable(page)) return Promise.resolve(PROXY_URL);
+    const now = Date.now();
+    for (const [k, e] of pageProxies) if (k !== site && now - e.used > 10 * 60000) { pageProxies.delete(k); e.ready.then(() => e.server.close(), () => {}); }
+    let e = pageProxies.get(site);
+    if (!e) {
+        const srv = http.createServer((q, s) => onProxyRequest(q, s, page));
+        srv.on('connect', (q, c, h) => { e.used = Date.now(); onProxyConnect(q, c, h, page); });
+        srv.on('clientError', (_, sock) => { try { sock.destroy(); } catch (_) {} });
+        e = { server: srv, used: now, ready: new Promise((ok, no) => { srv.once('error', no); srv.listen(0, '127.0.0.1', () => ok(`http://127.0.0.1:${srv.address().port}`)); }) };
+        srv.unref();
+        pageProxies.set(site, e);
+    }
+    e.used = now;
+    return e.ready.catch(() => { pageProxies.delete(site); return PROXY_URL; });
+}
+
+async function onProxyRequest(req, res, page = '') {
     if (!/^https?:\/\//i.test(req.url || '')) return controlRequest(req, res);
     let target;
     try { target = new URL(req.url); } catch { res.writeHead(400); return res.end('bad url'); }
@@ -752,7 +816,7 @@ async function onProxyRequest(req, res) {
     const preq = http.request({
         host: target.hostname, port: target.port || 80, method: req.method,
         path: target.pathname + target.search, headers,
-        createConnection: (opts, cb) => { connect(target.hostname, Number(target.port) || 80, { via: 'proxy', addressGuard }).then(({ socket }) => cb(null, socket), cb); },
+        createConnection: (opts, cb) => { connect(target.hostname, Number(target.port) || 80, { via: 'proxy', addressGuard, page: pageOf(target.hostname, page) }).then(({ socket }) => cb(null, socket), cb); },
     }, pres => {
         res.writeHead(pres.statusCode || 502, pres.headers);
         // Cut off before the end: cut the client off too, or it waits for the rest.
@@ -774,11 +838,11 @@ async function onProxyRequest(req, res) {
     req.pipe(preq);
 }
 
-async function onProxyConnect(req, client, head) {
+async function onProxyConnect(req, client, head, page = '') {
     const [h, p] = String(req.url || '').split(':');
     client.on('error', () => {});
     try {
-        const { socket } = await connect(h, parseInt(p || '443', 10), { via: 'proxy', addressGuard });
+        const { socket } = await connect(h, parseInt(p || '443', 10), { via: 'proxy', addressGuard, page: pageOf(h, page) });
         // The client left while the route was being opened: nobody would close the tunnel.
         if (client.destroyed) return socket.destroy();
         client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -795,8 +859,8 @@ async function onProxyConnect(req, client, head) {
 
 function startProxy() {
     if (server) return server;
-    server = http.createServer(onProxyRequest);
-    server.on('connect', onProxyConnect);
+    server = http.createServer((q, s) => onProxyRequest(q, s));
+    server.on('connect', (q, c, h) => onProxyConnect(q, c, h));
     server.on('clientError', (e, sock) => { try { sock.destroy(); } catch (_) {} });
     server.listen(PROXY_PORT, '127.0.0.1', () => log(`route proxy listening on ${PROXY_URL} (mode ${mode})`));
     server.on('error', e => log(`route proxy error: ${e.message}`));
@@ -1012,8 +1076,8 @@ function clearRefused(site) {
 
 module.exports = {
     init, setMode, getMode, configure, withRouteContext, ROUTE_ERROR_HEADER, settings, status, clearRefused, checkExitIp, isPrivateRoute, ROUTE_LABEL, protonVpn,
-    routeFor, routesFor: plan, connectVia, noteSlow, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, mappedV4, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
+    routeFor, routesFor: plan, proxyFor, CHECK_HOST_RE, connectVia, noteSlow, privateRoutes, routeReady, waitForRoute, isPrivateIp, isDirectHost, routable, isPublicHost, mappedV4, noteBlocked, noteBlockedAsync, lastRouteFor, hostsSince, setNoFallback, isNoFallbackHost, parseNoFallbackEntry, summarize, connect,
     installAxios, httpAgent, httpsAgent, PROXY_URL, PROXY_PORT, BLOCK_STATUSES, siteOf, hostOfUrl,
     get directFallback() { return directFallback; },
-    _internals: { plan, setTorReadyForTest: (v) => { torReady = !!v; }, setSwitchesForTest: (t, p, f) => { torOn = !!t; protonOn = !!p; directFallback = !!f; mode = computeMode(); } },
+    _internals: { planFor, record, controlRequest, lastPrivateRoute, plan, setTorReadyForTest: (v) => { torReady = !!v; }, setSwitchesForTest: (t, p, f) => { torOn = !!t; protonOn = !!p; directFallback = !!f; mode = computeMode(); } },
 };

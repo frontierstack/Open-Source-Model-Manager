@@ -281,6 +281,9 @@ build_image() {
         [ -n "$sref" ] && build_args+=(--build-arg "SGLANG_VERSION=$sref")
     fi
 
+    # Once a month a webapp build installs the current Google Chrome.
+    [ "$component" = "webapp" ] && build_args+=(--build-arg "CHROME_REFRESH=$(date +%Y-%m)")
+
     local -a no_cache_args=()
     [ "$NO_CACHE" = true ] && no_cache_args=(--no-cache)
 

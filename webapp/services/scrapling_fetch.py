@@ -75,14 +75,15 @@ def extract_main_content(page) -> str:
     """
     # Remove noisy elements first
     noise_selectors = [
-        'nav', 'header', 'footer', '.nav', '.navbar', '.menu', '.sidebar',
+        'nav', 'header', 'footer', '.nav', '.navbar', '.sidebar',
         '.footer', '.header', '.breadcrumb', '.cookie', '.modal', '.popup',
         '.ad', '.ads', '.advertisement', '#nav', '#header', '#footer',
-        '#sidebar', '#menu', '.skip-nav', '.skip-to-content',
+        '#sidebar', '.skip-nav', '.skip-to-content',
         '[role="navigation"]', '[role="banner"]', '[role="contentinfo"]',
         # Ad slots that DECLARE themselves (attribute / exact class token / id
         # prefix) — mirrors services/adBlock.js. No substring class tests here:
-        # "ad" inside "header"/"read" must never strip content.
+        # "ad" inside "header"/"read" must never strip content. No ".menu" either:
+        # on a restaurant's page that is the food.
         'ins.adsbygoogle', '[data-ad-slot]', '[data-ad-unit]', '[data-ad-client]', '[data-google-query-id]',
         '[id^="div-gpt-ad"]', '[id^="google_ads_"]', '[id^="google_ad_"]', '[id^="taboola-"]', '[id^="outbrain_"]',
         '[class~="ad-slot"]', '[class~="ad-container"]', '[class~="ad-wrapper"]', '[class~="ad-unit"]', '[class~="adunit"]',

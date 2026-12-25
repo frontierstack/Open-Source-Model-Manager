@@ -260,7 +260,10 @@ function helperConfig() {
 // reaches it through the next route (Proton VPN, then this host's own IP).
 async function run(opts) {
     let r = await runOnce(opts);
-    for (let hop = 0; hop < 2; hop++) {
+    // A read (no model, one page) comes after the readers already tried every
+    // route with the same browser; repeating it only shows the user more
+    // "blocked" panels.
+    for (let hop = 0; hop < (opts.readUrl ? 0 : 2); hop++) {
         if (!(r && r.routeChanged && r.done && r.done.status === 'blocked' && !r.aborted && !(opts.signal && opts.signal.aborted))) break;
         console.log(`[browser_agent] ${r.runId}: blocked on its route — running again on the next one`);
         try { opts.onEvent && opts.onEvent({ type: 'note', text: 'The site refused this network route; retrying on the next one' }, { runId: r.runId }); } catch (_) {}

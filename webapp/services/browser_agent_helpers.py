@@ -749,14 +749,17 @@ def _ms_consent_iframe():
 
 
 # ---- human checks ---------------------------------------------------------
-_MS_WALL_RE = _msre.compile(r'just a moment|checking (if the site connection is secure|your browser)|verify(ing)? you are (a )?human|are you a robot|i\'?m not a robot|press (&|and) hold|security check|attention required|unusual traffic|please verify|bot detection|human verification|one (more )?quick check|before you continue|checking your connection|verifying your connection', _msre.I)
+_MS_WALL_RE = _msre.compile(r'just a moment|checking (if the site connection is secure|your browser)|verify(ing)? you are (a )?human|are you a robot|i\'?m not a robot|press (&|and) hold|security check|attention required|unusual traffic|please verify|bot detection|human verification|one (more )?quick check|before you continue|checking your connection|verifying your connection|performing security verification|prove your humanity|this is taking longer than', _msre.I)
 _MS_KINDS = [
     ('turnstile', _msre.compile(r'challenges\.cloudflare\.com', _msre.I)),
     ('recaptcha', _msre.compile(r'(google\.com|recaptcha\.net)/recaptcha/(api2|enterprise)/anchor', _msre.I)),
     ('recaptcha-images', _msre.compile(r'(google\.com|recaptcha\.net)/recaptcha/(api2|enterprise)/bframe', _msre.I)),
     ('hcaptcha', _msre.compile(r'hcaptcha\.com/.*(checkbox|frame=checkbox)', _msre.I)),
     ('hcaptcha-images', _msre.compile(r'hcaptcha\.com/.*(challenge|frame=challenge)', _msre.I)),
-    ('datadome', _msre.compile(r'captcha-delivery\.com|geo\.captcha-delivery', _msre.I)),
+    # DataDome first looks at the browser by itself (/interstitial/, passes in a
+    # few seconds) and shows its slider (/captcha/) only when that failed.
+    ('interstitial', _msre.compile(r'captcha-delivery\.com/interstitial', _msre.I)),
+    ('datadome', _msre.compile(r'captcha-delivery\.com', _msre.I)),
     ('arkose', _msre.compile(r'arkoselabs\.com|funcaptcha', _msre.I)),
     ('geetest', _msre.compile(r'geetest', _msre.I)),
 ]
@@ -872,12 +875,12 @@ def _ms_denied(t=None):
             return None
     status = _ms_doc_status()
     short = len(t) < 1500
-    if short and status in (401, 403, 429, 503) and not _MS_DENY_RE.search(t) and len(_msre.sub(r'\s+', '', t)) < 120:
-        # An (almost) empty error page is usually a JS challenge still running
-        # (it reloads itself once its script has checked the browser); only
-        # explicit deny wording counts as a block straight away.
-        return {'kind': 'pending', 'status': status}
-    if short and (_MS_DENY_RE.search(t) or status in (401, 403, 429, 451)):
+    if short and status in (401, 403, 429, 503) and not _MS_DENY_RE.search(t):
+        # A refusal number without refusal words is usually a check still
+        # running (Yelp, Realtor and Yellow Pages load the page 5-12 s later).
+        # open_url() waits for it and only then calls it a block.
+        return {'kind': 'pending', 'status': status, 'text': _msre.sub(r'\s+', ' ', t)[:200]}
+    if short and (_MS_DENY_RE.search(t) or status == 451):
         if status in (429,) or _msre.search(r'too many requests|rate limit', t, _msre.I):
             why = 'rate-limited'
         else:
@@ -979,6 +982,16 @@ def _ms_block_advice(ob):
             "same information, or finish and tell the user the site blocked access.")
 
 
+def _ms_lang():
+    """The page language of a US browser, set on the tab itself: Reddit answers
+    "Prove your humanity" to a browser that has none (start-up flags and the
+    profile's language list do not count)."""
+    try:
+        cdp('Emulation.setUserAgentOverride', userAgent='', acceptLanguage='en-US')  # noqa: F821
+    except Exception:
+        pass
+
+
 def open_url(url, handle_popups=True):
     """Go to a URL (in the current tab, or a new one when there is none), wait
     for it, close cookie banners and pass a simple human check. Returns
@@ -995,10 +1008,10 @@ def open_url(url, handle_popups=True):
         cur = {}
     same = bool(cur.get('url')) and cur.get('url', '').rstrip('/') == str(url).rstrip('/')
     if not same:
-        if tabs:
-            goto_url(url)  # noqa: F821
-        else:
-            new_tab(url)  # noqa: F821
+        if not tabs:
+            new_tab('about:blank')  # noqa: F821
+        _ms_lang()
+        goto_url(url)  # noqa: F821
         _mst.sleep(0.5)
         try:
             wait_for_load(timeout=20)  # noqa: F821
@@ -1017,6 +1030,8 @@ def open_url(url, handle_popups=True):
     if ob:
         out['obstacle'] = solve_captcha(timeout=15)
         after = obstacle()
+        if after and after['kind'] == 'pending':
+            after = {**after, 'kind': 'blocked', 'hard': True, 'why': 'rate-limited' if after.get('status') == 429 else 'access denied'}
         if after and after['kind'] == 'blocked':
             info = page_info()  # noqa: F821
             out.update({'url': info.get('url'), 'title': info.get('title'), 'blocked': True,
@@ -1327,6 +1342,7 @@ def _ms_step_report(auto_captcha=True):
     that cell, and an automatic pass at a simple human check."""
     clicks = list(_ms_clicks)
     del _ms_clicks[:]
+    _ms_lang()   # a tab a click opened has not been told yet
     info = page_info()  # noqa: F821
     rep = {'info': info, 'clicks': clicks, 'captcha': None}
     if isinstance(info, dict) and info.get('dialog'):
@@ -1352,6 +1368,10 @@ def _ms_step_report(auto_captcha=True):
         if auto_captcha and blocking and seen.get(key, 0) < 1:
             seen[key] = seen.get(key, 0) + 1
             rep['captcha'] = solve_captcha(timeout=20)
+            still = obstacle()
+            if still and still['kind'] == 'pending':     # nothing came after the refusal number
+                rep['obstacle'] = 'blocked'
+                rep['blocked'] = {'host': _ms_host(info.get('url')), 'status': still.get('status'), 'why': 'access denied', 'text': still.get('text')}
             rep['info'] = page_info()  # noqa: F821
             rep['clicks'] += list(_ms_clicks)
             del _ms_clicks[:]

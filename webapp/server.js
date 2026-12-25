@@ -30,8 +30,7 @@ const initializePassport = require('./auth/passport-config');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { encryptApiKeys, decryptApiKeys, isEncrypted } = require('./utils/encryption');
-const adBlockService = require('./services/adBlock');
-const embeddedPageData = require('./services/embeddedPageData');
+const { pageContentFromHtml, smartTruncate } = require('./services/pageContent');
 const inlineTables = require('./services/inlineTables');
 
 // ---- llama.cpp speed defaults (top-level so the boot-time container sync can
@@ -15209,29 +15208,6 @@ function extractSearchQuery(rawQuery) {
     return extracted;
 }
 
-/**
- * Smart truncation that preserves both beginning (context) and end (recent data) of content.
- * Many data pages (e.g. EIA gas prices, stock tables) have recent data at the end.
- * Simple .slice(0, maxLength) cuts off exactly the data users most need.
- */
-function smartTruncate(content, maxLength) {
-    if (!content || content.length <= maxLength) return content;
-
-    // Reserve 30% for the beginning (title, context) and 70% for the end (recent data)
-    const headSize = Math.floor(maxLength * 0.3);
-    const tailSize = maxLength - headSize - 50; // 50 chars for separator
-
-    const head = content.slice(0, headSize);
-    const tail = content.slice(-tailSize);
-
-    // Say WHAT was cut and how to get it: the old "[... earlier content
-    // omitted ...]" read like a page that simply started there, so a model
-    // charting a newest-first list of posts took the missing middle as
-    // months with no posts at all (2026-10-05).
-    const omitted = content.length - head.length - tail.length;
-    return head + `\n\n[... ${omitted} characters from the MIDDLE of this page were cut — the page is ${content.length} characters long. To read them: re-read with maxLength:${Math.min(100000, content.length + 500)}, or use find:"<term>" for specific entries ...]\n\n` + tail;
-}
-
 // Web search endpoint using DuckDuckGo HTML parsing
 // Now with optional content fetching for richer results
 app.get('/api/search', requireAuth, async (req, res) => {
@@ -15573,20 +15549,6 @@ app.get('/api/search', requireAuth, async (req, res) => {
     }
 });
 
-// Helper function to extract readable text content from HTML
-const UI_NOISE_LINE_RE = /^(?:-\s*)?(?:Uh oh!|Sorry, something went wrong\.?|There was an error while loading\. Please reload this page ?\.?|Loading(?:\.\.\.|…)?|Choose a tag to compare|Learn about vigilant mode ?\.|This (?:tag|commit) was signed with the committer’s verified signature ?\.|Collapse sidebar(?: .*)?)$/;
-// Replacing `<x>…</x>` pairs costs one scan to the end of the page per opening
-// tag that has no closing one, so only the part up to the last closing tag is
-// looked at: 200 KB of unclosed tags held the whole server for seconds.
-function upToLast(text, closeRe) {
-    let end = 0;
-    for (const m of text.matchAll(closeRe)) end = m.index + m[0].length;
-    return [text.slice(0, end), text.slice(end)];
-}
-function stripTags(s) {
-    const end = s.lastIndexOf('>') + 1;
-    return s.slice(0, end).replace(/<[^>]*>/g, ' ') + s.slice(end);
-}
 // The <meta>/<time> tags of a page, each on its own (attributes only).
 function tagPieces(html, name) {
     return html.split(new RegExp(`(?=<${name}\\b)`, 'i')).filter((p) => p.slice(0, name.length + 1).toLowerCase() === `<${name}`).map((p) => p.slice(0, 4000));
@@ -15596,174 +15558,9 @@ function firstIn(pieces, re) {
     return null;
 }
 
+// Readable text of raw HTML (services/pageContent.js).
 function extractTextFromHtml(html, maxLength = 5000) {
-    if (!html) return '';
-    // Ad containers out first (token-declared slots only, balanced-tag scan) so
-    // an ad's "Advertisement"/promo text never lands in the paragraphs and a
-    // page's real content is what gets measured.
-    try { html = adBlockService.stripAdMarkup(html).html; } catch (_) { /* keep raw */ }
-
-    // Remove script and style elements
-    let text = html;
-    const drop = (re, closeRe) => { const [head, rest] = upToLast(text, closeRe); text = head.replace(re, ' ') + rest; };
-    drop(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, /<\/script>/gi);
-    drop(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, /<\/style>/gi);
-    drop(/<noscript\b[^<]*(?:(?!<\/noscript>)<[^<]*)*<\/noscript>/gi, /<\/noscript>/gi);
-    drop(/<nav\b[^<]*(?:(?!<\/nav>)<[^<]*)*<\/nav>/gi, /<\/nav>/gi);
-    drop(/<footer\b[^<]*(?:(?!<\/footer>)<[^<]*)*<\/footer>/gi, /<\/footer>/gi);
-    drop(/<header\b[^<]*(?:(?!<\/header>)<[^<]*)*<\/header>/gi, /<\/header>/gi);
-    drop(/<!--[\s\S]*?-->/g, /-->/g);
-
-    // Extract title
-    const titleMatch = upToLast(html, /<\/title>/gi)[0].match(/<title[^>]*>([^<]+)<\/title>/i);
-    const title = titleMatch ? titleMatch[1].trim() : '';
-
-    // Extract meta description
-    const metas = tagPieces(html, 'meta');
-    const metaDescMatch = firstIn(metas, /<meta[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i) ||
-                          firstIn(metas, /<meta[^>]*content=["']([^"']+)["'][^>]*name=["']description["']/i);
-    const metaDesc = metaDescMatch ? metaDescMatch[1].trim() : '';
-
-    // Extract article content (prioritize article, main, or content divs)
-    // <article> wins only when it holds a real share of the page (the
-    // browser extractor's rule): a GitHub profile README is an <article> of
-    // three lines inside a <main> holding the pinned repositories, and a
-    // listing page wraps each card in its own <article>.
-    const textLenOf = (parts) => stripTags((parts || []).join(' ')).replace(/\s+/g, ' ').trim().length;
-    const articleParts = upToLast(text, /<\/article>/gi)[0].match(/<article[^>]*>([\s\S]*?)<\/article>/gi);
-    const mainParts = upToLast(text, /<\/main>/gi)[0].match(/<main[^>]*>([\s\S]*?)<\/main>/gi);
-    const articleOk = articleParts && (!mainParts || (textLenOf(articleParts) >= 200 && textLenOf(articleParts) >= 0.4 * textLenOf(mainParts)));
-    const articleMatch = (articleOk ? articleParts : null) ||
-                         mainParts ||
-                         articleParts ||
-                         upToLast(text, /<\/div>/gi)[0].match(/<div[^>]*(?:class|id)=["'][^"']*(?:content|article|post|story|body)[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi);
-
-    let mainContent = '';
-    if (articleMatch && articleMatch.length > 0) {
-        mainContent = articleMatch.join(' ');
-    } else {
-        // Fall back to body content
-        const bodyMatch = upToLast(text, /<\/body>/gi)[0].match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-        mainContent = bodyMatch ? bodyMatch[1] : text;
-    }
-
-    // Extract paragraphs
-    const paragraphs = [];
-    // `<p[^>]*>` also matched <path> (SVG icons), <picture>, <pre>: a "paragraph"
-    // then ran from an icon to the next </p> and swallowed the content between
-    // (GitHub profile: five of six repository cards lost).
-    const pRegex = /<p(?:\s[^>]*)?>([\s\S]*?)<\/p>/gi;
-    let pMatch;
-    const closedPs = upToLast(mainContent, /<\/p>/gi)[0];   // </p> is optional in HTML
-    while ((pMatch = pRegex.exec(closedPs)) !== null) {
-        const pText = stripTags(pMatch[1]).trim();
-        if (pText.length > 50) { // Only include substantial paragraphs
-            paragraphs.push(pText);
-        }
-    }
-
-    // Also extract headings for context
-    const headings = [];
-    const hRegex = /<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi;
-    let hMatch;
-    const closedHs = upToLast(mainContent, /<\/h[1-6]>/gi)[0];
-    while ((hMatch = hRegex.exec(closedHs)) !== null) {
-        const hText = stripTags(hMatch[1]).trim();
-        if (hText.length > 3) {
-            headings.push(hText);
-        }
-    }
-
-    // Paragraphs + headings only ever finds PROSE. A listing page — an activity
-    // feed, a job board, a product/model grid, a blog index, a release list —
-    // keeps its content in <li>/<a>/<div> cards and has no substantial <p> at
-    // all, so this returned a bare title for the entire class of page it is most
-    // often pointed at, and every one of them escalated to the browser (or came
-    // back "empty") for nothing. Fall back to the flattened block text.
-    // Built for every page now (not only when there is no prose): card/list
-    // pages — repo cards, release notes in <li>, headline grids — keep most of
-    // their content outside <p>, and the prose alone dropped it.
-    let listText = '';
-    {
-        const BLOCK_END = /<\/(?:li|div|p|tr|section|article|h[1-6]|dd|dt|td|th|figcaption|blockquote)>/gi;
-        const flat = stripTags(mainContent
-            .replace(BLOCK_END, '\n')
-            .replace(/<br\s*\/?>/gi, '\n'));
-        const seen = new Set();
-        const lines = [];
-        // Track the joined length incrementally. Re-joining the whole array on
-        // every accepted line made this quadratic in the output size, on exactly
-        // the page class this branch exists for (a feed/index with hundreds of
-        // cards). `join('\n').length` is precisely `sum(len) + (n - 1)`, so the
-        // break predicate below is the same one, just computed in O(1).
-        let sumLen = 0;
-        for (const raw of flat.split('\n')) {
-            const line = raw.replace(/\s+/g, ' ').trim();
-            if (line.length < 3 || seen.has(line)) continue;
-            seen.add(line);
-            lines.push(line);
-            sumLen += line.length;
-            if (sumLen + lines.length - 1 > maxLength) break;
-        }
-        listText = lines.join('\n');
-    }
-
-    // Build final content
-    let content = '';
-    if (title) content += `Title: ${title}\n\n`;
-    if (metaDesc) content += `Summary: ${metaDesc}\n\n`;
-    if (headings.length > 0) content += `Key Points:\n- ${headings.slice(0, 5).join('\n- ')}\n\n`;
-    // Prose wins when it carries most of the page (an article reads cleaner
-    // as paragraphs); when it covers under 80% of the block text, the
-    // page is a listing and the paragraphs are incidental (a profile's "block
-    // this user" note beat its repository cards).
-    const paraText = paragraphs.join('\n\n');
-    if (paragraphs.length > 0 && !(listText && paraText.length < listText.length * 0.8)) content += `Content:\n${paraText}`;
-    else if (listText) content += `Content:\n${listText}`;
-
-    // Clean up whitespace and entities
-    content = content.replace(/&nbsp;/g, ' ')
-                     .replace(/&amp;/g, '&')
-                     .replace(/&lt;/g, '<')
-                     .replace(/&gt;/g, '>')
-                     .replace(/&quot;/g, '"')
-                     .replace(/&#39;/g, "'")
-                     .replace(/&[a-z]+;/gi, ' ')
-                     // Collapse horizontal whitespace only. A blanket /\s+/ → ' '
-                     // flattened the whole page onto ONE line (it ran before the
-                     // paragraph-break restore, which was therefore dead code), and
-                     // a single-line body makes any line-based consumer — the diff
-                     // in a change monitor above all — useless: one edit anywhere
-                     // reports the entire page as changed.
-                     .replace(/[^\S\n]+/g, ' ')
-                     .replace(/\n{3,}/g, '\n\n')
-                     .replace(/[ \t]*\n[ \t]*/g, '\n')
-                     .trim();
-
-    // Interface strings that are never content (GitHub repeats each of these
-    // per release card: "Uh oh! There was an error while loading…" ×20).
-    // Whole-line matches only.
-    content = content.split('\n').filter(l => !UI_NOISE_LINE_RE.test(l.trim())).join('\n').replace(/\n{3,}/g, '\n\n');
-
-    // Content the site ships as JSON inside the page (GitHub's React pages:
-    // commit lists, diffs, pull requests). Without it those pages read as a
-    // thin shell and every read went to the browser (5-8 s instead of <1 s).
-    // Added after the whitespace cleanup so diff indentation survives.
-    try {
-        const pageData = embeddedPageData.extract(html, Math.max(2000, Math.floor(maxLength * 0.75)));
-        if (pageData) {
-            const room = Math.max(600, maxLength - pageData.length - 20);
-            if (content.length > room) content = content.slice(0, room);
-            content = `${content}\n\nPage data:\n${pageData}`;
-        }
-    } catch (_) { /* page data is optional */ }
-
-    // Truncate if too long
-    if (content.length > maxLength) {
-        content = content.substring(0, maxLength) + '... [truncated]';
-    }
-
-    return content;
+    return pageContentFromHtml(html, { maxLength }).content;
 }
 
 // Helper function to fetch content from a URL using axios (fallback)
@@ -15833,8 +15630,16 @@ async function fetchUrlContentAxios(url, timeout = 8000, maxLength = 12000, opts
     // call sites are untouched. Buffer.toString('utf8') is exactly what axios'
     // default responseEncoding does, so the HTML path decodes identically.
     const asBytes = !!opts.probeDocument;
+    // axios' own timeout starts when a connection exists. One that hangs while
+    // being opened (a Tor exit the site never answers) held the "4 second"
+    // quick read for up to 25 s, so the whole request gets a limit too.
+    let answered = false;
+    const limit = new AbortController();
+    const limitTimer = setTimeout(() => limit.abort(), timeout + 1000);
     try {
         const requestConfig = (agent) => ({
+            signal: limit.signal,
+            onDownloadProgress: () => { answered = true; },
             headers: {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -15906,13 +15711,20 @@ async function fetchUrlContentAxios(url, timeout = 8000, maxLength = 12000, opts
         // malformed" (it retried variants); "HTTP 403" reads as "the site refused".
         const status = error.response && error.response.status;
         const hdrs = error.response && error.response.headers;
+        const hung = limit.signal.aborted && !status;
+        // Not one byte in that time over Tor: the VPN is asked from here on.
+        if (hung && !answered) {
+            try { const h = new URL(url).hostname; webRoute.noteSlow(h, webRoute.lastRouteFor(h, Date.now() - 60000) || webRoute.routeFor(h), `no answer in ${Math.round(timeout / 1000)} s`); } catch (_) { /* keep the route */ }
+        }
         const retryAfterMs = opts.includeHeaders ? parseRetryAfter(hdrs && hdrs['retry-after']) : null;
         return {
             success: false,
-            error: status ? `HTTP ${status}` : (error.code || error.message || 'Fetch failed'),
+            error: status ? `HTTP ${status}` : hung ? (answered ? 'timeout' : 'no answer') : (error.code || error.message || 'Fetch failed'),
             url,
             ...(opts.includeHeaders ? { status: status || 0, respHeaders: pickHeaders(hdrs), ...(retryAfterMs != null ? { retryAfterMs } : {}) } : {}),
         };
+    } finally {
+        clearTimeout(limitTimer);
     }
 }
 
@@ -16060,8 +15872,7 @@ function webEffectiveName(name, rawArgs) {
     try { a = typeof rawArgs === 'string' ? JSON.parse(rawArgs || '{}') : (rawArgs || {}); } catch (_) { a = {}; }
     const mode = a && a.mode;
     if (mode === 'search') return 'web_search';
-    if (mode && mode !== 'auto') return 'fetch_url';     // read/stealth/browser/interact/crawl = fetch-class
-    if (a && a.query && !a.url && !a.urls) return 'web_search';
+    if (a && a.query && !a.url && !(Array.isArray(a.urls) ? a.urls.length : a.urls)) return 'web_search';
     return 'fetch_url';
 }
 
@@ -16726,6 +16537,15 @@ async function fetchUrlContent(url, options = {}) {
 async function fetchUrlContentCascade(url, options = {}) {
     const timeout = options.timeout || 12000;
     const maxLength = options.maxLength || 12000;
+    // `find`: serve only the lines and links that match. A cheap layer that has
+    // none hands the page to the browser (the list may load by script); its own
+    // answer is kept in case the browser has nothing better.
+    const find = options.find ? String(options.find) : null;
+    let findMiss = null;
+    // The browser layer runs a real Google Chrome window (playwrightService):
+    // what it is refused, the stealth fetcher and the browser agent are too.
+    const realBrowser = !!(playwrightEnabled && playwrightService && playwrightService.realBrowserReady && playwrightService.realBrowserReady());
+    let wall = null;   // what the browser met instead of the page (see playwrightService.openPage)
 
     // Layer trace — every layer records what it saw. Surfaces as `tried` on the
     // result (the model learns the cascade ALREADY escalated, so "retry in the
@@ -16837,7 +16657,12 @@ async function fetchUrlContentCascade(url, options = {}) {
                 // 15-25s cascade). Scans the RAW html too: a cf-challenge / noscript
                 // interstitial is stripped out of the extracted text.
                 const obs = obstacleOf('axios-fast', ax, ax.status || 200);
-                if (ax.content && !tooThin && !(obs && obs.escalate)) {
+                const found = find && ax.rawHtml && !tooThin && !(obs && obs.escalate) ? pageContentFromHtml(ax.rawHtml, { find, maxLength, url: ax.finalUrl || url }) : null;
+                if (found && found.missed && playwrightEnabled && playwrightService) {
+                    findMiss = { success: true, url, content: found.content, title: ax.title || '', links: [], source: 'axios-fast' };
+                    fastProbeReachedPage = true;
+                    mark('axios-fast', 'ok (nothing matches the find term)');
+                } else if (ax.content && !tooThin && !(obs && obs.escalate)) {
                     setHostMemo(url, null);   // host is cheap — clear any stale escalation
                     clearHostBotWall(url);    // a clean serve clears not-yet-blocking strikes
                     mark('axios-fast', obs ? obs.kind : 'ok');
@@ -16847,7 +16672,7 @@ async function fetchUrlContentCascade(url, options = {}) {
                     return finish({
                         success: true,
                         url,
-                        content: smartTruncate(ax.content, maxLength),
+                        content: found ? found.content : smartTruncate(ax.content, maxLength),
                         title: ax.title || '',
                         links: [],
                         source: 'axios-fast',
@@ -16858,7 +16683,7 @@ async function fetchUrlContentCascade(url, options = {}) {
                     });
                 }
                 if (!(obs && (obs.kind === 'bot_challenge' || obs.kind === 'blocked' || obs.kind === 'ratelimit'))) fastProbeReachedPage = true;
-                mark('axios-fast', obs ? `${obs.kind}${obs.vendor ? '/' + obs.vendor : ''}` : (tooThin ? 'thin' : 'shell'));
+                if (!findMiss) mark('axios-fast', obs ? `${obs.kind}${obs.vendor ? '/' + obs.vendor : ''}` : (tooThin ? 'thin' : 'shell'));
                 // The browser dismisses consent overlays / age gates and renders JS
                 // shells — go straight there rather than through a stealth fetcher
                 // that will return the same wall.
@@ -16906,6 +16731,7 @@ async function fetchUrlContentCascade(url, options = {}) {
         try {
             const imp = await scraplingService.fetchImpersonated(url, {
                 timeout: Math.min(timeout, 15000), maxLength, extractLinks: !!options.includeLinks,
+                keepOwnIp: realBrowser && !tried.browser,   // the browser comes next: leave it the VPN
             });
             const impText = String(imp && imp.content || '');
             const impLen = impText.trim().length;
@@ -16922,18 +16748,24 @@ async function fetchUrlContentCascade(url, options = {}) {
                    && (imp.htmlLen > 30000 || (imp.scriptCount || 0) >= 8)
                    && (impLen / imp.htmlLen) < 0.08)
                 : false;
-            const obs = imp ? obstacleOf('impersonate', imp, impStatus || (imp.success ? 200 : 0)) : null;
+            const obs = imp ? obstacleOf('impersonate', imp, imp.success ? 200 : (impStatus || 0)) : null;
             const impThin = !impText || isContentTooThin(impText, url) || (impShell && impLen < SHELL_TEXT_FLOOR);
+            const found = find && imp && imp.success && imp.pageHtml && !impThin && !(obs && obs.escalate) ? pageContentFromHtml(imp.pageHtml, { find, maxLength, url: imp.finalUrl || url }) : null;
+            if (found && found.missed && !tried.browser && playwrightEnabled && playwrightService) {
+                findMiss = { success: true, url, content: found.content, title: imp.title || '', links: [], source: 'impersonate' };
+                mark('impersonate', 'ok (nothing matches the find term)');
+                return null;
+            }
             if (imp && imp.success && impText && !impThin && !(obs && obs.escalate)) {
                 setHostMemo(url, fastProbeReachedPage ? null : 'impersonate');   // skip axios+scrapling here next time (only when axios was blocked)
                 clearHostBotWall(url);
                 mark('impersonate', `${obs ? obs.kind : 'ok'}${imp.rotated ? '/rotated:' + imp.profile : ''}`);
-                const published = extractPublishedDate(imp.bodyHead);
+                const published = extractPublishedDate(imp.pageHtml || imp.bodyHead);
                 const pagination = paginationSvc.paginationFromHtml(imp.anchorsHtml || imp.bodyHead, imp.finalUrl || url);
                 const fileLinks = fileLinksOfHtml(imp.anchorsHtml || imp.bodyHead, imp.finalUrl || url);
                 return finish({
                     success: true, url,
-                    content: smartTruncate(impText, maxLength),
+                    content: found ? found.content : smartTruncate(impText, maxLength),
                     title: imp.title || '',
                     links: Array.isArray(imp.links) ? imp.links : [],
                     source: 'impersonate',
@@ -16951,7 +16783,7 @@ async function fetchUrlContentCascade(url, options = {}) {
         } catch (e) { mark('impersonate', 'error'); /* fall through to Scrapling → Playwright */ }
         return null;
     };
-    if (memoLayer !== 'playwright' && memoLayer !== 'scrapling') {
+    if (memoLayer !== 'playwright' && memoLayer !== 'scrapling' && !findMiss) {
         const served = await tryImpersonate();
         if (served) return served;
     }
@@ -16962,7 +16794,10 @@ async function fetchUrlContentCascade(url, options = {}) {
     // Also skipped when a cheaper layer already proved the page is a consent /
     // age-gate / JS shell the browser has to handle (forceBrowser) — the stealth
     // fetcher would return the same wall.
-    if (scraplingService && memoLayer !== 'playwright' && !(forceBrowser && memoLayer !== 'scrapling')) {
+    // With a real Chrome in the browser layer below, that one goes first (it reads
+    // more of the page); this one stays the specialist for a check that has to be
+    // clicked, and first choice only where it got through last time.
+    if (scraplingService && !findMiss && memoLayer !== 'playwright' && !(forceBrowser && memoLayer !== 'scrapling') && !(realBrowser && memoLayer !== 'scrapling')) {
         try {
             const scraplingResult = await scraplingService.fetchUrl(url, {
                 timeout,
@@ -16980,7 +16815,8 @@ async function fetchUrlContentCascade(url, options = {}) {
             // axios already proved this is an SPA shell — a still-short Scrapling
             // result means Scrapling didn't render the app either; go to Playwright.
             const stillShell = forceBrowser && (scraplingResult.content || '').length < SHELL_TEXT_FLOOR;
-            const obs = scraplingResult.success ? obstacleOf('scrapling', scraplingResult, scraplingResult.httpStatus || 200) : null;
+            const obs = scraplingResult.success ? obstacleOf('scrapling', scraplingResult, 200) : null;
+            const found = find && scraplingResult.success && scraplingResult.pageHtml ? pageContentFromHtml(scraplingResult.pageHtml, { find, maxLength, url: scraplingResult.finalUrl || url }) : null;
             if (scraplingResult.success && scraplingResult.content && !isContentTooThin(scraplingResult.content, url) && !titleShell && !stillShell && !(obs && obs.escalate)) {
                 setHostMemo(url, fastProbeReachedPage ? null : 'scrapling');   // skip the axios probe next time — only for a host that blocked it
                 clearHostBotWall(url);
@@ -16990,7 +16826,7 @@ async function fetchUrlContentCascade(url, options = {}) {
                 return finish({
                     success: true,
                     url,
-                    content: smartTruncate(scraplingResult.content, maxLength),
+                    content: found ? found.content : smartTruncate(scraplingResult.content, maxLength),
                     title: scraplingResult.title || '',
                     links: scraplingResult.links || [],
                     source: 'scrapling',
@@ -17019,12 +16855,14 @@ async function fetchUrlContentCascade(url, options = {}) {
         try {
             const s = await scraplingService.fetchUrl(url, { timeout, extractLinks: options.includeLinks || false });
             noteStatus(s.httpStatus);
-            const obs = s.success ? obstacleOf('scrapling', s, s.httpStatus || 200) : null;
+            const obs = s.success ? obstacleOf('scrapling', s, 200) : null;
             if (s.success && s.content && !isContentTooThin(s.content, url) && !contentUnusableReason(s.content) && !(obs && obs.escalate)) {
                 setHostMemo(url, 'scrapling');
                 clearHostBotWall(url);
                 mark('scrapling', obs ? obs.kind : 'ok');
-                return finish({ success: true, url, content: smartTruncate(s.content, maxLength), title: s.title || '', links: s.links || [], source: 'scrapling', ...(obs ? { obstacle: obs } : {}) });
+                const found = find && s.pageHtml ? pageContentFromHtml(s.pageHtml, { find, maxLength, url: s.finalUrl || url }) : null;
+                const published = extractPublishedDate(s.pageHtml);
+                return finish({ success: true, url, content: found ? found.content : smartTruncate(s.content, maxLength), title: s.title || '', links: s.links || [], source: 'scrapling', ...(published ? { published } : {}), ...(obs ? { obstacle: obs } : {}) });
             }
             mark('scrapling', s.success ? (obs ? obs.kind : 'thin') : String(s.error || 'fail').replace(/\s+/g, ' ').slice(0, 40));
         } catch (_) { mark('scrapling', 'error'); }
@@ -17042,8 +16880,10 @@ async function fetchUrlContentCascade(url, options = {}) {
                 timeout: Math.max(timeout, 20000), // Allow more time for JS-heavy pages
                 waitForJS: options.waitForJS !== false,
                 maxLength: options.maxLength || 6000,
-                includeLinks: options.includeLinks || false
+                includeLinks: options.includeLinks || false,
+                find,
             });
+            wall = result.wall || null;
 
             if (result.success) {
                 // Never memoize a layer on a result we would not have accepted,
@@ -17053,7 +16893,9 @@ async function fetchUrlContentCascade(url, options = {}) {
                 // read the page) and wiped the strikes that would have flagged the
                 // wall — so the failure re-fed itself on every later run.
                 const unusable = contentUnusableReason(result.content || '');
-                const obs = obstacleOf('playwright', result, result.httpStatus || 200);
+                // The browser layer judged the status itself: a page that came with a
+                // 403 and its full content is the page.
+                const obs = obstacleOf('playwright', result, 200);
                 if (unusable || (obs && (obs.kind === 'bot_challenge' || obs.kind === 'blocked'))) {
                     console.log(`[fetchUrlContent] Playwright returned no usable content for ${url} — ${unusable || obs.kind}`);
                     setHostMemo(url, null);          // re-probe the cheap layer next time
@@ -17070,6 +16912,7 @@ async function fetchUrlContentCascade(url, options = {}) {
                     // browser), give it its turn before giving up.
                     if (!tried.impersonate) { const served = await tryImpersonate(); if (served) return served; }
                     { const served = await tryStealthAfterBlock(); if (served) return served; }
+                    if (findMiss) return finish(findMiss);
                     if (best) return finish(best);
                     return finish({ ...result, success: false, error: obs ? obs.kind : 'no_usable_content', source: 'playwright', ...(unusable ? { contentUnusable: unusable } : {}), ...(obs ? { obstacle: obs, message: obs.hint } : {}) });
                 }
@@ -17096,6 +16939,7 @@ async function fetchUrlContentCascade(url, options = {}) {
         }
         mark('playwright', pwFailed.replace(/^HTTP /, 'HTTP ').slice(0, 40));
         { const m = /^HTTP (404|410)\b/.exec(pwFailed); if (m) noteStatus(parseInt(m[1], 10)); }
+        if (findMiss) return finish(findMiss);
         if (notFound) { setHostMemo(url, null); return notFoundResult(); }
         console.log(`Playwright fetch failed for ${url} (${pwFailed}), trying ${tried.impersonate ? 'axios' : 'impersonate'} fallback`);
         // A memoized-browser host that now fails in the browser must not skip
@@ -17104,16 +16948,28 @@ async function fetchUrlContentCascade(url, options = {}) {
         // that serves this host.
         setHostMemo(url, null);
         if (!tried.impersonate) { const served = await tryImpersonate(); if (served) return served; }
-        if (/^HTTP (?:401|403|429|503)\b/.test(pwFailed)) {
+        // Google Chrome has waited for the check, ticked its box and tried the
+        // other routes: the stealth fetcher would start the same browser again
+        // and be refused the same way (up to 40 s more).
+        const refused = realBrowser && (wall && wall.kind !== 'error');
+        if (!refused && (wall || /^HTTP (?:401|403|429|503)\b/.test(pwFailed))) {
             const served = await tryStealthAfterBlock();
             if (served) return served;
             if (notFound) return notFoundResult();
         }
         if (best) return finish(best);
-        return finish(await axiosLastResort(url, timeout));
+        if (refused) {
+            const host = hostKey(url);
+            const status = parseInt((pwFailed.match(/^HTTP (\d{3})/) || [])[1], 10) || 403;
+            noteHostBotWall(url, `browser: ${wall.kind}`, { status, waf: wall.vendor || null });
+            return finish({ success: false, url, error: 'bot_protected', wall, message: botDirective(host, status === 429 && !wall.vendor ? 'ratelimit' : 'wall', wall.vendor || null, 0) });
+        }
+        const last = await axiosLastResort(url, timeout);
+        return finish(wall && !last.success ? { ...last, wall } : last);
     }
 
     // Fallback to axios
+    if (findMiss) return finish(findMiss);
     if (best) return finish(best);
     if (notFound) return notFoundResult();
     return finish(await axiosLastResort(url, timeout));
@@ -18384,7 +18240,7 @@ const workClaims = require('./services/workClaims');
 // for WEB_STRAGGLER_GRACE_MS and this read has run WEB_STRAGGLER_MS, the round
 // goes on without it; the load keeps running and a second read of the same url
 // returns it. Only in rounds with 2+ calls. WEB_STRAGGLER=0 disables.
-const WEB_STRAGGLER_MS = Math.max(3000, parseInt(process.env.WEB_STRAGGLER_MS || '8000', 10) || 8000);
+const WEB_STRAGGLER_MS = Math.max(3000, parseInt(process.env.WEB_STRAGGLER_MS || '13000', 10) || 13000);
 const WEB_STRAGGLER_GRACE_MS = Math.max(500, parseInt(process.env.WEB_STRAGGLER_GRACE_MS || '2000', 10) || 2000);
 function webStragglerRace(ctx, p, url, key) {
     const st = ctx && ctx._roundState;
@@ -18410,6 +18266,7 @@ function webStragglerRace(ctx, p, url, key) {
     });
 }
 const LEAN_READ_CHARS = Math.max(4000, parseInt(process.env.LEAN_READ_CHARS || '10000', 10) || 10000);
+const SEARCH_READS_MS = Math.max(4000, parseInt(process.env.SEARCH_READS_MS || '15000', 10) || 15000);
 const LEAN_SEARCH_READ_MS = Math.max(500, parseInt(process.env.LEAN_SEARCH_READ_MS || '3500', 10) || 3500);
 const LEAN_SEARCH_READS = Math.max(0, Math.min(3, parseInt(process.env.LEAN_SEARCH_READS ?? '2', 10) || 0));
 function instanceHasNoPromptCache(inst) {
@@ -37360,9 +37217,9 @@ app.use((req, res) => {
                 ? Math.max(15000, Math.min(60000, Math.round(ctx.resultBudgetChars * 0.9))) : 15000;
             const maxLength = Math.min(100_000, Math.max(100, parseInt(args?.maxLength || budget, 10)));
             try {
-                const result = await fetchUrlContent(url, { timeout: 20_000, maxLength, waitForJS: true });
+                const result = await fetchUrlContent(url, { timeout: 20_000, maxLength, waitForJS: true, ...(args?.find ? { find: String(args.find).slice(0, 200) } : {}) });
                 if (!result.success) {
-                    return { url, success: false, error: result.error || 'fetch failed', ...(result.message ? { message: result.message } : {}), ...(result.tried ? { tried: result.tried } : {}), ...(result.obstacle ? { obstacle: publicObstacle(result.obstacle), hint: result.obstacle.hint } : {}) };
+                    return { url, success: false, error: result.error || 'fetch failed', ...(result.wall ? { wall: { kind: result.wall.kind, vendor: result.wall.vendor } } : {}), ...(result.message ? { message: result.message } : {}), ...(result.tried ? { tried: result.tried } : {}), ...(result.obstacle ? { obstacle: publicObstacle(result.obstacle), hint: result.obstacle.hint } : {}) };
                 }
                 const content = (result.content || '').slice(0, maxLength);
                 const title = result.title || '';
@@ -37566,9 +37423,13 @@ app.use((req, res) => {
                 a.url = reusedUrl = ctx._webLastPageUrl;
             }
             if (a.url && typeof a.url === 'string' && (hasActions || !a.query)) ctx._webLastPageUrl = a.url;
+            // The installed Google Chrome is the stealthiest reader there is, and
+            // quicker than starting the separate stealth browser.
+            if (a.mode === 'stealth' && playwrightService && playwrightService.realBrowserReady && playwrightService.realBrowserReady()) a.mode = 'browser';
             const mode = (hasActions && a.url && a.mode !== 'crawl' && a.mode !== 'search') ? 'interact' : (a.mode || 'auto');
             const hasUrl = !!(a.url || (Array.isArray(a.urls) && a.urls.length));
-            const wantSearch = mode === 'search' || (mode === 'auto' && a.query && !hasUrl);
+            // A query without an address is a search, whatever mode came with it.
+            const wantSearch = mode === 'search' || (a.query && !hasUrl);
             // A page the browser agent already read this turn: hand back its
             // report rather than fetching the page again.
             if (!hasActions && hasUrl && !wantSearch && ctx._browserAgentReads && ctx._browserAgentReads.size) {
@@ -37728,9 +37589,12 @@ app.use((req, res) => {
                     // replaced by the next unread result.
                     const BLOCKED_NOTE = 'this site refuses automated reads right now; use this excerpt or another result';
                     // An automatic read never holds the search back for long.
+                    // One that was asked for gets longer, but a page that hangs does
+                    // not hold back the search and the other pages either.
+                    const readsUntil = Date.now() + SEARCH_READS_MS;
                     const readTop = (r) => (autoRead
                         ? Promise.race([run('fetch_url', { url: r.url, maxLength: 12000 }).catch(() => null), new Promise(resolve => setTimeout(() => resolve(null), LEAN_SEARCH_READ_MS))])
-                        : run('fetch_url', { url: r.url, maxLength: 2500 }).catch(() => null));
+                        : Promise.race([run('fetch_url', { url: r.url, maxLength: 2500 }).catch(() => null), new Promise(resolve => setTimeout(() => { r.note = 'this page was still loading; read its url if you need it'; resolve(null); }, Math.max(3000, readsUntil - Date.now())))]).then((x) => { if (x) delete r.note; return x; }));
                     copied.forEach(r => { if (r && r.url && hostBlockReason(r.url)) r.blocked = BLOCKED_NOTE; });
                     const readable = fresh.filter(r => !r.blocked);
                     const top = readable.slice(0, readN);   // every result already read → nothing to fetch
@@ -37778,8 +37642,12 @@ app.use((req, res) => {
             const findTerm = a.find ? String(a.find).trim().slice(0, 200) : '';
             const readOnce = (url) => {
                 if (isBinaryDocUrl(url)) return run('fetch_url', { url, maxLength: a.maxLength });
-                // find / links: the real browser's extractor is the one that
-                // renders link lists (budgeted, filterable — see extractContent).
+                // find: the normal cascade, which hands the page to the browser
+                // itself when the plain page has no match (it used to start the
+                // browser for every find, 10 s for a page that reads in one).
+                if (findTerm && mode !== 'browser' && mode !== 'stealth') return run('fetch_url', { url, maxLength: a.maxLength || 15000, find: findTerm });
+                // links: the browser's extractor renders link lists (budgeted,
+                // filterable — see extractContent).
                 if (findTerm) return run('playwright_fetch', { url, maxLength: a.maxLength || 15000, timeout: a.timeout, waitForJS: true, includeLinks: true, linkFilter: findTerm, find: findTerm });
                 if (mode === 'stealth') return run('scrapling_fetch', { url, maxLength: a.maxLength, timeout: a.timeout });
                 if (mode === 'browser' || want === 'images') return run('playwright_fetch', { url, maxLength: a.maxLength, timeout: a.timeout, waitForJS: true });
@@ -37810,13 +37678,18 @@ app.use((req, res) => {
                 const k = r.obstacle && r.obstacle.kind;
                 return !!(k && ARCHIVE_KINDS.has(k) && (r.success === false || r.obstacle.action === 'switch_source'));
             };
-            // A page every automated layer was refused on goes to the browser
-            // agent first: a model driving a real browser can accept a prompt,
-            // wait out a check or reload, and the user watches it on this
-            // chip. Bot walls only (a paywall or login stays shut for it too),
-            // once per host per turn, never inside a background job.
+            // A page every automated layer was refused on can go to the browser
+            // agent: it can press a button or hold it down, and the user watches
+            // it on this chip. Once per host per turn, never inside a background
+            // job. The readers open pages in the same Google Chrome the agent
+            // uses, on every network route, so an outright refusal or a picture
+            // puzzle would only be repeated: 3 of the 4 agent runs of one turn
+            // ended "BLOCKED" after 12-56 s each (2026-12-24). It gets a page
+            // only for the one check it can answer and they cannot: a button to
+            // press and hold (they tick a Cloudflare box on their own).
             const agentWorthIt = (r) => {
                 if (!r || r.success !== false) return false;
+                if (playwrightService && playwrightService.realBrowserReady && playwrightService.realBrowserReady()) return !!(r.wall && r.wall.kind === 'check' && r.wall.vendor === 'perimeterx');
                 const k = r.obstacle && r.obstacle.kind;
                 if (k === 'login' || k === 'paywall' || k === 'geo' || k === 'ratelimit') return false;
                 return r.error === 'bot_protected' || /^HTTP (?:401|403|503)\b/.test(String(r.error || '')) || k === 'bot_challenge' || k === 'blocked';
@@ -37884,6 +37757,7 @@ app.use((req, res) => {
                 if (!rec || rec.source !== 'search-index' || !Array.isArray(rec.alternatives)) return rec;
                 if (rec.alternatives.some(x => x.read)) return rec;
                 if (process.env.WEB_BLOCKED_BROWSER_AGENT === '0' || !ctx || (ctx.delegateDepth || 0) > 0 || !browserAgentSvc || !browserAgentSvc.available()) return rec;
+                if (playwrightService && playwrightService.realBrowserReady && playwrightService.realBrowserReady()) return rec;   // those reads used the same browser
                 const tool = tools.toolRegistry.get('browser_agent');
                 if (!tool) return rec;
                 let blockedHost = '';
@@ -40687,7 +40561,7 @@ app.use((req, res) => {
                     timeout, waitForJS, includeLinks, maxLength, linkFilter, find,
                 });
                 if (result?.success && looksLikeChallenge(`${result.title || ''}\n${result.content || ''}`, { strongOnly: true })) noteHostBotWall(url, 'playwright-challenge');
-                const ob = result?.success ? detectBotChallenge({ title: result.title, content: result.content, layer: 'playwright', url, status: result.httpStatus || 0 }) : null;
+                const ob = result?.success ? detectBotChallenge({ title: result.title, content: result.content, layer: 'playwright', url, status: result.servedWithStatus ? 200 : (result.httpStatus || 0) }) : null;
                 const hint = result?.success ? (ob ? ob.hint : productPageHint(result.content)) : null;
                 return { ...result, engine: 'playwright', ...(ob ? { obstacle: ob.obstacle } : {}), ...(hint ? { hint } : {}) };
             } catch (e) {

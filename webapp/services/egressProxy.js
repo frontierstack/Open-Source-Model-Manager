@@ -253,6 +253,13 @@ function issueGrant({ allowlist, toolName, userId, ttlMs = DEFAULT_TTL_MS }) {
     return token;
 }
 
+// A site's check server goes the way of the page it belongs to: in a browser
+// agent's run that is the site opened last (see webRoute.planFor).
+function pageOfGrant(grant, host) {
+    if (!require('./webRoute').CHECK_HOST_RE.test(host)) { grant.page = { host, at: Date.now() }; return ''; }
+    return grant.page && Date.now() - grant.page.at < 30000 ? grant.page.host : '';
+}
+
 /** What has moved through the proxy for this grant: { bytesIn, bytesOut, lastDataAt, streams } or null. */
 function grantActivity(token) {
     const g = grants.get(token);
@@ -556,7 +563,7 @@ async function onConnect(req, clientSocket, head) {
     // Tor first / this host's IP as fallback (services/webRoute.js).
     let upstream, usedRoute = 'direct';
     try {
-        ({ socket: upstream, route: usedRoute } = await require('./webRoute').connect(hostname, port, { via: 'egress', addressGuard: addressAllowed }));
+        ({ socket: upstream, route: usedRoute } = await require('./webRoute').connect(hostname, port, { via: 'egress', addressGuard: addressAllowed, page: pageOfGrant(check.grant, hostname) }));
     } catch (err) {
         try { clientSocket.write(`HTTP/1.1 502 Bad Gateway\r\n\r\n${err.message}`); } catch (_) {}
         clientSocket.destroy();

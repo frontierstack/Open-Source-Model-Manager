@@ -289,7 +289,12 @@ def stealth_args(chrome, headed=False):
 
 
 def find_chrome():
+    """The installed Google Chrome when the image has it: Playwright's Chromium
+    is a test build a version ahead of every real Chrome, and Yellow Pages,
+    Zillow and others refuse it on sight."""
     import glob
+    if os.environ.get('REAL_BROWSER') != '0' and os.path.exists('/opt/google/chrome/chrome'):
+        return '/opt/google/chrome/chrome'
     for pat in ('/root/.cache/ms-playwright/chromium-*/chrome-linux*/chrome',
                 '/usr/src/app/.playwright/chromium-*/chrome-linux*/chrome'):
         hits = sorted(glob.glob(pat), key=lambda p: int(re.search(r'chromium-(\d+)', p).group(1)), reverse=True)

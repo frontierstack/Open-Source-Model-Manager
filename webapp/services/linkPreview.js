@@ -107,7 +107,7 @@ async function render(url) {
     if (await failedRecently(url)) return null;
     await fsp.mkdir(DIR, { recursive: true });
     const t0 = Date.now();
-    const shot = await deps.playwrightService.capturePage(url, { timeout: 20000 });
+    const shot = await deps.playwrightService.capturePage(url, { timeout: 20000, light: true });
     if (!shot || !shot.success || !shot.buffer) {
         await fsp.writeFile(failOf(url), String((shot && shot.error) || 'failed')).catch(() => {});
         console.log(`[linkPreview] ${url.slice(0, 100)} failed in ${Date.now() - t0}ms: ${String(shot && shot.error || '').slice(0, 100)}`);

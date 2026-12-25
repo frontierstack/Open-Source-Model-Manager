@@ -103,17 +103,20 @@ HEADER_KEEP = ('server', 'cf-ray', 'cf-mitigated', 'cf-cache-status', 'x-datadom
 # seen here is reported so the proxy switches that site to its next route.
 ROUTE_MAX_REROUTES = 2
 ROUTE_PROXY = os.environ.get('WEB_ROUTE_PROXY') or ''
+# Set by scraplingService.js when Google Chrome and the virtual screen are there.
+REAL_CHROME = os.environ.get('WEB_REAL_CHROME') == '1' and bool(os.environ.get('DISPLAY'))
 
 
-def _route_note_blocked(url, reason):
+def _route_note_blocked(url, reason, keep_own_ip=False):
     """Tell the route proxy that `url`'s site refused us. True when that changed
     its route (e.g. it was going over Tor and now goes over the VPN or direct),
-    i.e. worth a retry."""
+    i.e. worth a retry. `keep_own_ip`: a browser follows, so this reader may not
+    use up the last private route (see webRoute.lastPrivateRoute)."""
     if not ROUTE_PROXY:
         return False
     try:
         import urllib.request
-        q = urllib.parse.urlencode({'url': url, 'reason': reason})
+        q = urllib.parse.urlencode({'url': url, 'reason': reason, **({'keepOwnIp': '1'} if keep_own_ip else {})})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(ROUTE_PROXY.rstrip('/') + '/__route/blocked?' + q, timeout=3) as r:
             return bool(json.loads(r.read().decode() or '{}').get('changed'))
@@ -227,7 +230,24 @@ def _content_type_is_html(ct):
 _impersonate_ok = None
 
 
-def _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body=False):
+# Wording of a refusal or a check, for telling a wall from a page.
+WALL_TEXT_RE = re.compile(
+    r"just a moment|checking your browser|performing security verification|verify(?:ing)? (?:that )?you are (?:not a |a )?(?:human|robot|bot)|"
+    r"access (?:is |was )?denied|you have been blocked|request (?:was )?blocked|unusual traffic|prove your humanity|press (?:&|and) hold|"
+    r"enable javascript and cookies|attention required|are you a robot|automated (?:bot )?(?:activity|access|requests?)|captcha-delivery", re.I)
+PAGE_HTML_CAP = 4000000
+
+
+def _is_real_page(status, title, text):
+    """Some sites answer 403 (or 429/503) and still send the whole page. The
+    content decides, not the number: openingtimes.co serves every page that way."""
+    if status not in (401, 403, 406, 429, 503):
+        return False
+    t = (text or '').strip()
+    return len(t) >= 1200 and not WALL_TEXT_RE.search((title or '') + '\n' + t[:3000])
+
+
+def _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body=False, page_html=False):
     """One impersonated GET with profile `prof`. Returns (res, refused) where
     refused is True on a bot-status/challenge (caller may rotate fingerprint)."""
     res = {'success': False, 'url': url, 'finalUrl': url, 'layer': 'impersonate', 'profile': prof,
@@ -261,18 +281,25 @@ def _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_b
         res['contentType'] = ct
         return res, False
     res['title'] = _title_of(page)
-    if status is not None and status >= 400:
-        res['error'] = f'HTTP {status}'
+    if page_html:
+        res['html'] = raw[:PAGE_HTML_CAP]
+    whole = ''
+    if status in (401, 403, 406, 429, 503):
         try:
-            res['content'] = (page.get_all_text(separator='\n', strip=True) or '')[:4000]
+            whole = page.get_all_text(separator='\n', strip=True) or ''
         except Exception:
-            pass
+            whole = ''
+    if status is not None and status >= 400 and not _is_real_page(status, res['title'], whole):
+        res['error'] = f'HTTP {status}'
+        res['content'] = whole[:4000]
         # A bot-status is worth rotating the fingerprint for; a 404/410/5xx is the
         # host's real answer and rotating just repeats it.
         return res, status in (401, 403, 406, 429)
     text = extract_main_content(page) or ''
     # A 200 that is really a challenge interstitial (body markers) — rotate too.
-    if BLOCK_RE.search((res['title'] + '\n' + raw[:8000])):
+    # Cloudflare puts its challenge-platform script into ordinary pages as well,
+    # so the markup only counts when there is no page text next to it.
+    if BLOCK_RE.search(res['title'] + '\n' + text[:3000]) or (len(text.strip()) < 1200 and BLOCK_RE.search(raw[:8000])):
         res['error'] = 'challenge interstitial'
         res['content'] = text[:4000]
         return res, True
@@ -283,7 +310,7 @@ def _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_b
     return res, False
 
 
-def fetch_impersonate(url, timeout_ms=12000, extract_links=False, profile=None, max_length=50000, raw_body=False):
+def fetch_impersonate(url, timeout_ms=12000, extract_links=False, profile=None, max_length=50000, raw_body=False, page_html=False, keep_own_ip=False):
     """Impersonated HTTP fetch with FINGERPRINT ROTATION. Many hosts keep
     per-JA3/HTTP2-fingerprint reputations — measured: indeed & reddit 403 the
     chrome fingerprint but 200 the safari/firefox one, so a rotation reads them
@@ -297,11 +324,11 @@ def fetch_impersonate(url, timeout_ms=12000, extract_links=False, profile=None, 
     rerouted = 0
     for i, prof in enumerate(order[:3]):
         try:
-            res, refused = _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body)
-            while refused and rerouted < ROUTE_MAX_REROUTES and _route_note_blocked(url, res.get('error') or 'blocked'):
+            res, refused = _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body, page_html)
+            while refused and rerouted < ROUTE_MAX_REROUTES and _route_note_blocked(url, res.get('error') or 'blocked', keep_own_ip):
                 # The site refused this route: same fingerprint again on the next one.
                 rerouted += 1
-                res, refused = _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body)
+                res, refused = _attempt_impersonate(url, prof, timeout_ms, extract_links, max_length, raw_body, page_html)
                 res['rerouted'] = True
             _impersonate_ok = True
             last = res
@@ -379,17 +406,35 @@ class StealthWorker(threading.Thread):
         from scrapling.fetchers import StealthySession
         opts = {'headless': True, 'disable_resources': False, 'timeout': timeout_ms,
                 'block_ads': True, 'solve_cloudflare': True, 'retries': 1}
-        if SSL_BYPASS_ENABLED:
-            opts['additional_args'] = {'ignore_https_errors': True}
+        if REAL_CHROME:
+            # The installed Google Chrome in a normal window on the server's
+            # virtual screen (services/virtualDisplay.js) instead of a headless
+            # test build. Measured 2026-12-24: a Cloudflare checkbox page the
+            # headless build failed on for 41 s passed in 16 s, on two routes.
+            opts.update(headless=False, real_chrome=True, locale='en-US')
+        # Read-only visits: a broken certificate must not hide a page (the other
+        # readers work the same way).
+        opts['additional_args'] = {'ignore_https_errors': True}
+        flags = ['--ignore-certificate-errors'] if REAL_CHROME else []
         if ROUTE_PROXY:
             opts['proxy'] = ROUTE_PROXY
             # WebRTC may only use the proxy (direct UDP would show the real IP).
-            opts['extra_flags'] = ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
-                                   '--webrtc-ip-handling-policy=disable_non_proxied_udp']
-        s = StealthySession(**opts)
+            flags += ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+                      '--webrtc-ip-handling-policy=disable_non_proxied_udp']
+        if flags:
+            opts['extra_flags'] = flags
         with _open_lock:
             before = set(_children().get(os.getpid(), []))
-            s.__enter__()
+            try:
+                s = StealthySession(**opts)
+                s.__enter__()
+            except Exception as e:
+                if not opts.get('real_chrome'):
+                    raise
+                log(f'stealth worker {self.idx}: Google Chrome did not start ({str(e)[:160]}); using the bundled browser')
+                opts.update(headless=True, real_chrome=False)
+                s = StealthySession(**opts)
+                s.__enter__()
             self.driver_pids = [p for p in _children().get(os.getpid(), []) if p not in before]
         self.session = s
         self.uses = 0
@@ -473,16 +518,22 @@ class StealthWorker(threading.Thread):
         res.update(_html_stats(raw))
         res['anchorsHtml'] = _anchors_html(raw)
         res['title'] = _title_of(page)
-        blocked = (status in (401, 403, 406, 429, 503)) or bool(BLOCK_RE.search(res['title'] + '\n' + raw[:8000]))
+        if job.get('pageHtml'):
+            res['html'] = raw[:PAGE_HTML_CAP]
+        whole = ''
+        try:
+            whole = page.get_all_text(separator='\n', strip=True) or ''
+        except Exception:
+            whole = ''
+        real = _is_real_page(status, res['title'], whole)
+        blocked = not real and ((status in (401, 403, 406, 429, 503)) or bool(BLOCK_RE.search(res['title'] + '\n' + whole[:3000]))
+                                or (len(whole) < 1200 and bool(BLOCK_RE.search(raw[:8000]))))
         if blocked and int(job.get('_rerouted') or 0) < ROUTE_MAX_REROUTES and _route_note_blocked(url, f'HTTP {status}' if status and status >= 400 else 'challenge page'):
             # The site refused this route: read it again on the next one.
             return self._fetch({**job, '_rerouted': int(job.get('_rerouted') or 0) + 1})
-        if status is not None and status >= 400:
+        if status is not None and status >= 400 and not real:
             res['error'] = f'HTTP {status}'
-            try:
-                res['content'] = (page.get_all_text(separator='\n', strip=True) or '')[:4000]
-            except Exception:
-                pass
+            res['content'] = whole[:4000]
             res['ms'] = int((time.time() - t0) * 1000)
             return res
         text = extract_main_content(page) or ''
@@ -496,6 +547,8 @@ class StealthWorker(threading.Thread):
                 text2 = extract_main_content(page2) or ''
                 if len(text2) > len(text):
                     text, page = text2, page2
+                    if job.get('pageHtml'):
+                        res['html'] = _body_text(page)[:PAGE_HTML_CAP]
                     res['title'] = _title_of(page) or res['title']
                     res['bodyHead'] = _body_text(page)[:6000]
             except Exception:
@@ -534,11 +587,11 @@ def _watch_stealth_workers():
                 w.job_since = time.time() - 30       # look again in a while if that did not help
 
 
-def fetch_stealth(url, timeout_ms=20000, extract_links=False, max_length=50000, network_idle=False):
+def fetch_stealth(url, timeout_ms=20000, extract_links=False, max_length=50000, network_idle=False, page_html=False):
     if not _stealth_workers:
         return {'success': False, 'url': url, 'layer': 'stealth', 'error': 'stealth workers disabled'}
     job = {'url': url, 'timeout': timeout_ms, 'extractLinks': extract_links, 'maxLength': max_length,
-           'networkIdle': network_idle, 'done': threading.Event(), 'result': None}
+           'networkIdle': network_idle, 'pageHtml': page_html, 'done': threading.Event(), 'result': None}
     _stealth_jobs.put(job)
     # Queue wait + fetch: bound at timeout + browser (re)launch headroom.
     if not job['done'].wait(timeout=(timeout_ms / 1000) + 45):
@@ -1050,9 +1103,9 @@ class Handler(BaseHTTPRequestHandler):
                 links = bool(body.get('extractLinks'))
                 max_len = int(body.get('maxLength') or 50000)
                 if layer == 'stealth':
-                    res = fetch_stealth(url, timeout, links, max_len, bool(body.get('networkIdle')))
+                    res = fetch_stealth(url, timeout, links, max_len, bool(body.get('networkIdle')), bool(body.get('pageHtml')))
                 else:
-                    res = fetch_impersonate(url, timeout, links, body.get('impersonate'), max_len, bool(body.get('rawBody')))
+                    res = fetch_impersonate(url, timeout, links, body.get('impersonate'), max_len, bool(body.get('rawBody')), bool(body.get('pageHtml')), bool(body.get('keepOwnIp')))
                 res['ok'] = True
                 return self._send(200, res)
             if self.path.startswith('/search'):
