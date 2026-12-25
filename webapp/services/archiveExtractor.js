@@ -306,6 +306,19 @@ async function rpm2cpioStep(file, dir, { timeout, maxBytes }) {
     } finally { await rmrf(payload); }
 }
 
+/** Whether bytes begin with a tar header: the "ustar" marker, or none at all
+ *  (the old v7 format, which automake still uses by default, so most GNU source
+ *  packages) but a header checksum that adds up. */
+function isTarHead(head) {
+    if (head.length < 512) return head.length >= 262 && head.subarray(257, 262).toString('latin1') === 'ustar';
+    if (head.subarray(257, 262).toString('latin1') === 'ustar') return true;
+    const stored = parseInt(head.subarray(148, 156).toString('latin1').replace(/[\0 ]+$/, '').trim(), 8);
+    if (!head[0] || !(stored > 0)) return false;
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : head[i];
+    return sum === stored;
+}
+
 // gzip outer magic says nothing about what's inside (.tar.gz vs a single
 // gzipped file). Decompress just the head — Z_SYNC_FLUSH tolerates the
 // truncated stream — and check for the tar "ustar" magic at offset 257.
@@ -317,8 +330,7 @@ function sniffGzipInner(buf) {
             buf.length > 65536 ? buf.subarray(0, 65536) : buf,
             { finishFlush: zlib.constants.Z_SYNC_FLUSH },
         );
-        if (head.length >= 263 && head.subarray(257, 262).toString('ascii') === 'ustar') return 'tar.gz';
-        return 'gz';
+        return isTarHead(head) ? 'tar.gz' : 'gz';
     } catch (_) { return null; }
 }
 
@@ -524,9 +536,7 @@ function sniffClassic(buf) {
     if (buf[0] === 0x42 && buf[1] === 0x5A && buf[2] === 0x68) return 'tar.bz2';
     // xz: FD 37 7A 58 5A 00 — same ambiguity, same fallback.
     if (buf.slice(0, 6).equals(Buffer.from([0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]))) return 'tar.xz';
-    // tar: "ustar" at offset 257 (POSIX), or just a valid-looking tar
-    // header — skip; we only hit this path when the extension also fails
-    if (buf.length >= 263 && buf.slice(257, 262).toString('ascii') === 'ustar') return 'tar';
+    if (isTarHead(buf)) return 'tar';
     return null;
 }
 
@@ -1026,11 +1036,11 @@ async function extractArchive(buffer, filename, opts = {}) {
                     // .xz/.zst whose outer magic couldn't be peeked, an
                     // initramfs .cpio.gz) — unpack it instead of returning one
                     // opaque entry. Anything else stays a single file.
-                    const innerHead = Buffer.alloc(263);
+                    const innerHead = Buffer.alloc(512);
                     const fd = await fs.promises.open(stripped, 'r');
-                    try { await fd.read(innerHead, 0, 263, 0); } finally { await fd.close(); }
+                    try { await fd.read(innerHead, 0, 512, 0); } finally { await fd.close(); }
                     const inner = sniffStrong(innerHead);
-                    if (innerHead.subarray(257, 262).toString('ascii') === 'ustar') {
+                    if (isTarHead(innerHead)) {
                         await execExtractor('tar', ['-xf', stripped, '-C', extractDir], extractDir, { timeout: execTimeout });
                         attempt.inner = 'tar';
                     } else if (inner === 'cpio' && (hasBin('bsdtar') || hasBin('cpio'))) {
