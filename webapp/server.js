@@ -405,6 +405,7 @@ const ggufInspect = require('./services/ggufInspect');
 const chatScope = require('./services/chatScope');
 const { listToStore } = require('./services/chatHistory');
 const steering = require('./services/steering');
+const stoppedReply = require('./services/stoppedReply');
 const ownToolsSvc = require('./services/ownTools');
 let ownTools = null;   // create_tool / update_tool, set where the native tools are registered
 const ngramOffload = require('./services/ngramOffload');
@@ -814,7 +815,8 @@ function turnStreamingJobs(req) {
     return {
         get: own,
         set: (id, job) => { req._streamingJob = job; activeStreamingJobs.set(id, job); },
-        delete: (id) => (own(id) ? activeStreamingJobs.delete(id) : false),
+        // A stopped job stays until the stop route has stored the reply.
+        delete: (id) => (own(id) && !own(id).stopping ? activeStreamingJobs.delete(id) : false),
     };
 }
 
@@ -19343,7 +19345,28 @@ app.get('/api/conversations/:id/streaming', requireAuth, async (req, res) => {
     }
 });
 
-// Cancel an active streaming job for a conversation
+// Ends a running reply and stores what there is of it. Resolves to whether
+// anything was stored.
+async function stopAndStore(id, job) {
+    const message = stoppedReply.build(job);
+    if (job.abortController) job.abortController.abort();
+    if (!message) return false;
+    try {
+        await job.storingPart; // a part of this reply that is being stored (steering)
+        const messages = await loadConversationMessages(job.userId, id);
+        messages.push(message);
+        await saveConversationMessages(job.userId, id, messages, { memoryUserId: job.memoryUserId || job.userId, turn: job });
+        if (job.rememberWork) job.rememberWork();
+        console.log(`[Chat Stream] Stopped the reply in ${id}: kept ${message.content.length} chars and ${(message.toolCalls || []).length} tool call(s)`);
+        return true;
+    } catch (e) {
+        console.error('[Chat Stream] Storing the stopped reply failed:', e);
+        return false;
+    }
+}
+
+// Stop the running reply of a conversation. `saved` says whether the reply so
+// far is in the stored chat; a page saves its own copy only when it is not.
 app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => {
     try {
         const { id } = req.params;
@@ -19352,37 +19375,20 @@ app.delete('/api/conversations/:id/streaming', requireAuth, async (req, res) => 
         if (!job || !mayAccessStreamingJob(req, job)) {
             return res.json({ cancelled: false, reason: 'No active stream found' });
         }
-
-        // Abort the underlying model request
-        if (job.abortController) {
-            job.abortController.abort();
+        if (job.finishing) {
+            // Written to the end already; it is being stored as a whole.
+            for (let i = 0; i < 50 && activeStreamingJobs.get(id) === job; i++) await new Promise(ok => setTimeout(ok, 100));
+            return res.json({ cancelled: false, reason: 'The reply was already finished' });
         }
 
-        // Save partial response if there is content
-        if (job.content) {
-            try {
-                const conversationMsgs = await loadConversationMessages(job.userId, id);
-                const assistantMessage = {
-                    id: crypto.randomUUID(),
-                    role: 'assistant',
-                    content: job.content,
-                    reasoning: job.reasoning || undefined,
-                    timestamp: new Date().toISOString(),
-                    responseTime: Date.now() - job.startTime,
-                    stoppedByUser: true
-                };
-                conversationMsgs.push(assistantMessage);
-                await saveConversationMessages(job.userId, id, conversationMsgs, { memoryUserId: job.memoryUserId || job.userId, turn: job });
-                console.log(`[Chat Stream] Cancelled stream for conversation ${id}, partial response saved (${job.content.length} chars)`);
-            } catch (saveErr) {
-                console.error(`[Chat Stream] Failed to save partial response on cancel:`, saveErr);
-            }
-        }
+        // Pressed twice, or on two devices: the reply is stored once.
+        job.stopping = job.stopping || stopAndStore(id, job);
+        const saved = await job.stopping;
 
         // Clean up the job (a new turn may have started during the save above)
         if (activeStreamingJobs.get(id) === job) activeStreamingJobs.delete(id);
 
-        res.json({ cancelled: true, hadContent: !!job.content });
+        res.json({ cancelled: true, saved, hadContent: saved });
     } catch (error) {
         console.error('Error cancelling stream:', error);
         res.status(500).json({ error: 'Failed to cancel stream' });
@@ -21923,6 +21929,7 @@ async function imageChatTurn(req, res, modelName) {
         // Stopped turns are left as they are; everything else is saved here, so
         // it is there whether or not the page is still open.
         if (savedIn && said && !ac.signal.aborted) {
+            job.finishing = true;
             try {
                 const msgs = await loadConversationMessages(ownerId, savedIn);
                 msgs.push({
@@ -24667,7 +24674,8 @@ const chatStreamHandlerInner = async (req, res) => {
         // (GET /streaming) can hand them to a refreshed client mid-turn.
         if (streamingConversationId) {
             const job = activeStreamingJobs.get(streamingConversationId);
-            if (job) { job.toolChips = persistedToolChips; job.runningToolCalls = new Map(); }
+            // The functions are for a stop (services/stoppedReply.js).
+            if (job) Object.assign(job, { toolChips: persistedToolChips, runningToolCalls: new Map(), decorateChips, replyFacts, rememberWork });
         }
         const noteRunningToolCall = (call, policy) => {
             if (!streamingConversationId || !call) return;
@@ -27536,6 +27544,15 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 } catch (_) { clientConnected = false; }
                             }
                         }
+                        // The end of a step was held back until here: a page that
+                        // follows the reply, or a stop, reads it from the job.
+                        {
+                            const job = streamingConversationId && activeStreamingJobs.get(streamingConversationId);
+                            if (job) {
+                                job.content = holdClientContent && heldJobContent != null ? heldJobContent : fullResponse;
+                                job.reasoning = fullReasoning;
+                            }
+                        }
                         settle(true, lastFinishReason);
                     });
 
@@ -28033,12 +28050,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     content: text.trim() ? text : '',
                     reasoning: fullReasoning || undefined,
                     timestamp: new Date(now).toISOString(),
-                    responseTime: now - partStartedAt,
-                    tokenCount: completionTokens || undefined,
+                    ...replyFacts(now),
                     toolCalls: done.length ? done : undefined,
-                    reasoningEffort: effortActive ? effortDirectives.effort : undefined,
-                    answeredBy: pairedTurn ? targetModel : undefined,
-                    assistedBy: (handoff.engaged && handoff.primary) ? handoff.primary : undefined,
                     backgroundCompleted: !clientConnected,
                     // The reply went on after the user's next message.
                     steered: where === 'answered' ? undefined : true,
@@ -28078,12 +28091,14 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     } catch (_) { clientConnected = false; }
                 }
 
-                try {
+                const storing = (async () => {
                     const stored = await loadConversationMessages(userId, streamingConversationId);
                     const known = new Set(stored.map(m => m && m.id).filter(Boolean));
                     stored.push(...[reply, ...items.map(i => i.message)].filter(m => m && !known.has(m.id)));
                     await saveConversationMessages(userId, streamingConversationId, stored, { memoryUserId: chatMemId, turn: req._streamingJob });
-                } catch (e) { console.error('[Steering] storing the reply so far failed:', e.message); }
+                })().catch(e => console.error('[Steering] storing the reply so far failed:', e.message));
+                if (job) job.storingPart = storing;
+                await storing;
                 if (job) { job.turning = null; job.part = partIndex; job.toolRev = (job.toolRev || 0) + 1; }
 
                 // The rest of the turn works for the request as it is now.
@@ -32017,6 +32032,28 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
         }
         await finishReplyText();
 
+        // What a stored reply says about itself besides its words.
+        function replyFacts(now = Date.now()) {
+            return {
+                responseTime: now - partStartedAt,
+                tokenCount: completionTokens || undefined,
+                reasoningEffort: effortActive ? effortDirectives.effort : undefined,
+                // Which model actually wrote this, when two were in play.
+                // Absent on a single-model chat so nothing changes there.
+                answeredBy: pairedTurn ? targetModel : undefined,
+                assistedBy: (handoff.engaged && handoff.primary) ? handoff.primary : undefined,
+            };
+        }
+        // What this turn's tools and agents found out, for the turns after it
+        // (services/workLog.js): a follow-up builds on it instead of redoing it.
+        function rememberWork() {
+            try {
+                const b = toolCtx && toolCtx._convBoard;
+                if (!b || req.delegate || req._streamingJob?.chatDeleted) return;
+                const entries = b.since(toolCtx._turnStartSeq || 0);
+                if (entries.length) workLog.recordTurn(workLogOwner(req), streamingConversationId, { ask: leadHandoff.cleanAsk(latestUserText || ''), entries }).catch(() => {});
+            } catch (_) { /* best-effort */ }
+        }
         function decorateChips(chips) {
             // Fold the finished background queue onto the LAST ask_assistant
             // chip that does not already carry one (the auto-dispatched chip
@@ -32068,6 +32105,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
         // !wasAborted path persists the recovered/synthesized answer (or the
         // last-resort note) just like any other completed turn.
         if (!wasAborted && streamingConversationId && fullResponse) {
+            if (req._streamingJob) req._streamingJob.finishing = true; // too late for a stop
             try {
                 const conversationMsgs = await loadConversationMessages(userId, streamingConversationId);
                 // Only append if the last message isn't already this
@@ -32086,18 +32124,12 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         content: fullResponse,
                         reasoning: fullReasoning || undefined,
                         timestamp: new Date().toISOString(),
-                        responseTime: Date.now() - partStartedAt,
-                        tokenCount: completionTokens,
+                        ...replyFacts(),
                         // Persist the tool chips so a background-completed turn
                         // (user navigated away) shows them on reload — the
                         // foreground commit does this client-side; this is the
                         // parity for the server-side save.
                         toolCalls: persistedToolChips.length ? persistedToolChips : undefined,
-                        reasoningEffort: effortActive ? effortDirectives.effort : undefined,
-                        // Which model actually wrote this, when two were in play.
-                        // Absent on a single-model chat so nothing changes there.
-                        answeredBy: pairedTurn ? targetModel : undefined,
-                        assistedBy: (handoff.engaged && handoff.primary) ? handoff.primary : undefined,
                         backgroundCompleted: !clientConnected,
                         // A turn the loop guard had to cut off is a failed attempt:
                         // memory extraction must not learn "limitations" from it.
@@ -32110,13 +32142,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     await saveConversationMessages(userId, streamingConversationId, conversationMsgs, { memoryUserId: chatMemId, turn: req._streamingJob });
                     console.log(`[Chat Stream] Response saved to ${streamingConversationId} (clientConnected=${clientConnected})`);
                     try { if (toolCtx && toolCtx._assistantJobs) toolCtx._assistantJobs._closed = true; } catch (_) { /* */ }
-                    try {
-                        const b = toolCtx && toolCtx._convBoard;
-                        if (b && !req.delegate && !req._streamingJob?.chatDeleted) {
-                            const entries = b.since(toolCtx._turnStartSeq || 0);
-                            if (entries.length) workLog.recordTurn(workLogOwner(req), streamingConversationId, { ask: leadHandoff.cleanAsk(latestUserText || ''), entries }).catch(() => {});
-                        }
-                    } catch (_) { /* best-effort */ }
+                    rememberWork();
                     if (hiddenReasoningChars) console.log(`[Chat Stream] Thinking-off model still produced ${hiddenReasoningChars} chars of reasoning this turn (hidden)`);
                 }
             } catch (saveErr) {

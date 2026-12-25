@@ -13,6 +13,7 @@ import ConvoHeader from './ConvoHeader';
 import { warmPreview } from '../../utils/linkPreview';
 import { withFiles, userMessage, filesForServer, modelReads, joinSteered } from '../../utils/outgoing';
 import { steerReply, steerNow, takeSteerBack, steerNote } from '../../utils/steering';
+import { endCall } from '../../utils/toolState';
 import { usePhone } from '../../utils/overlay';
 import { pageZoom } from '../../utils/viewport';
 import { isUnnamed } from '../../utils/chatList';
@@ -593,6 +594,7 @@ export default function ChatContainer({
     const [queuedMessages, setQueuedMessages] = useState([]); // typed while a reply runs, see handleQueueMessage
     const queuedRef = useRef(queuedMessages);
     queuedRef.current = queuedMessages;
+    const stopStoredRef = useRef(null); // after Stop: resolves to whether the server stored the reply
     const continuingRef = useRef(false); // "Continue" writes into an existing bubble and takes no messages
     const queueDispatchRef = useRef(false); // guards against double-dispatch while a queued send is in flight
     const abortControllerRef = useRef(null);
@@ -2764,7 +2766,7 @@ export default function ChatContainer({
             // status=success/failed, resultCount=n/a, label="<name>(args)".
             const nativeToolCallEntries = useChatStore.getState().streamingToolCalls || [];
             for (const chip of buildNativeChipEntries(nativeToolCallEntries)) {
-                toolCalls.push(chip);
+                toolCalls.push(lastFinishReason === 'stop_by_user' ? endCall(chip) : chip);
             }
 
             // Two-model attribution for the SAVED message. The live frames are
@@ -2805,11 +2807,10 @@ export default function ChatContainer({
                 // Skip saving partial content or error messages — the server
                 // will save the complete response when it finishes. The page
                 // follows it again as soon as this stream is let go (finally).
-            } else if (lastFinishReason === 'stop_by_user' && updatedMessages.length > currentMessages.length + 1
-                && !finalContent.trim() && !finalReasoning && toolCalls.length === 0) {
-                // Stopped right after the reply was split: there is nothing to add.
+            } else if (lastFinishReason === 'stop_by_user' && !finalContent.trim() && !finalReasoning && toolCalls.length === 0) {
+                // Stopped before there was anything of the reply (or of its next part).
                 if (!userSwitchedConversation) clearStreaming();
-                saveMessages(conversationId, updatedMessages);
+                keepStopped(conversationId, updatedMessages);
                 messageSaved = true;
                 showSnackbar('Generation stopped', 'info');
             } else if (inStreamError) {
@@ -2890,7 +2891,8 @@ export default function ChatContainer({
                 if (!userSwitchedConversation) {
                     commitStreamingMessage(assistantMessage);
                 }
-                saveMessages(conversationId, finalMessages);
+                if (stoppedByUser) keepStopped(conversationId, finalMessages);
+                else saveMessages(conversationId, finalMessages);
                 messageSaved = true;
 
                 // Auto-continue if response was cut off by length limit
@@ -2984,11 +2986,13 @@ export default function ChatContainer({
                             console.warn('[Chat] Message was not saved — rescuing from streaming content');
                             const parsed = parseThinkTags(streamContent);
                             if (parsed.content.trim()) {
+                                const calls = buildNativeChipEntries(useChatStore.getState().streamingToolCalls || []).map(endCall);
                                 const rescuedMessage = {
                                     id: crypto.randomUUID(),
                                     role: 'assistant',
                                     content: parsed.content,
                                     reasoning: parsed.reasoning || undefined,
+                                    toolCalls: calls.length ? calls : undefined,
                                     timestamp: new Date().toISOString(),
                                     responseTime: Date.now() - startTime,
                                     isPartial: true,
@@ -3190,7 +3194,14 @@ export default function ChatContainer({
         })();
     }, [isStreaming, isLoading, queuedMessages, activeConversationId]);
 
+    // Stop. The server ends the reply and stores it with its tool calls and
+    // files, and the page takes that over. Its own copy counts only when the
+    // server has none (keepStopped).
     const handleStopGeneration = async () => {
+        const convId = streamingConversationRef.current || activeConversationId;
+        const continuing = continuingRef.current; // "Continue" joins its text to the message before
+        let answered;
+        stopStoredRef.current = new Promise(ok => { answered = ok; });
         if (abortControllerRef.current) {
             abortControllerRef.current.abort();
         }
@@ -3198,36 +3209,33 @@ export default function ChatContainer({
         clearBackgroundPoll();
         // Immediate UI feedback — don't wait for the async cleanup
         setIsLoading(false);
-        // Also cancel the server-side background stream
-        const convId = streamingConversationRef.current || activeConversationId;
-        if (convId) {
-            try {
-                const cancelRes = await fetch(`/api/conversations/${convId}/streaming`, {
-                    method: 'DELETE',
-                    credentials: 'include'
-                });
-                if (cancelRes.ok) {
-                    const result = await cancelRes.json();
-                    if (result.cancelled) {
-                        // Reload messages to pick up the saved partial response
-                        if (result.hadContent) {
-                            const msgResponse = await fetch(`/api/conversations/${convId}`, { credentials: 'include' });
-                            if (msgResponse.ok) {
-                                const msgData = await msgResponse.json();
-                                setMessages(msgData.messages || []);
-                            }
-                        }
-                        clearStreaming();
-                    } else if (!abortControllerRef.current) {
-                        // It was over already and this page had not heard of it.
-                        await reloadStored(convId);
-                        clearStreaming();
-                    }
+        let stored = null, reached = false;
+        const owned = !!abortControllerRef.current; // else the page only follows it, after a reload
+        try {
+            if (convId) {
+                const r = await fetch(`/api/conversations/${convId}/streaming`, { method: 'DELETE', credentials: 'include' });
+                const stop = r.ok ? await r.json() : {};
+                reached = r.ok;
+                // Not running any more: it was finished before this page heard of it.
+                if (!continuing && (stop.saved || stop.cancelled === false)) {
+                    const chat = await fetch(`/api/conversations/${convId}`, { credentials: 'include' });
+                    const list = chat.ok ? (await chat.json()).messages || [] : [];
+                    if (list.length && list[list.length - 1].role === 'assistant') stored = list;
                 }
-            } catch (e) {
-                // Cancel request failed — not critical
             }
+        } catch (e) { /* the page's own copy is saved instead */ }
+        const here = useChatStore.getState();
+        // Not when the next message is already on its way.
+        if (stored && here.activeConversationId === convId && !abortControllerRef.current) setMessages(stored);
+        if (here.activeConversationId === convId && !abortControllerRef.current) {
+            if (reached || owned) clearStreaming();
+            else checkActiveStreaming(convId); // it still runs: follow it on
         }
+        answered(!!stored);
+    };
+    // Saves the page's copy of a stopped reply when the server did not store it.
+    const keepStopped = (conversationId, list) => {
+        (stopStoredRef.current || Promise.resolve(false)).then(stored => { if (!stored) saveMessages(conversationId, list); });
     };
 
     /**
@@ -3555,7 +3563,7 @@ export default function ChatContainer({
             // toolCalls.
             const continuationChips = buildNativeChipEntries(
                 useChatStore.getState().streamingToolCalls || []
-            );
+            ).map(c => (stoppedByUser ? endCall(c) : c));
             const mergedToolCalls = [
                 ...(Array.isArray(originalMsg.toolCalls) ? originalMsg.toolCalls : []),
                 ...continuationChips,
@@ -3585,7 +3593,9 @@ export default function ChatContainer({
             if (!userSwitchedConversation) {
                 setMessages(restoredMessages);
             }
-            saveMessages(conversationId, restoredMessages);
+            // After a Stop once the server is done: it stores the new text on its own.
+            if (stoppedByUser) keepStopped(conversationId, restoredMessages);
+            else saveMessages(conversationId, restoredMessages);
 
             if (stoppedByUser) {
                 showSnackbar('Generation stopped', 'info');
