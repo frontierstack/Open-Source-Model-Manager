@@ -28,7 +28,7 @@ const FILE_READ_TOOLS = new Set([
     'read_email_file', 'ocr_image',
 ]);
 // Calls that change files: after one, cached file reads are stale.
-const MUTATING_RE = /^(create_file|append_to_file|replace_lines|move_file|copy_file|delete_file|extract_archive|tar_extract|unzip_file|run_python|run_node|run_npm|sandbox_bash|download_file|download_html|download_video|download_vsix|git_clone_shallow|create_pdf|html_to_pdf|create_docx|create_xlsx|create_report|update_report|transform_image|unpack_upx|unpack_binary|query_sqlite|workspace_db|make_downloadable)$/;
+const MUTATING_RE = /^(create_file|append_to_file|replace_lines|move_file|copy_file|delete_file|extract_archive|tar_extract|unzip_file|run_python|run_node|run_npm|compile_code|sandbox_bash|download_file|download_html|download_video|download_vsix|git_clone_shallow|create_pdf|html_to_pdf|create_docx|create_xlsx|create_report|update_report|transform_image|unpack_upx|unpack_binary|query_sqlite|workspace_db|make_downloadable)$/;
 const VOLATILE_ARGS = new Set(['purpose', 'timeoutSeconds']);
 
 function stableStringify(v) {

@@ -1058,6 +1058,10 @@ function gitSub(sub, tail = '') {
     return new RegExp(`${shell}|${list}`);
 }
 const DUP_TOOL_RULES = [
+    // Building a program step by step: compile_code runs the project's own build
+    // on four cores and lists the errors by file and line.
+    [/\b(?:run|Popen|call|check_call|check_output|system|spawn|spawnSync|execSync|execFileSync)\s*\(\s*\[?\s*(?:["'](?:\/bin\/)?(?:ba)?sh["']\s*,\s*(?:["']-l?c["']\s*,\s*)?)?f?["'`](?:cd [^"'`\n]*&&\s*)?(?:\.\/configure|make|cmake|ninja|gcc|g\+\+|clang(?:\+\+)?|cargo|rustc|javac|nasm|\w+-w64-mingw32-g(?:cc|\+\+))(?=["'`\s])/, 'compile_code',
+        'build a program from source (give it the project folder; add the exact steps as command if it needs its own)'],
     // Documents written by script (python-docx, python-pptx, reportlab, fpdf,
     // WeasyPrint, pandoc) or a whole HTML page assembled in a string.
     [/\b(?:from|import)\s+(?:docx|pptx|reportlab|fpdf|weasyprint|markdown2?|pypandoc|docxtpl|mistune)\b|\brequire\(\s*['"](?:docx|pptxgenjs|pdfkit|jspdf|marked|markdown-it)['"]\s*\)|\bpandoc\b|<!DOCTYPE html[\s\S]{1500,}<\/html>/i, 'create_report',
@@ -1251,7 +1255,21 @@ function makeErrorStreakTracker(opts = {}) {
     };
 }
 
+// Tools whose answer depends on files in the workspace: the same call after an
+// edit is a new test, not a repeat.
+const RUNS_FILES_RE = /^(run_python|run_node|run_npm|run_bash|compile_code|preview_html|gdb_batch)$/;
+
+/** Whether `ran` (a script, or the sources and folders of a build) covers the
+ *  file `target`; both may be written with or without /workspace/. */
+function ranFile(ran, target) {
+    const plain = (p) => String(p || '').replace(/^\/?workspace\//, '').replace(/^\.\//, '').replace(/\/+$/, '');
+    const t = plain(target);
+    return !!t && [].concat(ran || []).map(plain).some(p => p && (t === p || t.startsWith(p + '/')));
+}
+
 module.exports = {
+    RUNS_FILES_RE,
+    ranFile,
     pastedPriorOutput,
     canonicalArgs,
     stableStringify,

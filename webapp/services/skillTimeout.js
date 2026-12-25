@@ -12,7 +12,7 @@ const GRACE_MS = 10_000;        // the skill's own limit fires first and can rep
 // Skills that also enforce a limit of their own, in seconds. Left at its
 // default it would stop the work long before the raised sandbox limit.
 const INNER_SECONDS_PARAM = {
-    run_python: 'timeout', run_node: 'timeout', run_npm: 'timeout', run_bash: 'timeout',
+    run_python: 'timeout', run_node: 'timeout', run_npm: 'timeout', run_bash: 'timeout', compile_code: 'timeout',
     run_powershell: 'timeout', run_cmd: 'timeout', gdb_batch: 'timeout', git_clone_shallow: 'timeout_s',
 };
 

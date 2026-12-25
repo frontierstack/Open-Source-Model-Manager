@@ -28920,8 +28920,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // still caught by the outcome-redundancy backstop and the
                         // nudge hard cap; only the naive 3-write clamp is lifted.
                         const debugCycleTarget = !!targetKey &&
-                            historySnapshot.some(h => h.execPath &&
-                                h.execPath === targetKey.split('target=')[1]);
+                            historySnapshot.some(h => loopGuard.ranFile(h.execPath, targetKey.split('target=')[1]));
                         const churnLimit = (call.function.name === 'append_to_file' ||
                                             call.function.name === 'replace_lines' ||
                                             debugCycleTarget) ? 8 : 3;
@@ -29009,7 +29008,13 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // differ by a counter or a timestamp (a refused stale web
                         // search carried "stale search #N" in its hint, so 14 identical
                         // calls never hashed equal and this guard never fired).
-                        const argRepeat = !targetKey && priorHits.length >= 2 && (
+                        // Not when a file was written since the last one: running or
+                        // compiling the same file again after an edit is the next
+                        // step of the work, whatever the two runs before it said.
+                        const editedSince = loopGuard.RUNS_FILES_RE.test(call.function.name) && priorHits.length > 0 &&
+                            historySnapshot.slice(historySnapshot.lastIndexOf(priorHits[priorHits.length - 1]) + 1)
+                                .some(h => !h.failed && String(h.fp || '').includes(':target='));
+                        const argRepeat = !targetKey && !editedSince && priorHits.length >= 2 && (
                             priorHits[priorHits.length - 1].resultHash === priorHits[priorHits.length - 2].resultHash ||
                             priorHits.slice(-2).every(h => h.outcomeEmpty || h.failed));
 
@@ -30034,15 +30039,17 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                     regexFlag = !!JSON.parse(call.function.arguments || '{}').regex;
                                 } catch (_) { /* */ }
                             }
-                            // The script an execution tool RAN (its codeFile). Lets
+                            // The script an execution tool RAN (its codeFile), or the
+                            // sources a build was made from. Lets
                             // the churn guard tell a legitimate write→run→rewrite
                             // debug cycle (edit a script, re-run it, edit again)
                             // from blind churn on a document — the former deserves
                             // the longer leash that append_to_file/replace_lines get.
                             let execPath = null;
-                            if (call.function.name === 'run_python' || call.function.name === 'run_node') {
+                            if (/^(run_python|run_node|compile_code)$/.test(call.function.name)) {
                                 try {
-                                    execPath = JSON.parse(call.function.arguments || '{}').codeFile || null;
+                                    const a = JSON.parse(call.function.arguments || '{}');
+                                    execPath = call.function.name === 'compile_code' ? [].concat(a.path || [], a.files || []) : a.codeFile || null;
                                 } catch (_) { /* */ }
                             }
                             const errorSig = loopGuard.errorSignature(resultMsg.content);
@@ -30632,7 +30639,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         failureReminders += 1;
                         const names = [...new Set(roundFailedCalls)].slice(0, 3).join(', ');
                         console.log(`[Chat Stream] Failed-call reminder ${failureReminders}/${FAILURE_REMINDER_MAX}: ${names}`);
-                        failureReminder = { role: 'system', content: `[${names} failed. Read its error and any hint, then change the route: a different tool, source or argument — never the same call again. If this part cannot be done, continue with the rest and say so in your answer.]` };
+                        failureReminder = { role: 'system', content: names === 'compile_code' ? '[The build failed. Correct the lines it names (replace_lines), then compile again. If what is missing cannot be had here, build without that part or say so in your answer.]' : `[${names} failed. Read its error and any hint, then change the route: a different tool, source or argument — never the same call again. If this part cannot be done, continue with the rest and say so in your answer.]` };
                     }
                     // ── Hand the turn to the strong model when the fast one
                     // keeps failing ──────────────────────────────────────────
@@ -34779,6 +34786,7 @@ const NETWORK_SANDBOX_DEFAULTS = {
     // network access still blocked by the egress proxy's resolvesPublicly check.
     run_python:      { allowlist: ['*'], note: 'general code execution; pip + requests + yt-dlp' },
     run_node:        { allowlist: ['*'], note: 'general code execution; npm install + fetch' },
+    compile_code:    { allowlist: ['*'], note: 'compilers; Go modules, crates and NuGet packages a project needs' },
     run_npm:         {
         allowlist: ['*'],
         legacyAllowlists: [

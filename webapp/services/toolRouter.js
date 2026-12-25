@@ -174,6 +174,10 @@ const INTENT_RULES = [
     // model reaches for the right instrument instead of hand-rolling parsers.
     [/\b(disassemb\w*|decompil\w*|reverse[- ]?engineer\w*|\brev\b|pseudo[- ]?code|assembly|shellcode|opcodes?|byte ?code|packed|unpack|upx|obfuscat\w*|control[- ]flow|call ?graph|\bELF\b|\bPE\b(?:32|\+)?|mach-?o|\.(?:exe|dll|so|dylib|elf|bin|o|ko|sys|efi)\b|entry ?point|import table|\bIAT\b|\bGOT\b|\bPLT\b|debugger|gdb|breakpoint|\bmalware\b|firmware|\bCTF\b|crackme|binary (?:analysis|triage)|\.(?:apk|jar|dex|class|pyc|pyd|scr|ocx)\b|pyinstaller|nuitka|autoit|\.net (?:assembly|binary|executable|malware)|android (?:app|package|malware)|ransomware|trojan|botnet|backdoor|info ?stealer|dropper|rootkit|keylogger|\bRAT\b|\bC2\b|unpacker|crypter|strings? (?:of|in|from) (?:the|this|that) (?:binary|file|sample|executable))\b/i,
         ['binary_info', 'decompile', 'unpack_binary', 'extract_strings', 'disassemble', 'hex_dump', 'gdb_batch']],
+    // Building from source. Without it the model ran gcc from run_python, or
+    // decided there was no compiler. "Compile a list / report" is not this.
+    [/\b(gcc|g\+\+|clang|mingw|nasm|makefile|cmake|cargo|rustc|javac|cross[- ]?compil\w*)\b|\b(?:re)?compil(?:e|es|ed|ing)\b(?!\s+(?:(?:me|us|a|an|the|all|your|these|those|this|that|my|of|into|in|together|complete|full|short|detailed|new)\s+)*(?:list|report|summary|table|overview|comparison|data|results?|findings|information|info|notes|sources|document|spreadsheet|statistics|stats|ranking|playlist|collection|guide|timeline)\b)|\b(?:re)?build\b[^.\n]{0,40}(?:\bfrom (?:the )?sources?\b|\b(?:binary|executable|exe|dll|shared library|debian package)\b)|\b(?:in|into|to) (?:an? )?(?:\.?exe|executable|native binary)\b/i,
+        ['compile_code', 'create_file', 'replace_lines', 'make_downloadable']],
     // Windows Installer triage: one call reads every table, decodes custom
     // actions and carves their payloads — the alternative was the model
     // guessing pymsi's API across a dozen run_python scripts.

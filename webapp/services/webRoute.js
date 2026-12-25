@@ -62,7 +62,7 @@ const BLOCK_STATUSES = new Set([401, 403, 406, 429, 503]);
 const DIRECT_HOSTS = [
     'huggingface.co', 'hf.co', 'docker.io', 'docker.com', 'ghcr.io',
     'pkg-containers.githubusercontent.com', 'pypi.org', 'pythonhosted.org', 'registry.npmjs.org',
-    'npmjs.org', 'debian.org', 'ubuntu.com', 'nvidia.com', 'nvidia.github.io',
+    'npmjs.org', 'debian.org', 'ubuntu.com', 'proxy.golang.org', 'sum.golang.org', 'crates.io', 'nuget.org', 'nvidia.com', 'nvidia.github.io',
     ...String(process.env.WEB_ROUTE_DIRECT_HOSTS || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean),
 ];
 

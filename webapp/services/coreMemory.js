@@ -142,7 +142,7 @@ const THEMES = [
     {
         key: 'coding', label: 'Coding',
         description: 'Writing, running, debugging and reviewing code; exploring repositories and archives.',
-        tools: ['run_python', 'run_node', 'run_npm', 'run_bash', 'run_powershell', 'create_file', 'append_to_file', 'replace_lines', 'preview_html', 'grep_code', 'outline_file', 'scan_source_files', 'git_clone_shallow', 'git_status', 'git_diff', 'git_log', 'git_branch', 'git_blame', 'list_directory', 'read_file', 'head_file', 'tail_file', 'extract_archive', 'tar_extract', 'unzip_file', 'search_files', 'get_file_metadata', 'move_file', 'copy_file', 'make_downloadable'],
+        tools: ['compile_code', 'run_python', 'run_node', 'run_npm', 'run_bash', 'run_powershell', 'create_file', 'append_to_file', 'replace_lines', 'preview_html', 'grep_code', 'outline_file', 'scan_source_files', 'git_clone_shallow', 'git_status', 'git_diff', 'git_log', 'git_branch', 'git_blame', 'list_directory', 'read_file', 'head_file', 'tail_file', 'extract_archive', 'tar_extract', 'unzip_file', 'search_files', 'get_file_metadata', 'move_file', 'copy_file', 'make_downloadable'],
         // Coding WORK (write, fix, build, run). Naming a language or a runtime
         // is only a TOPIC: "the latest versions of Node.js, Bun and Deno" is a
         // research question, and with the names counted as work it tied with

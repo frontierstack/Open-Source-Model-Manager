@@ -9,6 +9,7 @@ const NAMES = {
     playwright_fetch: 'Web page',
     playwright_interact: 'Use a page',
     crawl_pages: 'Several pages',
+    compile_code: 'Compile',
     run_python: 'Python',
     run_node: 'Node',
     run_bash: 'Shell',

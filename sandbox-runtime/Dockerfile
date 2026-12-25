@@ -26,6 +26,34 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && cmake -DCMAKE_BUILD_TYPE=Release . && make -j"$(nproc)" pycdc pycdas \
     && strip pycdc pycdas
 
+# Build stage: the Go, Rust and .NET releases for the compile_code skill, pinned
+# by sha256 and unpacked here so that the archives do not stay in the image.
+FROM debian:bookworm-slim AS toolchains
+ARG GO_VERSION=1.27.5
+ARG GO_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+ARG RUST_VERSION=1.101.0
+ARG RUST_DATE=2026-12-24
+ARG RUST_SHA256=1ca5a637c974ee38f38baf6d2bc697d87dc9c221579982d00b44a179f67a8858
+ARG RUST_WINDOWS_SHA256=5ea6ae34ad54afa4a0c1a754777b1158672b4dba4e6f903f50c8e4d4616b306d
+ARG DOTNET_VERSION=10.0.405
+ARG DOTNET_SHA256=503f51433c556f1e9c7dacfd2f30d0c77fa4a4d0d9fb0d80859255a15f7fd56f
+RUN apt-get update && apt-get install -y --no-install-recommends xz-utils && mkdir -p /out/usr/local/bin /out/opt/dotnet
+ADD --checksum=sha256:${GO_SHA256} https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz /dl/go.tar.gz
+RUN tar -C /out/usr/local -xzf /dl/go.tar.gz && rm -rf /out/usr/local/go/test /out/usr/local/go/doc /out/usr/local/go/api \
+    && ln -s /usr/local/go/bin/go /usr/local/go/bin/gofmt /out/usr/local/bin/
+ADD --checksum=sha256:${RUST_SHA256} https://static.rust-lang.org/dist/${RUST_DATE}/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz /dl/rust.tar.xz
+ADD --checksum=sha256:${RUST_WINDOWS_SHA256} https://static.rust-lang.org/dist/${RUST_DATE}/rust-std-${RUST_VERSION}-x86_64-pc-windows-gnu.tar.xz /dl/rust-win.tar.xz
+RUN mkdir /rs && for f in rust rust-win; do tar -C /rs -xJf /dl/$f.tar.xz; done \
+    && /rs/rust-${RUST_VERSION}-x86_64-unknown-linux-gnu/install.sh --destdir=/out --prefix=/usr/local --disable-ldconfig \
+         --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu \
+    && /rs/rust-std-${RUST_VERSION}-x86_64-pc-windows-gnu/install.sh --destdir=/out --prefix=/usr/local --disable-ldconfig \
+    && rm -rf /out/usr/local/share/doc /out/usr/local/share/man
+ADD --checksum=sha256:${DOTNET_SHA256} https://builds.dotnet.microsoft.com/dotnet/Sdk/${DOTNET_VERSION}/dotnet-sdk-${DOTNET_VERSION}-linux-x64.tar.gz /dl/dotnet.tar.gz
+# dotnet does not start without a home it can write to; the sandbox's is read-only.
+RUN tar -C /out/opt/dotnet -xzf /dl/dotnet.tar.gz \
+    && printf '%s\n' '#!/bin/sh' '[ -w "$HOME" ] || { HOME=/workspace/.cache/home; export HOME; mkdir -p "$HOME"; }' 'exec /opt/dotnet/dotnet "$@"' > /out/usr/local/bin/dotnet \
+    && chmod +x /out/usr/local/bin/dotnet && chmod -R a+rX /out
+
 FROM python:3.12-slim
 
 # SDL runtime + a few native libs pygame and matplotlib need. No dev
@@ -409,12 +437,48 @@ RUN python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/ilspycmd.nupkg'); open('
     && python3 -c "import autoit_ripper, xdis; print('unpackers OK')" \
     && (pycdc --help 2>&1 | head -1)
 
+# Compilers and build tools, for the compile_code skill and for scripts that
+# call gcc / make / go / cargo themselves:
+#   C, C++, assembly   gcc and clang; -m32 for 32-bit Linux; mingw-w64 for
+#                      Windows programs; make, cmake, ninja, meson, autotools,
+#                      patch, quilt; headers of the libraries small programs use
+#   Go, Rust, C#       official releases (the toolchains stage at the top)
+#   TypeScript         tsc (Java is in the image already)
+# gcc-multilib itself conflicts with other cross compilers, so the versioned
+# package is used and the one link it would add is made here.
+# Caches go to the workspace: HOME is read-only and /tmp holds 64 MB.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential gcc-14-multilib g++-14-multilib clang lld nasm \
+        gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix \
+        gcc-mingw-w64-i686-posix g++-mingw-w64-i686-posix \
+        cmake ninja-build autoconf automake libtool pkg-config bison flex gettext \
+        patch quilt bc rsync xz-utils curl wget zip unzip jq \
+        libssl-dev zlib1g-dev libcurl4-openssl-dev libsqlite3-dev libncurses-dev \
+        libreadline-dev libpcap-dev libpam0g-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && { [ -e /usr/include/asm ] || ln -s x86_64-linux-gnu/asm /usr/include/asm; } \
+    && pip install --no-cache-dir meson && rm -rf /root/.cache
+COPY --from=toolchains /out/ /
+RUN mkdir -p /opt/typescript && cd /opt/typescript && printf '{"private":true}\n' > package.json \
+    && HOME=/tmp npm install --no-audit --no-fund --ignore-scripts typescript @types/node \
+    && rm -rf /tmp/.npm* && chmod -R a+rX /opt/typescript \
+    && ln -s /opt/typescript/node_modules/.bin/tsc /usr/local/bin/tsc
+ENV GOCACHE=/workspace/.cache/go-build GOPATH=/workspace/.cache/go GOTOOLCHAIN=local GOFLAGS=-buildvcs=false \
+    CARGO_HOME=/workspace/.cache/cargo \
+    DOTNET_CLI_HOME=/workspace/.cache/dotnet NUGET_PACKAGES=/workspace/.cache/nuget \
+    DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false
+RUN for c in "gcc --version" "clang --version" "x86_64-w64-mingw32-gcc --version" "i686-w64-mingw32-g++ --version" "nasm -v" \
+             "make --version" "cmake --version" "ninja --version" "meson --version" "patch --version" \
+             "go version" "rustc --version" "cargo --version" "tsc --version"; do $c | head -1; done \
+    && DOTNET_CLI_HOME=/tmp dotnet --version && rm -rf /tmp/.dotnet
+
 # msre: the library behind disassemble / decompile / binary_info /
 # extract_strings / hex_dump / unpack_binary / gdb_batch (the skills in
-# webapp/default-skills.json are thin wrappers over it). Last layer, so a
-# change to it rebuilds the image in seconds.
+# webapp/default-skills.json are thin wrappers over it), and mscompile, the one
+# behind compile_code. Last layer, so a change rebuilds the image in seconds.
+COPY mscompile /usr/local/lib/python3.12/site-packages/mscompile
 COPY msre /usr/local/lib/python3.12/site-packages/msre
-RUN python3 -c "import msre; from msre import core, gosym, native, managed, info, strings, unpack, gdb; print('msre', msre.VERSION)"
+RUN python3 -c "import msre; from msre import core, gosym, native, managed, info, strings, unpack, gdb; print('msre', msre.VERSION); import mscompile; print('mscompile', mscompile.VERSION)"
 
 USER sandbox
 WORKDIR /tmp
