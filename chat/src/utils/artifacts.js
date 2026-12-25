@@ -1,4 +1,5 @@
 import { codeFromToolCall, languageForTool, PREVIEWABLE_LANGS } from './toolCodeArtifacts';
+import { originOf } from './artifactOrigin';
 
 /**
  * Everything in a chat that opens in the artifacts panel. It comes from two places:
@@ -23,11 +24,43 @@ const FILE_LANG_BY_EXT = {
     // Office files and databases: the panel used to print their raw bytes.
     xlsx: 'document', xls: 'document', docx: 'document', doc: 'document', pptx: 'document', ppt: 'document',
     db: 'document', sqlite: 'document', '7z': 'archive', rar: 'archive', xz: 'archive', tgz: 'archive',
-    mp3: 'audio', wav: 'audio', mp4: 'video', webm: 'video',
+    bz2: 'archive', zst: 'archive', tbz2: 'archive', txz: 'archive', cab: 'archive', iso: 'archive', dmg: 'archive',
+    // Programs, packages and captures: nothing to read as text.
+    exe: 'document', dll: 'document', sys: 'document', msi: 'document', so: 'document', dylib: 'document', bin: 'document', elf: 'document', o: 'document', a: 'document',
+    deb: 'document', rpm: 'document', apk: 'document', jar: 'document', whl: 'document', vsix: 'document', appimage: 'document', wasm: 'document', class: 'document', pyc: 'document',
+    pcap: 'document', pcapng: 'document', evtx: 'document', dmp: 'document', parquet: 'document',
+    mp3: 'audio', wav: 'audio', ogg: 'audio', m4a: 'audio', flac: 'audio', mp4: 'video', webm: 'video', mov: 'video', mkv: 'video',
 };
 export function langFromName(name) {
     const ext = (name || '').toLowerCase().split('.').pop();
     return FILE_LANG_BY_EXT[ext] || 'text';
+}
+
+/** The files attached to the tool calls of one reply, saved or still running. */
+export function fileArtifacts(calls, msgIdx = 0, createdAt = null) {
+    const out = [];
+    (calls || []).forEach((call, tcIdx) => {
+        const tc = (call && call.chip) || call || {};
+        const list = Array.isArray(tc.artifacts) ? tc.artifacts : (tc.result && Array.isArray(tc.result._artifacts) ? tc.result._artifacts : []);
+        list.forEach((a, aIdx) => {
+            if (!a || typeof a !== 'object' || !a.url || !a.name) return;
+            out.push({
+                id: `m${msgIdx}_t${tcIdx}_a${aIdx}`,
+                title: a.name,
+                language: langFromName(a.name),
+                // The text is fetched when the file is opened (useArtifact).
+                source: '',
+                url: a.url,
+                fileSize: typeof a.size === 'number' ? a.size : undefined,
+                fileName: a.name,
+                messageIdx: msgIdx,
+                createdAt,
+                kind: 'file',
+                origin: originOf(tc, a.name),
+            });
+        });
+    });
+    return out;
 }
 
 // `startIndex` offsets the message index used to build artifact ids. The live
@@ -95,27 +128,7 @@ export function extractArtifacts(messages = [], startIndex = 0) {
 
         // Tool-call artifacts (files written by skills) ----------------
         const tcalls = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
-        tcalls.forEach((tc, tcIdx) => {
-            const arts = Array.isArray(tc?.artifacts) ? tc.artifacts : [];
-            arts.forEach((a, aIdx) => {
-                if (!a || typeof a !== 'object' || !a.url || !a.name) return;
-                const lang = langFromName(a.name);
-                artifacts.push({
-                    id: `m${msgIdx}_t${tcIdx}_a${aIdx}`,
-                    title: a.name,
-                    language: lang,
-                    // Empty `source` until we fetch it on demand. CodeBlock
-                    // and the line-count footer fall back gracefully on ''.
-                    source: '',
-                    url: a.url,
-                    fileSize: typeof a.size === 'number' ? a.size : undefined,
-                    fileName: a.name,
-                    messageIdx: msgIdx,
-                    createdAt,
-                    kind: 'file',
-                });
-            });
-        });
+        artifacts.push(...fileArtifacts(tcalls, msgIdx, createdAt));
 
         // Code written THROUGH a tool call (create_file / run_python …) ----
         // The source lives in the call's arguments, not in a prose fence, so
@@ -170,7 +183,9 @@ export function fmtWhen(ts) {
     return d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-const OFFICE = { xlsx: 'Spreadsheet', xls: 'Spreadsheet', docx: 'Word document', doc: 'Word document', pptx: 'Presentation', ppt: 'Presentation', db: 'Database', sqlite: 'Database' };
+const FILE_LABEL = { xlsx: 'Spreadsheet', xls: 'Spreadsheet', docx: 'Word document', doc: 'Word document', pptx: 'Presentation', ppt: 'Presentation', db: 'Database', sqlite: 'Database',
+    exe: 'Windows program', msi: 'Windows installer', dll: 'Library', so: 'Library', dylib: 'Library', sys: 'Driver', deb: 'Linux package', rpm: 'Linux package',
+    apk: 'Android app', jar: 'Java archive', whl: 'Python package', vsix: 'VS Code extension', pcap: 'Network capture', pcapng: 'Network capture', evtx: 'Event log' };
 const CODE_NAMES = { javascript: 'JavaScript', typescript: 'TypeScript', jsx: 'React code', tsx: 'React code', json: 'JSON', css: 'CSS', scss: 'SCSS', xml: 'XML', yaml: 'YAML', toml: 'TOML', bash: 'Shell script', mermaid: 'Diagram code' };
 
 /** How a phone shows an artifact (`view`) and what a person calls it (`label`). */
@@ -186,7 +201,7 @@ export function describeArtifact(a) {
     if (lang === 'audio') return { view: 'audio', label: 'Sound' };
     if (lang === 'video') return { view: 'video', label: 'Video' };
     if (lang === 'archive') return { view: 'none', label: 'Archive' };
-    if (lang === 'document') return { view: 'none', label: OFFICE[ext] || 'File' };
+    if (lang === 'document') return { view: 'none', label: FILE_LABEL[ext] || 'File' };
     if (lang === 'python' || lang === 'java') return { view: 'run', label: lang === 'java' ? 'Java code' : 'Python code' };
     if (lang === 'text') return { view: 'text', label: 'Text' };
     return { view: 'code', label: CODE_NAMES[lang] || `${lang.charAt(0).toUpperCase()}${lang.slice(1)} code` };
@@ -206,20 +221,6 @@ export function artifactName(a) {
         : /<title[^>]*>([^<]+)<\/title>/i.exec(head) || /<h1[^>]*>([^<]+)<\/h1>/i.exec(head);
     const text = own ? own[1].replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, e) => ENTITIES[e]).replace(/[*_`]/g, '').trim() : '';
     return text.slice(0, 80) || label;
-}
-
-/** One entry per file, newest first; the same name again is a new version of it. */
-export function groupVersions(artifacts) {
-    const groups = new Map();
-    for (const a of artifacts) {
-        const name = artifactName(a);
-        const key = `${name}|${describeArtifact(a).label}`;
-        const g = groups.get(key) || { key, name, versions: [] };
-        groups.delete(key); // back to the end of the order: a new version makes the file the newest
-        g.versions.push(a);
-        groups.set(key, g);
-    }
-    return [...groups.values()].reverse();
 }
 
 /** Saves an artifact as a file. Chrome refuses a plain download link on a

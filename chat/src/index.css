@@ -3075,10 +3075,6 @@ body {
    `(hover: none)` matches phones/tablets without overriding desktop hover behavior
    ============================================ */
 
-/* Artifacts panel — inline 420px on desktop, fullscreen overlay on mobile */
-.artifacts-panel {
-    width: 420px;
-}
 
 /* Header breadcrumb — on mobile, only show the last item (conversation title), drop "Chat /" prefix */
 

@@ -12,6 +12,7 @@ import './styles/messages.css';
 import './styles/blocks.css';
 import './styles/settings.css';
 import './styles/panels.css';
+import './styles/files.css';
 import './styles/dialogs.css';
 import App from './App';
 

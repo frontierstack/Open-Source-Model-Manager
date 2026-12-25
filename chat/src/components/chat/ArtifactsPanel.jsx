@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { X, Eye, Code, Download, Share2, FileText, Maximize2, Minimize2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { X, Eye, Code, Copy, Download, Files, FileText, Maximize2, Minimize2 } from 'lucide-react';
 import { usePhone } from '../../utils/overlay';
 import { pageZoom } from '../../utils/viewport';
-import { downloadArtifact, extractArtifacts, fmtBytes, fmtWhen, langFromName } from '../../utils/artifacts';
+import { artifactName, describeArtifact, downloadArtifact, extractArtifacts, fmtWhen, langFromName } from '../../utils/artifacts';
+import { buildEntries, locate } from '../../utils/artifactEntries';
 import { hasText, useArtifact } from './useArtifact';
 import ArtifactsPage from './ArtifactsPage';
+import { EntryList, saveName, sectionLabel, sizeOf, Variants } from './ArtifactEntries';
 import CodeBlock from './CodeBlock';
 import HtmlFrame, { canFrame } from './HtmlFrame';
 import RunnablePreview from './RunnablePreview';
@@ -23,8 +25,13 @@ export default function ArtifactsPanel(props) {
 const winW = () => window.innerWidth / pageZoom();
 const winH = () => window.innerHeight / pageZoom();
 
-function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
-    const { active, tab, setTab, fileSource, copied, copy } = useArtifact(artifacts, activeId);
+function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClose }) {
+    const { active, tab, setTab, fileSource, copied, copy } = useArtifact(artifacts, activeId, request);
+    const entries = useMemo(() => (open ? buildEntries(artifacts) : []), [artifacts, open]);
+    const place = locate(entries, active);
+    const name = active ? artifactName(active) : '';
+    const list = tab === 'list';
+    const pick = (a) => { onSelect?.(a.id); setTab(t => (t === 'list' ? 'preview' : t)); };
 
     // --- Resize (docked) + detach (floating window) ----------------------
     // Self-contained, no ChatContainer changes: docked mode overrides the
@@ -124,9 +131,8 @@ function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
             background: 'var(--bg-2)',
             display: 'flex', flexDirection: 'column',
         }
-        // Beside the sidebar the chat keeps 360px, unless the panel was dragged
-        // wider on purpose.
-        : { ...panel, position: 'relative', width: docW > 640 ? docW : `min(${docW}px, max(320px, 100vw - 628px))` };
+        // Place and width: .artifacts-panel--docked in files.css.
+        : { ...panel, '--dock': `${docW}px`, '--dock-min': docW > 640 ? `${docW}px` : '320px' };
     const header = {
         display: 'flex', alignItems: 'center', gap: 4,
         padding: '10px 10px 10px 16px',
@@ -140,7 +146,7 @@ function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
         background: 'var(--bg)',
     };
     const tabBtn = (active) => ({
-        display: 'inline-flex', alignItems: 'center', gap: 6,
+        display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, whiteSpace: 'nowrap',
         height: 38, padding: '0 12px',
         fontSize: 12.5, '--fs': '12.5px', fontWeight: 500,
         color: active ? 'var(--ink)' : 'var(--ink-3)',
@@ -151,9 +157,9 @@ function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
         transition: 'color .1s, border-color .1s',
     });
     const version = {
-        fontSize: 10.5, '--fs': '10.5px', color: 'var(--ink-4)',
-        fontFamily: 'var(--font-mono)',
-        paddingRight: 4, marginLeft: 'auto',
+        fontSize: 11.5, '--fs': '11.5px', color: 'var(--ink-3)',
+        overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        minWidth: 0, padding: '0 4px 0 12px', marginLeft: 'auto',
     };
     const body = { flex: 1, overflowY: 'auto', background: 'var(--bg)' };
     const footer = {
@@ -168,7 +174,7 @@ function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
             {dragging && (
                 <div style={{ position: 'fixed', inset: 0, zIndex: 200 }} />
             )}
-            <aside style={panelStyle} className="artifacts-panel">
+            <aside style={panelStyle} className={`artifacts-panel ${detached ? '' : 'artifacts-panel--docked'}`}>
             {/* Docked: left-edge resize handle */}
             {!detached && (
                 <div
@@ -189,39 +195,26 @@ function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
                         fontSize: 10.5, '--fs': '10.5px', color: 'var(--ink-3)',
                         letterSpacing: '.06em', textTransform: 'uppercase', fontWeight: 600,
                     }}>
-                        {active ? 'Artifact' : 'Artifacts'}
+                        {list || !place ? 'Artifacts' : sectionLabel(place.entry.section)}
                     </div>
                     <div style={{
                         fontSize: 14, '--fs': '14px', fontWeight: 600, color: 'var(--ink)',
                         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                         marginTop: 2, letterSpacing: '-.01em',
                     }}>
-                        {active ? active.title : `${artifacts.length} artifact${artifacts.length === 1 ? '' : 's'}`}
+                        {active && !list ? name : `${entries.length} file${entries.length === 1 ? '' : 's'} in this chat`}
                     </div>
                 </div>
-                {active && (active.kind === 'file' && active.url ? (
-                    // The href is kept so "Save link as" still works.
-                    <a
-                        href={active.url + (active.url.includes('?') ? '&' : '?') + 'download=1'}
-                        download={active.fileName || active.title}
-                        title="Download"
-                        aria-label={`Download ${active.title}`}
-                        onClick={(e) => { e.preventDefault(); downloadArtifact(active, active.fileName || active.title || 'download'); }}
-                        className="ui-icon-btn"
-                        style={{ textDecoration: 'none' }}
-                    >
-                        <Download strokeWidth={1.75} />
-                    </a>
-                ) : (
+                {active && !list && (
                     <button
                         className="ui-icon-btn"
-                        onClick={() => downloadArtifact(active, `${active.title.replace(/[^a-z0-9.-]+/gi, '_')}.${active.language || 'txt'}`)}
+                        onClick={() => downloadArtifact(active, saveName(active, name))}
                         title="Download"
-                        aria-label={`Download ${active.title}`}
+                        aria-label={`Download ${name}`}
                     >
                         <Download strokeWidth={1.75} />
                     </button>
-                ))}
+                )}
                 <button
                     className="ui-icon-btn"
                     onClick={() => setDetached(d => !d)}
@@ -251,27 +244,23 @@ function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
                     <Code style={{ width: 13, height: 13 }} strokeWidth={1.75} />
                     <span>Source</span>
                 </button>
-                <button style={tabBtn(tab === 'list')} onClick={() => setTab('list')}>
-                    <FileText style={{ width: 13, height: 13 }} strokeWidth={1.75} />
-                    <span>All ({artifacts.length})</span>
+                <button style={tabBtn(list)} onClick={() => setTab('list')}>
+                    <Files style={{ width: 13, height: 13 }} strokeWidth={1.75} />
+                    <span>All files ({entries.length})</span>
                 </button>
-                <span style={version}>
-                    {active
-                        ? ((active.kind === 'file'
-                            ? `${active.language || 'file'}${active.fileSize ? ' · ' + fmtBytes(active.fileSize) : ''}`
-                            : `${active.language || 'text'} · ${(active.source || '').split('\n').length} lines`)
-                            + (fmtWhen(active.createdAt) ? ` · ${fmtWhen(active.createdAt)}` : ''))
-                        : ''}
-                </span>
+                {active && !list && (
+                    <span style={version}>
+                        {[describeArtifact(active).label,
+                            sizeOf(active),
+                            fmtWhen(active.createdAt)].filter(Boolean).join(' · ')}
+                    </span>
+                )}
             </div>
+            {!list && <Variants place={place} onPick={pick} />}
 
             <div style={body}>
-                {tab === 'list' ? (
-                    <ArtifactList
-                        artifacts={artifacts}
-                        activeId={active?.id}
-                        onSelect={(id) => { onSelect?.(id); setTab('preview'); }}
-                    />
+                {list ? (
+                    <EntryList entries={entries} currentKey={active?.id === activeId && place ? place.entry.key : null} onOpen={pick} />
                 ) : !active ? (
                     <EmptyState />
                 ) : tab === 'preview' ? (
@@ -291,12 +280,12 @@ function DockedPanel({ open, artifacts = [], activeId, onSelect, onClose }) {
                         Synced with chat
                     </span>
                 </div>
-                {active && (
+                {!list && hasText(active) && (
                     <button
                         className="ui-btn ui-btn-sm ui-btn-primary"
                         onClick={copy}
                     >
-                        <Share2 strokeWidth={1.75} />
+                        <Copy strokeWidth={1.75} />
                         <span>{copied ? 'Copied' : 'Copy'}</span>
                     </button>
                 )}
@@ -493,97 +482,14 @@ function EmptyState() {
                 display: 'grid', placeItems: 'center',
                 marginBottom: 14,
             }}>
-                <Code style={{ width: 24, height: 24 }} strokeWidth={1.5} />
+                <Files style={{ width: 24, height: 24 }} strokeWidth={1.5} />
             </div>
             <div style={{ fontSize: 14, '--fs': '14px', fontWeight: 500, color: 'var(--ink-2)', marginBottom: 6 }}>
                 No artifacts yet
             </div>
             <div style={{ fontSize: 12.5, '--fs': '12.5px', color: 'var(--ink-3)', maxWidth: 280, lineHeight: 1.55 }}>
-                Code blocks in assistant responses will appear here.
-                Click one in chat to open it in Preview.
+                Reports, pages, pictures and files from this chat appear here.
             </div>
-        </div>
-    );
-}
-
-function ArtifactList({ artifacts, activeId, onSelect }) {
-    if (!artifacts.length) return <EmptyState />;
-    // Artifacts are extracted in chronological order (messages in order, blocks
-    // within a message in order), so the LAST one is the most recent.
-    const mostRecentId = artifacts[artifacts.length - 1].id;
-    return (
-        <div style={{ padding: '10px 10px 30px' }}>
-            {artifacts.map(a => {
-                const isLatest = a.id === mostRecentId;
-                const when = fmtWhen(a.createdAt);
-                const meta = a.kind === 'file'
-                    ? `${a.language}${a.fileSize ? ' · ' + fmtBytes(a.fileSize) : ''}`
-                    : `${a.language} · ${(a.source || '').split('\n').length} lines`;
-                return (
-                    <button
-                        key={a.id}
-                        onClick={() => onSelect(a.id)}
-                        style={{
-                            display: 'flex', alignItems: 'center', gap: 10, width: '100%',
-                            padding: '10px 12px', marginBottom: 4,
-                            background: a.id === activeId ? 'var(--accent-soft)' : 'transparent',
-                            border: isLatest && a.id !== activeId
-                                ? '1px solid var(--accent)'
-                                : '1px solid var(--rule)',
-                            borderRadius: 10,
-                            textAlign: 'left', cursor: 'pointer',
-                            color: 'var(--ink)',
-                            transition: 'background .1s, border-color .1s',
-                        }}
-                        onMouseEnter={(e) => {
-                            if (a.id !== activeId) e.currentTarget.style.background = 'var(--surface)';
-                        }}
-                        onMouseLeave={(e) => {
-                            if (a.id !== activeId) e.currentTarget.style.background = 'transparent';
-                        }}
-                    >
-                        <div style={{
-                            width: 28, height: 28, borderRadius: 6,
-                            background: a.id === activeId ? 'var(--accent)' : 'var(--bg-2)',
-                            color: a.id === activeId ? 'var(--accent-ink)' : 'var(--ink-3)',
-                            display: 'grid', placeItems: 'center',
-                            flexShrink: 0,
-                        }}>
-                            <Code style={{ width: 14, height: 14 }} strokeWidth={1.75} />
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                <span style={{
-                                    fontSize: 12.5, '--fs': '12.5px', fontWeight: 500, color: 'var(--ink)',
-                                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                                    minWidth: 0,
-                                }}>
-                                    {a.title}
-                                </span>
-                                {isLatest && (
-                                    <span style={{
-                                        flexShrink: 0,
-                                        fontSize: 9.5, '--fs': '9.5px', fontWeight: 700, letterSpacing: 0.4,
-                                        textTransform: 'uppercase',
-                                        padding: '0 5px', lineHeight: '15px', borderRadius: 999,
-                                        background: 'var(--accent)', color: 'var(--accent-ink)',
-                                    }}>
-                                        Latest
-                                    </span>
-                                )}
-                            </div>
-                            <div style={{
-                                fontSize: 11, '--fs': '11px', color: 'var(--ink-3)', marginTop: 2,
-                                display: 'flex', alignItems: 'center', gap: 6,
-                                overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                            }}>
-                                <span>{meta}</span>
-                                {when && <span style={{ color: 'var(--ink-4)' }}>· {when}</span>}
-                            </div>
-                        </div>
-                    </button>
-                );
-            })}
         </div>
     );
 }

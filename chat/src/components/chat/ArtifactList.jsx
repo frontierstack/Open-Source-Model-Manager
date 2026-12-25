@@ -56,7 +56,8 @@ async function saveViaBlob(url, filename) {
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|svg|ico)$/i;
 export function isImageArtifact(a) {
-    return !!(a && typeof a.name === 'string' && IMAGE_EXT.test(a.name.split('?')[0]));
+    const name = a && (a.name || a.title);
+    return typeof name === 'string' && IMAGE_EXT.test(name.split('?')[0]);
 }
 
 // A picture the model produced (make_downloadable, a chart, a converted or
@@ -85,11 +86,12 @@ function ArtifactImage({ a }) {
     const [failed, setFailed] = useState(false);
     const [empty, setEmpty] = useState(false);
     const [open, setOpen] = useState(false);
+    const name = a.name || a.title;
     if (failed) return null;
     if (empty) {
         return (
-            <div className="artifact-image-empty" title={a.name}>
-                {a.name}: no visible picture (the file draws nothing)
+            <div className="artifact-image-empty" title={name}>
+                {name}: no visible picture (the file draws nothing)
             </div>
         );
     }
@@ -97,55 +99,54 @@ function ArtifactImage({ a }) {
         <>
             <a
                 href={a.url}
-                title={`Open ${a.name} full size`}
+                title={`Open ${name} full size`}
                 className="artifact-image"
                 onClick={(e) => { e.preventDefault(); setOpen(true); }}
             >
                 <img
                     src={a.url}
-                    alt={a.name}
+                    alt={name}
                     loading="lazy"
                     onError={() => setFailed(true)}
                     onLoad={(e) => { if (drawsNothing(e.currentTarget)) setEmpty(true); }}
                 />
             </a>
-            {open && <ImageLightbox src={a.url} alt={a.name} onClose={() => setOpen(false)} />}
+            {open && <ImageLightbox src={a.url} alt={name} onClose={() => setOpen(false)} />}
         </>
     );
 }
 
-/**
- * ArtifactList — vertical stack of clickable cards, one per file the
- * server staged in /artifacts during a tool call. The filename link
- * opens in a new tab (server sends `inline` for renderable types like
- * PDF / images, so they preview; binaries get `attachment` and download
- * directly even from this link). The download icon always appends
- * `?download=1` so the server forces `Content-Disposition: attachment`
- * regardless of the file type — this is what guarantees a save dialog
- * in browsers that ignore the HTML `download` attribute.
- */
-export default function ArtifactList({ artifacts, skipPreviewUrls, previews = true }) {
-    if (!Array.isArray(artifacts) || artifacts.length === 0) return null;
-    // Pictures render inline above the cards (skipping any the reply already
-    // embeds as markdown, so one picture is never shown twice).
+/** Pictures shown in the reply (skipping any the text already embeds, so one
+ *  picture is never shown twice). */
+export function ArtifactImages({ artifacts, skipPreviewUrls }) {
     const pathOf = (u) => String(u || '').split('?')[0];
-    const embedded = (a) => Array.isArray(skipPreviewUrls) && skipPreviewUrls.some(u => pathOf(u) === pathOf(a.url));
-    const seenImg = new Set();
-    const images = artifacts.filter(a => {
-        if (!previews || !a || !a.url || !isImageArtifact(a) || embedded(a)) return false;
-        const k = pathOf(a.url);
-        if (seenImg.has(k)) return false;
-        seenImg.add(k);
+    const seen = new Set((skipPreviewUrls || []).map(pathOf));
+    const images = (artifacts || []).filter(a => {
+        const k = a && pathOf(a.url);
+        if (!k || seen.has(k)) return false;
+        seen.add(k);
         return true;
     });
+    if (!images.length) return null;
+    return (
+        <div className={`artifact-images${images.length === 1 ? ' is-one' : ''}`}>
+            {images.map((a, i) => <ArtifactImage key={`${a.url}:${i}`} a={a} />)}
+        </div>
+    );
+}
+
+/**
+ * ArtifactList — the files of ONE tool call, inside its details. The files of
+ * a whole reply are sorted (ReplyFiles). The filename link opens in a new tab
+ * (the server sends `inline` for types a browser can show); the download icon
+ * appends `?download=1`, which forces a save dialog in browsers that ignore
+ * the HTML `download` attribute.
+ */
+export default function ArtifactList({ artifacts }) {
+    if (!Array.isArray(artifacts) || artifacts.length === 0) return null;
     const files = artifacts.filter(a => a && a.url && a.name);
     return (
         <div className="artifact-list">
-            {images.length > 0 && (
-                <div className={`artifact-images${images.length === 1 ? ' is-one' : ''}`}>
-                    {images.map((a, i) => <ArtifactImage key={'img:' + (a.runId || '') + ':' + a.name + ':' + i} a={a} />)}
-                </div>
-            )}
             {files.map((a, i) => {
                 const Icon = iconFor(a.name);
                 const sizeText = fmtSize(a.size);

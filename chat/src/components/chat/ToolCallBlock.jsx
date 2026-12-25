@@ -248,7 +248,7 @@ export default function ToolCallBlock({ tool, browserInline = false }) {
                         <VideoBlock spec={videoSpec} />
                     )}
                     {hasArtifacts && !hasBrowser && (
-                        <ArtifactList artifacts={artifacts} previews={false} />
+                        <ArtifactList artifacts={artifacts} />
                     )}
                     {hasArgs && !hasBrowser && (
                         argEntries && argEntries.length > 0 ? (

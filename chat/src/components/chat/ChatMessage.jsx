@@ -14,7 +14,7 @@ import { lazyPart } from '../../utils/lazyPart';
 import ChartBlock from './LazyChart';
 import ImageBlock from './ImageBlock';
 import VideoBlock from './VideoBlock';
-import ArtifactList from './ArtifactList';
+import ReplyFiles from './ReplyFiles';
 import { MessageFiles, QuestionText, questionLength, FoldedAnswer, FoldButton, MessageActions } from './MessageParts';
 import { useChatStore } from '../../stores/useChatStore';
 import { splitNarration, totalToolMs } from '../../utils/narrationSegments';
@@ -101,6 +101,7 @@ const TOOL_VERBS = {
     hex_dump: 'Reading bytes',
     gdb_batch: 'Running the debugger',
     send_file: 'Sending file',
+    compile_code: 'Compiling',
     run_python: 'Running script',
     run_node: 'Running script',
     make_downloadable: 'Preparing download',
@@ -972,10 +973,10 @@ function WorkingNotes({ segments, toolCalls, open, onToggle, isStreaming, pair, 
     );
 }
 
-// Languages of the fenced blocks the Artifacts panel can show.
-const previewableFences = (text) => (String(text || '').match(/```[\w-]*\s*(?:\[[^\]]+\])?\n[\s\S]*?```/g) || [])
-    .map(block => (block.match(/^```(\w+)/) || [])[1] || '')
-    .filter(lang => PREVIEWABLE_LANGS.has(lang.toLowerCase()));
+// The fenced blocks the Artifacts panel can show.
+const previewableFences = (text) => [...String(text || '').matchAll(/```(\w+)?\s*(?:\[[^\]]+\])?\n([\s\S]*?)```/g)]
+    .map(m => ({ lang: m[1] || '', source: m[2].trimEnd() }))
+    .filter(b => PREVIEWABLE_LANGS.has(b.lang.toLowerCase()));
 
 const embeddedPictures = (text) => (String(text || '').match(/!\[[^\]]*\]\(([^)\s]+)/g) || [])
     .map(m => m.replace(/^!\[[^\]]*\]\(/, ''));
@@ -1235,8 +1236,6 @@ export default React.memo(function ChatMessage({
     const calls = Array.isArray(toolCalls) ? toolCalls.filter(Boolean) : [];
     const charts = calls.filter(tc => tc.chartSpec);
     const videos = calls.filter(tc => tc.videoSpec);
-    const files = calls.flatMap(tc => (Array.isArray(tc.artifacts) ? tc.artifacts : [])
-        .filter(a => a && a.url && a.name && !(tc.browserAgent && /^browser-agent-/.test(a.name))));
     const previews = isStreaming ? [] : previewableFences(displayContent);
 
     return (
@@ -1359,21 +1358,17 @@ export default React.memo(function ChatMessage({
                             {videos.map((tc, idx) => <VideoBlock key={idx} spec={tc.videoSpec} />)}
                         </div>
                     )}
-                    {files.length > 0 && (
-                        <div className="msg-files">
-                            {/* A picture the text already shows is not previewed again. */}
-                            <ArtifactList artifacts={files} skipPreviewUrls={embeddedPictures(displayContent)} />
-                        </div>
-                    )}
+                    {/* A picture the text already shows is not previewed again. */}
+                    {calls.length > 0 && <ReplyFiles toolCalls={calls} skipPreviewUrls={embeddedPictures(displayContent)} onOpen={onOpenArtifacts} />}
 
                     {/* Code the Artifacts panel can show. */}
                     {!isStreaming && onOpenArtifacts && previews.length > 0 && (
-                        <button type="button" onClick={onOpenArtifacts} className="msg-artifact-card">
+                        <button type="button" onClick={() => onOpenArtifacts({ source: previews[0].source })} className="msg-artifact-card">
                             <span className="msg-artifact-icon"><CodeIcon strokeWidth={1.75} /></span>
                             <span className="msg-artifact-text">
-                                <span className="msg-artifact-title">{previews.length} code artifact{previews.length === 1 ? '' : 's'}</span>
+                                <span className="msg-artifact-title">{previews.length === 1 ? 'Preview' : `${previews.length} previews`}</span>
                                 <span className="msg-artifact-sub">
-                                    {previews[0]}{previews.length > 1 ? ` + ${previews.length - 1} more` : ''} · Open in panel
+                                    {previews.map(b => b.lang).slice(0, 3).join(', ')}{previews.length > 3 ? ` + ${previews.length - 3} more` : ''} · Open in panel
                                 </span>
                             </span>
                             <Eye className="msg-artifact-go" strokeWidth={1.75} />

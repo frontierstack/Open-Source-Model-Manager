@@ -36,11 +36,11 @@ export function Segments({ label, value, options, onChange }) {
 /**
  * What is a side panel or a dialog on a computer takes the whole screen on a
  * phone: a 48px bar with the name, `actions` and the close button, `tools`
- * (tabs, a search field) below it, the content, and `foot` for the buttons
- * that finish it. On its side the tools move up into the bar. Used for files
+ * (tabs, a search field) below it, `sub` for a row that belongs to the content
+ * but does not scroll, the content, and `foot` for the buttons that finish it. On its side the tools move up into the bar. Used for files
  * (artifacts, sent files) and for the pages of the automation editor.
  */
-export default function PhonePage({ name, meta, lead, label, className = '', tools, actions, foot, closeLabel = 'Close', closeDisabled, onClose, children }) {
+export default function PhonePage({ name, meta, lead, label, className = '', tools, actions, sub, foot, closeLabel = 'Close', closeDisabled, onClose, children }) {
     const ref = useRef(null);
     useOverlay(true, onClose, ref);
     return createPortal(
@@ -61,6 +61,7 @@ export default function PhonePage({ name, meta, lead, label, className = '', too
                     </button>
                 </div>
             </div>
+            {sub}
             <div className="page-body">{children}</div>
             {foot && <div className="page-foot">{foot}</div>}
         </div>,

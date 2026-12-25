@@ -7,6 +7,8 @@ import ChatMessages from './ChatMessages';
 import ChatInput from './ChatInput';
 import ArtifactsPanel, { extractArtifacts, langFromName } from './ArtifactsPanel';
 import { extractCodeDraft, languageForTool } from '../../utils/toolCodeArtifacts';
+import { fileArtifacts } from '../../utils/artifacts';
+import { buildEntries, openable } from '../../utils/artifactEntries';
 import ConvoHeader from './ConvoHeader';
 import { warmPreview } from '../../utils/linkPreview';
 import { withFiles, userMessage, filesForServer, modelReads, joinSteered } from '../../utils/outgoing';
@@ -494,12 +496,13 @@ function joinContinuation(original, cont) {
  * open the panel manually. The streaming artifact's id matches the id the same
  * block gets once it commits to `messages`, so the panel transitions seamlessly.
  */
-function LiveArtifacts({ messages, committed, open, setOpen, activeId, onSelect }) {
+function LiveArtifacts({ messages, committed, open, setOpen, activeId, request, onSelect, listRef }) {
     const streamingContent = useChatStore(s => s.streamingContent);
     const isStreaming = useChatStore(s => s.isStreaming);
     // Code being written inside a streaming TOOL CALL (create_file etc.) —
     // the other way a deliverable gets written, and the more common one.
     const toolDrafts = useChatStore(s => s.streamingToolDrafts);
+    const liveCalls = useChatStore(s => s.streamingToolCalls);
     const phone = usePhone();
     // `committed` = artifacts of the saved messages, computed by the parent only
     // when the messages change (not per token).
@@ -534,8 +537,13 @@ function LiveArtifacts({ messages, committed, open, setOpen, activeId, onSelect 
                 }];
             }
         }
+        if (isStreaming) {
+            const files = fileArtifacts(liveCalls, messages.length);
+            if (files.length) list = [...list.filter(a => !(a.messageIdx === messages.length && files.some(f => f.title === a.title))), ...files];
+        }
         return list;
-    }, [committed, isStreaming, streamingContent, toolDrafts, messages.length]);
+    }, [committed, isStreaming, streamingContent, toolDrafts, liveCalls, messages.length]);
+    listRef.current = artifacts; // what a click in the chat can open
     // Auto-open the panel once when streaming code first appears, except on a
     // phone: there it would cover the reply that is being read. seenRef stays
     // true for the rest of the stream so a user who closes it isn't fought; it
@@ -554,6 +562,7 @@ function LiveArtifacts({ messages, committed, open, setOpen, activeId, onSelect 
             open={open && artifacts.length > 0}
             artifacts={artifacts}
             activeId={activeId}
+            request={request}
             onSelect={onSelect}
             onClose={() => setOpen(false)}
         />
@@ -579,6 +588,8 @@ export default function ChatContainer({
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [artifactsOpen, setArtifactsOpen] = useState(false);
     const [activeArtifactId, setActiveArtifactId] = useState(null);
+    const [artifactsRequest, setArtifactsRequest] = useState(null); // { tab, n }: see useArtifact
+    const allArtifactsRef = useRef([]);
     const [queuedMessages, setQueuedMessages] = useState([]); // typed while a reply runs, see handleQueueMessage
     const queuedRef = useRef(queuedMessages);
     queuedRef.current = queuedMessages;
@@ -3770,8 +3781,26 @@ export default function ChatContainer({
         () => queuedMessages.filter(q => q.conversationId === activeConversationId && (q.status === 'starting' || q.status === 'working' || q.status === 'done')),
         [queuedMessages, activeConversationId]
     );
-    const hasArtifacts = artifacts.length > 0;
-    const openArtifacts = useMemo(() => (hasArtifacts ? () => setArtifactsOpen(true) : null), [hasArtifacts]);
+    // One entry per document: its formats and versions are inside it.
+    const artifactEntries = useMemo(() => buildEntries(artifacts), [artifacts]);
+    const showArtifacts = (tab, id) => {
+        if (id) setActiveArtifactId(id);
+        setArtifactsRequest(r => ({ tab, n: (r ? r.n : 0) + 1 }));
+        setArtifactsOpen(true);
+    };
+    // A click on a file ({ url }) or a preview ({ source }) in a reply. False
+    // when the panel does not have it: the click then opens a new tab.
+    const openArtifacts = useCallback(({ url, source }) => {
+        const path = (u) => String(u || '').split('?')[0];
+        const hit = [...allArtifactsRef.current].reverse().find(a => (url ? path(a.url) === path(url) : a.source === source));
+        if (hit) showArtifacts('preview', hit.id);
+        return !!hit;
+    }, []);
+    const toggleArtifacts = () => {
+        if (artifactsOpen) setArtifactsOpen(false);
+        else if (artifactEntries.length > 1) showArtifacts('list');
+        else showArtifacts('preview', openable(artifactEntries[0]).id);
+    };
     const [settingsUsed, setSettingsUsed] = useState(false);
     useEffect(() => { if (settingsOpen) setSettingsUsed(true); }, [settingsOpen]);
 
@@ -3838,9 +3867,9 @@ export default function ChatContainer({
                     onToggleFavorite={handleToggleFavorite}
                     onRenameConversation={handleRenameConversation}
                     onDeleteConversation={handleDeleteConversation}
-                    artifactCount={artifacts.length}
+                    artifactCount={artifactEntries.length}
                     artifactsOpen={artifactsOpen}
-                    onToggleArtifacts={artifacts.length > 0 ? () => setArtifactsOpen(o => !o) : null}
+                    onToggleArtifacts={artifactEntries.length > 0 ? toggleArtifacts : null}
                 />
 
                 {/* One chat box for both: in the middle of an empty chat (on phones
@@ -3906,7 +3935,9 @@ export default function ChatContainer({
                 open={artifactsOpen}
                 setOpen={setArtifactsOpen}
                 activeId={activeArtifactId}
+                request={artifactsRequest}
                 onSelect={setActiveArtifactId}
+                listRef={allArtifactsRef}
             />
 
             {/* Settings drawer */}

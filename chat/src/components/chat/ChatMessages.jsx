@@ -10,7 +10,7 @@ import { layoutId, textWidthId } from '../../utils/chatLayouts';
  * via selectors so that only THIS component re-renders on each token, not the
  * entire ChatContainer → ChatMessages prop chain.
  */
-function StreamingMessage() {
+function StreamingMessage({ onOpenArtifacts }) {
     const streamingContent = useChatStore(state => state.streamingContent);
     const streamingReasoning = useChatStore(state => state.streamingReasoning);
     const streamingToolCalls = useChatStore(state => state.streamingToolCalls);
@@ -168,6 +168,7 @@ function StreamingMessage() {
             streamingContent={streamingContent}
             streamingReasoning={streamingReasoning}
             toolCalls={liveToolCalls.length ? liveToolCalls : undefined}
+            onOpenArtifacts={onOpenArtifacts}
             streamingStatus={streamingStatus}
             handoff={streamingHandoff}
             modelName={assistantLabel({
@@ -445,7 +446,7 @@ const ChatMessages = React.memo(function ChatMessages({
             ))}
 
             {/* Streaming message — reads content from store directly */}
-            {isStreaming && <StreamingMessage />}
+            {isStreaming && <StreamingMessage onOpenArtifacts={onOpenArtifacts} />}
 
             {/* Parallel replies in flight — each gets its own live window */}
             {parallelTurns.map(turn => <ParallelTurn key={turn.id} turn={turn} />)}
