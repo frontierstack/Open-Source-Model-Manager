@@ -27431,6 +27431,10 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     });
 
                     response.data.on('end', () => {
+                        // Strata ends a stream by closing the connection, so
+                        // hanging up on a stopped reply reads as a normal end.
+                        // That turn is already over and its response closed.
+                        if (settled) return;
                         // If a reasoning loop was detected mid-round, the stream
                         // is being aborted — settle the sentinel and skip the
                         // trailing-buffer drain (it would only re-append the
@@ -32339,6 +32343,9 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 targetUserId: req.userId
             });
 
+            // Nothing may be sent after this: a late write is not thrown, it is
+            // an 'error' event nobody listens to (an uncaught exception).
+            clientConnected = false;
             try {
                 res.end();
             } catch (endErr) { /* client disconnected */ }
