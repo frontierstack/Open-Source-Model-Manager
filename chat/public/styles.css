@@ -8114,14 +8114,17 @@ textarea.set-input.tpl-code { max-height: 360px; overflow: auto; font-family: va
    `--fs` next to a font-size: inside .msg-root and .artifacts-panel the size
    comes from it (index.css, "Type-scale guard"). */
 
-/* ── The docked panel ──
-   Beside the sidebar the chat keeps 360px, unless the panel was dragged wider
+/* ── The panel ──
+   Docked: beside the sidebar the chat keeps 360px, unless the panel was dragged wider
    on purpose. A window too small for all three (a tablet held upright) shows
    the panel over the chat instead of squeezing both. */
-.artifacts-panel--docked { position: relative; width: min(var(--dock), max(var(--dock-min), 100vw - 628px)); }
+.artifacts-panel--docked { position: relative; flex-shrink: 0; height: 100%; border-left: 1px solid var(--rule); width: min(var(--dock), max(var(--dock-min), 100vw - 628px)); }
 @media (max-width: 947px) {
     .artifacts-panel--docked { position: fixed; inset: 0 0 0 auto; z-index: 45; width: min(var(--dock), 100vw - 56px); box-shadow: -24px 0 60px -20px rgb(0 0 0 / .5); }
 }
+
+/* Filling the screen: over the chat and the sidebar. */
+.artifacts-panel--full { position: fixed; inset: 0; z-index: 60; outline: none; }
 
 /* ── One file ── */
 .art-rows { display: flex; flex-direction: column; min-width: 0; }
