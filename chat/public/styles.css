@@ -8123,6 +8123,9 @@ textarea.set-input.tpl-code { max-height: 360px; overflow: auto; font-family: va
     .artifacts-panel--docked { position: fixed; inset: 0 0 0 auto; z-index: 45; width: min(var(--dock), 100vw - 56px); box-shadow: -24px 0 60px -20px rgb(0 0 0 / .5); }
 }
 
+/* Undocked: a window over the chat. Its place and size are set on the element. */
+.artifacts-panel--floating { position: fixed; z-index: 60; border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 24px 60px -12px rgb(0 0 0 / .55); overflow: hidden; }
+
 /* Filling the screen: over the chat and the sidebar. */
 .artifacts-panel--full { position: fixed; inset: 0; z-index: 60; outline: none; }
 
