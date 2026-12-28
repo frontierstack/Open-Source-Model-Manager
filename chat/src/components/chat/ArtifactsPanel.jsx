@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, Eye, Code, Copy, Download, Files, FileText, Maximize2, Minimize2 } from 'lucide-react';
+import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { X, Eye, Code, Copy, Download, Files, FileText, Maximize2, Minimize2, PanelRight, PictureInPicture2 } from 'lucide-react';
 import { useOverlay, usePhone } from '../../utils/overlay';
 import { pageZoom } from '../../utils/viewport';
 import { artifactName, describeArtifact, downloadArtifact, extractArtifacts, fmtWhen, langFromName } from '../../utils/artifacts';
@@ -14,15 +14,30 @@ import RunnablePreview from './RunnablePreview';
 export { extractArtifacts, langFromName };
 
 /**
- * Pages, documents and files of the chat: a panel at the side that can fill
- * the screen, and on a phone a page of its own.
+ * Pages, documents and files of the chat: a panel at the side, which can be
+ * undocked into a window to drag around and can fill the screen. On a phone a
+ * page of its own.
  */
 export default function ArtifactsPanel(props) {
     return usePhone() ? <ArtifactsPage {...props} /> : <DockedPanel {...props} />;
 }
 
-// Window width and drag distance as CSS lengths ("Desktop site" zooms the page).
+// Window size and drag distance as CSS lengths ("Desktop site" zooms the page).
 const winW = () => window.innerWidth / pageZoom();
+const winH = () => window.innerHeight / pageZoom();
+
+// The floating window, whole inside the browser window. Its saved place may be
+// from a bigger screen: out of sight, its own "Dock" button is out of reach too.
+function fitWindow({ x, y, w, h }) {
+    const size = (v, normal, min, max) => Math.min(Math.max(Number.isFinite(v) ? v : normal, min), max);
+    const width = size(w, 560, 360, winW());
+    const height = size(h, 640, 300, winH());
+    return {
+        x: size(x, winW() - 620, 0, Math.max(0, winW() - width)),
+        y: size(y, 96, 0, Math.max(0, winH() - height)),
+        w: width, h: height,
+    };
+}
 
 function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClose }) {
     const { active, tab, setTab, fileSource, copied, copy } = useArtifact(artifacts, activeId, request);
@@ -32,9 +47,9 @@ function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClos
     const list = tab === 'list';
     const pick = (a) => { onSelect?.(a.id); setTab(t => (t === 'list' ? 'preview' : t)); };
 
-    // The width it was dragged to is kept in this browser. Filling the screen is
-    // not: the panel opens by itself while a page is written, and would then
-    // cover the reply that is being read.
+    // Width, docked or floating, and the place of the floating window are kept in
+    // this browser. Filling the screen is not: the panel opens by itself while a
+    // page is written, and would then cover the reply that is being read.
     const [docW, setDocW] = useState(() => {
         const v = parseInt(localStorage.getItem('artifactsPanelWidth'), 10);
         // Default roomier (640) so an HTML/app preview fits without being cut
@@ -43,6 +58,18 @@ function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClos
         const cap = Math.max(640, Math.round(winW() * 0.92));
         return Number.isFinite(v) ? Math.max(320, Math.min(v, cap)) : 640;
     });
+    const [floating, setFloating] = useState(() => localStorage.getItem('artifactsPanelDetached') === '1');
+    const [winPos, setWinPos] = useState(() => {
+        try { return JSON.parse(localStorage.getItem('artifactsPanelFloat')) || {}; } catch (_) { return {}; }
+    });
+    // winPos is where it was put, win is where it fits right now.
+    const win = fitWindow(winPos);
+    const [, refit] = useReducer(n => n + 1, 0);
+    useEffect(() => {
+        if (!open || !floating) return undefined;
+        window.addEventListener('resize', refit);
+        return () => window.removeEventListener('resize', refit);
+    }, [open, floating]);
     const [full, setFull] = useState(false);
     const panelRef = useRef(null);
     useEffect(() => { if (!open) setFull(false); }, [open]);
@@ -52,18 +79,20 @@ function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClos
     const [dragging, setDragging] = useState(false);
 
     useEffect(() => { try { localStorage.setItem('artifactsPanelWidth', String(Math.round(docW))); } catch (_) {} }, [docW]);
+    useEffect(() => { try { localStorage.setItem('artifactsPanelDetached', floating ? '1' : '0'); } catch (_) {} }, [floating]);
+    useEffect(() => { try { localStorage.setItem('artifactsPanelFloat', JSON.stringify(winPos)); } catch (_) {} }, [winPos]);
 
     // Binds window listeners for one drag and restores selection and cursor on
-    // release. `onMove(dx)` gets the distance from the press point.
+    // release. `onMove(dx, dy)` gets the distance from the press point.
     const startDrag = (e, onMove, cursor) => {
         if (e.button !== 0) return;
         e.preventDefault();
         e.stopPropagation();
-        const sx = e.clientX;
+        const sx = e.clientX, sy = e.clientY;
         setDragging(true);
         document.body.style.userSelect = 'none';
         document.body.style.cursor = cursor;
-        const move = (ev) => onMove((ev.clientX - sx) / pageZoom());
+        const move = (ev) => onMove((ev.clientX - sx) / pageZoom(), (ev.clientY - sy) / pageZoom());
         const up = () => {
             window.removeEventListener('mousemove', move);
             window.removeEventListener('mouseup', up);
@@ -85,13 +114,31 @@ function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClos
             setDocW(w);
         }, 'col-resize');
     };
+    const onFloatMove = (e) => {
+        const s = win;
+        startDrag(e, (dx, dy) => {
+            const { x, y } = fitWindow({ ...s, x: s.x + dx, y: s.y + dy });
+            setWinPos(p => ({ ...p, x, y }));
+        }, 'grabbing');
+    };
+    const onFloatResize = (e) => {
+        const s = win;
+        startDrag(e, (dx, dy) => {
+            const w = Math.max(360, Math.min(s.w + dx, winW() - s.x));
+            const h = Math.max(300, Math.min(s.h + dy, winH() - s.y));
+            setWinPos({ ...s, w, h });
+        }, 'nwse-resize');
+    };
 
     if (!open) return null;
 
-    // Place and width: .artifacts-panel--docked / --full in files.css.
+    // Place and look: .artifacts-panel--docked / --floating / --full in files.css.
+    const mode = full ? 'full' : floating ? 'floating' : 'docked';
+    const movable = mode === 'floating';
     const panelStyle = {
         background: 'var(--bg-2)',
         display: 'flex', flexDirection: 'column',
+        ...(movable ? { left: win.x, top: win.y, width: win.w, height: win.h } : {}),
         '--dock': `${docW}px`, '--dock-min': docW > 640 ? `${docW}px` : '320px',
     };
     const header = {
@@ -135,9 +182,9 @@ function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClos
             {dragging && (
                 <div style={{ position: 'fixed', inset: 0, zIndex: 200 }} />
             )}
-            <aside ref={panelRef} style={panelStyle} className={`artifacts-panel artifacts-panel--${full ? 'full' : 'docked'}`}>
+            <aside ref={panelRef} style={panelStyle} className={`artifacts-panel artifacts-panel--${mode}`}>
             {/* Docked: left-edge resize handle */}
-            {!full && (
+            {mode === 'docked' && (
                 <div
                     onMouseDown={onDockResize}
                     title="Drag to resize"
@@ -148,7 +195,10 @@ function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClos
                 />
             )}
             <div style={header}>
-                <div style={{ flex: 1, minWidth: 0 }}>
+                <div
+                    style={{ flex: 1, minWidth: 0, cursor: movable ? 'move' : 'default' }}
+                    onMouseDown={movable ? onFloatMove : undefined}
+                >
                     <div style={{
                         fontSize: 10.5, '--fs': '10.5px', color: 'var(--ink-3)',
                         letterSpacing: '.06em', textTransform: 'uppercase', fontWeight: 600,
@@ -173,11 +223,23 @@ function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClos
                         <Download strokeWidth={1.75} />
                     </button>
                 )}
+                {!full && (
+                    <button
+                        className="ui-icon-btn"
+                        onClick={() => setFloating(f => !f)}
+                        title={floating ? 'Dock to the side' : 'Undock into a floating window'}
+                        aria-label={floating ? 'Dock to the side' : 'Undock into a floating window'}
+                    >
+                        {floating
+                            ? <PanelRight strokeWidth={1.75} />
+                            : <PictureInPicture2 strokeWidth={1.75} />}
+                    </button>
+                )}
                 <button
                     className="ui-icon-btn"
                     onClick={() => setFull(f => !f)}
-                    title={full ? 'Back to the side (Esc)' : 'Fill the screen'}
-                    aria-label={full ? 'Back to the side' : 'Fill the screen'}
+                    title={full ? 'Leave full screen (Esc)' : 'Full screen'}
+                    aria-label={full ? 'Leave full screen' : 'Full screen'}
                 >
                     {full
                         ? <Minimize2 strokeWidth={1.75} />
@@ -248,6 +310,19 @@ function DockedPanel({ open, artifacts = [], activeId, request, onSelect, onClos
                     </button>
                 )}
             </div>
+            {/* Floating: bottom-right resize grip */}
+            {movable && (
+                <div
+                    onMouseDown={onFloatResize}
+                    title="Drag to resize"
+                    style={{
+                        position: 'absolute', right: 0, bottom: 0,
+                        width: 18, height: 18, cursor: 'nwse-resize', zIndex: 10,
+                        background: 'linear-gradient(135deg, transparent 50%, var(--ink-4) 50%, var(--ink-4) 62%, transparent 62%, transparent 74%, var(--ink-4) 74%, var(--ink-4) 86%, transparent 86%)',
+                        borderBottomRightRadius: 12,
+                    }}
+                />
+            )}
             </aside>
         </>
     );
