@@ -118,7 +118,7 @@ function ToastContainer({ toasts, onDismiss }) {
         const update = () => ref.current && place(ref.current);
         update();
         // The toolbar's width changes with the sidebar, the panel and the window;
-        // the interval is for a floating panel, dialogs and a growing chat box.
+        // the interval is for the panel filling the screen, dialogs and a growing chat box.
         const bar = document.querySelector('.app-toolbar');
         const watch = new ResizeObserver(update);
         if (bar) watch.observe(bar);
