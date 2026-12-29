@@ -671,9 +671,14 @@ function planHandoff({ roles, targetModel, userText, mode, running, hasAttachmen
         if (m === 'off' || !isLoaded(primary) || !isLoaded(secondary)) return null;
         return on === primary ? secondary : on === secondary ? primary : null;
     };
-    const alone = (reason, runOn) => {
+    const alone = (why, runOn) => {
         const on = runOn || requested;
         const partner = partnerOf(on);
+        // An easy turn says so whatever else is true of the pair (none set up,
+        // switched off, a third model): the chat answers a greeting or a sum
+        // with a short prompt and no tool list by that reason, and one model
+        // with the pair off is the most common setup of all.
+        const reason = easy.easy && !/^easy turn:/.test(String(why)) ? `easy turn: ${easy.reason}` : why;
         return {
             runOn: on,
             switched: !!(on && on !== requested),
