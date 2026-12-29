@@ -11,6 +11,7 @@ const NAMES = {
     crawl_pages: 'Several pages',
     compile_code: 'Compile',
     build_web_app: 'Build page',
+    run_app: 'Live app',
     code_libraries: 'Libraries',
     run_python: 'Python',
     run_node: 'Node',

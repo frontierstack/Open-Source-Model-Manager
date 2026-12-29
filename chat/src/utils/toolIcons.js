@@ -3,7 +3,7 @@
 import {
     Globe, FileText, FileEdit, Code2, Hammer, Terminal, Search, FolderOpen, FolderSearch, GitBranch, BarChart3,
     Image as ImageIcon, Camera, Film, Download, Archive, ListOrdered, ArrowLeftRight, BookOpen, Bug, ScanText,
-    Mic, Users, Workflow, Shield, Wrench, Database, FileSpreadsheet, Link as LinkIcon, Mail, Package, Binary, Lightbulb, MousePointerClick,
+    Mic, Users, Workflow, Shield, Wrench, Database, FileSpreadsheet, Link as LinkIcon, Mail, Package, Binary, Lightbulb, MousePointerClick, Server,
 } from 'lucide-react';
 
 const RULES = [
@@ -18,6 +18,7 @@ const RULES = [
     [/^(render_chart|chart_plot|fetch_timeseries)$/, BarChart3],
     [/^count_entries$/, ListOrdered],
     [/^(compile_code|build_web_app)$/, Hammer],
+    [/^run_app$/, Server],
     [/^code_libraries$/, BookOpen],
     [/^(run_python|run_node|run_npm|save_tool|create_tool|update_tool)$/, Code2],
     [/^(run_bash|run_powershell|run_cmd|bash|powershell|sandbox_bash|shell_\w+|ssh_connect)$/, Terminal],

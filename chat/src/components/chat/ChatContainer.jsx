@@ -6,6 +6,8 @@ import ChatSidebar from './ChatSidebar';
 import ChatMessages from './ChatMessages';
 import ChatInput from './ChatInput';
 import ArtifactsPanel, { extractArtifacts, langFromName } from './ArtifactsPanel';
+import LiveAppPanel from './LiveApp';
+import { closeLiveApp, useOpenLiveApp } from '../../utils/liveApps';
 import { extractCodeDraft, languageForTool } from '../../utils/toolCodeArtifacts';
 import { fileArtifacts } from '../../utils/artifacts';
 import { buildEntries, openable } from '../../utils/artifactEntries';
@@ -358,6 +360,7 @@ function buildNativeChipEntries(streamingToolCalls) {
             agents: Array.isArray(tc.agents) && tc.agents.length ? tc.agents : undefined,
             agentResults: agentResultsOf(tc.name, tc.result),
             // browser_agent: the live browser panel (steps + screenshots).
+            liveApp: tc.liveApp || (tc.result && typeof tc.result === 'object' && tc.result.liveApp) || undefined,
             browserAgent: tc.browserAgent || (tc.result && typeof tc.result === 'object' && tc.result.browserAgent) || undefined,
         });
     }
@@ -588,6 +591,10 @@ export default function ChatContainer({
     const [chatsState, setChatsState] = useState('loading'); // loading | ready | failed
     const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
     const [artifactsOpen, setArtifactsOpen] = useState(false);
+    // One panel at a time beside the chat: files or a live app.
+    const liveAppOpen = useOpenLiveApp();
+    useEffect(() => { if (liveAppOpen) setArtifactsOpen(false); }, [liveAppOpen]);
+    useEffect(() => { if (artifactsOpen) closeLiveApp(); }, [artifactsOpen]);
     const [activeArtifactId, setActiveArtifactId] = useState(null);
     const [artifactsRequest, setArtifactsRequest] = useState(null); // { tab, n }: see useArtifact
     const allArtifactsRef = useRef([]);
@@ -3949,6 +3956,8 @@ export default function ChatContainer({
                 onSelect={setActiveArtifactId}
                 listRef={allArtifactsRef}
             />
+
+            <LiveAppPanel />
 
             {/* Settings drawer */}
             {(settingsOpen || settingsUsed) && <ChatSettings

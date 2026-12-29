@@ -15,6 +15,7 @@ import ChartBlock from './LazyChart';
 import ImageBlock from './ImageBlock';
 import VideoBlock from './VideoBlock';
 import ReplyFiles from './ReplyFiles';
+import { LiveAppCards } from './LiveApp';
 import { MessageFiles, QuestionText, questionLength, FoldedAnswer, FoldButton, MessageActions } from './MessageParts';
 import { useChatStore } from '../../stores/useChatStore';
 import { splitNarration, totalToolMs } from '../../utils/narrationSegments';
@@ -103,6 +104,7 @@ const TOOL_VERBS = {
     send_file: 'Sending file',
     compile_code: 'Compiling',
     build_web_app: 'Building the page',
+    run_app: 'Starting the live app',
     code_libraries: 'Looking up libraries',
     run_python: 'Running script',
     run_node: 'Running script',
@@ -1360,6 +1362,7 @@ export default React.memo(function ChatMessage({
                             {videos.map((tc, idx) => <VideoBlock key={idx} spec={tc.videoSpec} />)}
                         </div>
                     )}
+                    <LiveAppCards calls={calls} />
                     {/* A picture the text already shows is not previewed again. */}
                     {calls.length > 0 && <ReplyFiles toolCalls={calls} skipPreviewUrls={embeddedPictures(displayContent)} onOpen={onOpenArtifacts} />}
 

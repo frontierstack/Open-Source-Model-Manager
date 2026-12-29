@@ -67,6 +67,7 @@ const VERBS = {
     send_file:         ['Sending file',            'Sent file'],
     compile_code:      ['Compiling',               'Compiled'],
     build_web_app:     ['Building the page',       'Built the page'],
+    run_app:           ['Starting the live app',   'Started the live app'],
     code_libraries:    ['Looking up libraries',    'Looked up libraries'],
     run_python:        ['Running Python',          'Ran Python'],
     run_node:          ['Running Node',            'Ran Node'],

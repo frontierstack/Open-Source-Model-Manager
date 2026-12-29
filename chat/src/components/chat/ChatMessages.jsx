@@ -132,6 +132,7 @@ function StreamingMessage({ onOpenArtifacts }) {
             // delegate: live worker-agent progress (delegate_progress frames)
             // and, once the result is in, each agent's compact outcome.
             agents: Array.isArray(tc.agents) && tc.agents.length ? tc.agents : undefined,
+            liveApp: tc.liveApp || (r && typeof r === 'object' && r.liveApp) || undefined,
             browserAgent: tc.browserAgent || (r && typeof r === 'object' && r.browserAgent) || undefined,
             agentResults: (tc.name === 'delegate' && r && typeof r === 'object' && Array.isArray(r.results))
                 ? r.results.slice(0, 8).map(x => ({

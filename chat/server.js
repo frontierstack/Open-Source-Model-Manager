@@ -45,6 +45,8 @@ const assetCacheControl = (req, filePath) => (req.query.v === assetVersion() || 
 // `index: false` disables express.static's default behavior of serving
 // public/index.html for `/`, so our custom handler below (which rewrites
 // bundle/styles URLs with a cache-bust stamp) always runs for HTML requests.
+// No other page may show the chat in a frame (a live app is the same site on another port).
+app.use((req, res, next) => { res.setHeader('X-Frame-Options', 'SAMEORIGIN'); res.setHeader('Content-Security-Policy', "frame-ancestors 'self'"); next(); });
 app.use(compressedAssets(path.join(__dirname, 'public'), assetCacheControl));
 app.use(express.static(path.join(__dirname, 'public'), {
     index: false,
