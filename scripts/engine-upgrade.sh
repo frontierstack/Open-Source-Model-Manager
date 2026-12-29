@@ -363,7 +363,7 @@ test_image() {
 # unloads the model, one KEY=VALUE per line), else a safe default.
 strata_test_env() {
     local f="$STATE_DIR/strata-test.env"
-    if [ -s "$f" ]; then grep -E '^(FAMILY|MODEL|MODEL_PATH|CONTEXT|PARALLEL|KV|VISION|TUNE|STRATA_SET|GPU_ROLES|GPU|GPUS)=' "$f"; return; fi
+    if [ -s "$f" ]; then grep -E '^(FAMILY|MODEL|MODEL_PATH|CONTEXT|PARALLEL|KV|VISION|TUNE|STRATA_SET|DRAFTING|GPU_ROLES|GPU|GPUS)=' "$f"; return; fi
     printf '%s\n' FAMILY=qwen MODEL=Q2_0 CONTEXT=65536 PARALLEL=1 KV=q4_0 VISION=off TUNE=skip 'STRATA_SET=kv-resident=0 host-core=first'
     [ -d "$MODELS_DIR/Qwen3.8-Flash-Next-Q2_0" ] && echo "MODEL_PATH=/models/Qwen3.8-Flash-Next-Q2_0"
 }
@@ -394,7 +394,14 @@ test_strata() {
     # The test preset is ours alone. One left by an earlier test of ANOTHER
     # model file makes Strata refuse to start ("belongs to ..., not ..."),
     # on the new and the old version alike.
-    rm -f "$MODELS_DIR"/.strata-data/state/strata/launch/upgrade-test.* 2>/dev/null || true
+    # Strata also keeps every --set a preset was ever started with and merges
+    # later ones on top (config/strata/launch-presets), so a test would run
+    # with the settings of the tests before it. Clear all of the preset.
+    local sd="$MODELS_DIR/.strata-data"
+    rm -f "$sd"/state/strata/launch/upgrade-test.* "$sd"/config/strata/launch-presets/upgrade-test.json \
+          "$sd"/config/strata/profiles/launch-upgrade-test.json "$sd"/config/strata/profiles/.launch-upgrade-test.lock \
+          "$sd"/state/strata/last-run-launch-upgrade-test.json "$sd"/state/strata/runtime/launch-upgrade-test* 2>/dev/null || true
+    rm -rf "$sd"/config/strata/profiles/.history/launch-upgrade-test 2>/dev/null || true
     if ! docker run -d --name "$name" --runtime nvidia --gpus all --shm-size 2g --ulimit memlock=-1:-1 \
             -v "$MODELS_DIR/.strata-data:/data" -v "$MODELS_DIR:/models:ro" "${envs[@]}" "$image" run > /dev/null 2>>"$LOG_FILE"; then
         echo '{"ok":false,"error":"container did not start"}'; return
