@@ -391,6 +391,10 @@ test_strata() {
     local -a envs=(-e "API_KEY=$key" -e "PORT=8080" -e "PRESET=upgrade-test")
     while IFS= read -r line; do [ -n "$line" ] && envs+=(-e "$line"); done < <(strata_test_env)
     docker rm -f "$name" > /dev/null 2>&1 || true
+    # The test preset is ours alone. One left by an earlier test of ANOTHER
+    # model file makes Strata refuse to start ("belongs to ..., not ..."),
+    # on the new and the old version alike.
+    rm -f "$MODELS_DIR"/.strata-data/state/strata/launch/upgrade-test.* 2>/dev/null || true
     if ! docker run -d --name "$name" --runtime nvidia --gpus all --shm-size 2g --ulimit memlock=-1:-1 \
             -v "$MODELS_DIR/.strata-data:/data" -v "$MODELS_DIR:/models:ro" "${envs[@]}" "$image" run > /dev/null 2>>"$LOG_FILE"; then
         echo '{"ok":false,"error":"container did not start"}'; return
