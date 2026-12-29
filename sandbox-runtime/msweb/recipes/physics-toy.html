@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Physics toy</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden; background: #fdf6e3; } canvas { display: block; touch-action: none; } button { position: fixed; top: 20px; left: 20px; padding: 12px 18px; border: 0; border-radius: 10px; background: #1d3557; color: #fff; font: 600 15px system-ui; cursor: pointer; }</style>
+</head>
+<body>
+<button>Drop ten more</button>
+<script type="module">
+import Matter from 'matter-js';
+const { Bodies, Composite, Engine, Mouse, MouseConstraint, Render, Runner } = Matter;
+const COLORS = ['#e63946', '#457b9d', '#2a9d8f', '#f4a261', '#1d3557'];
+
+const engine = Engine.create();
+const render = Render.create({ element: document.body, engine, options: { width: innerWidth, height: innerHeight, wireframes: false, background: 'transparent', pixelRatio: Math.min(devicePixelRatio, 2) } });
+const opt = () => ({ restitution: 0.6, friction: 0.1, render: { fillStyle: COLORS[Math.floor(Math.random() * COLORS.length)] } });
+const add = (x, y) => Composite.add(engine.world, Math.random() < 0.5 ? Bodies.circle(x, y, 18 + Math.random() * 26, opt()) : Bodies.rectangle(x, y, 40 + Math.random() * 50, 40 + Math.random() * 40, { ...opt(), chamfer: { radius: 8 } }));
+
+let walls = [];
+function room() {
+  Composite.remove(engine.world, walls);
+  const w = innerWidth, h = innerHeight, o = { isStatic: true };
+  walls = [Bodies.rectangle(w / 2, h + 40, w * 2, 80, o), Bodies.rectangle(-40, h / 2, 80, h * 4, o), Bodies.rectangle(w + 40, h / 2, 80, h * 4, o)];
+  Composite.add(engine.world, walls);
+  Render.setSize(render, w, h);
+}
+addEventListener('resize', room);
+room();
+
+const drop = (n) => { for (let i = 0; i < n; i++) setTimeout(() => add(80 + Math.random() * (innerWidth - 160), -40), i * 60); };
+drop(24);
+document.querySelector('button').onclick = () => drop(10);
+const mouse = Mouse.create(render.canvas);
+Composite.add(engine.world, MouseConstraint.create(engine, { mouse, constraint: { stiffness: 0.2, render: { visible: false } } }));
+render.mouse = mouse;
+Render.run(render);
+Runner.run(Runner.create(), engine);
+</script>
+</body>
+</html>

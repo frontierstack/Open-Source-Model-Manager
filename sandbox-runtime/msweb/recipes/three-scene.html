@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Three.js scene</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f1a; }
+  canvas { display: block; touch-action: none; }
+  .hud { position: fixed; left: 24px; bottom: 20px; color: #cfd8ea; font: 500 14px/1.5 'Inter Variable', system-ui, sans-serif; pointer-events: none; }
+</style>
+</head>
+<body>
+<div class="hud">Drag to look around, scroll to zoom</div>
+<script type="module">
+import '@fontsource-variable/inter';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+document.body.append(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#0b0f1a');
+scene.fog = new THREE.Fog('#0b0f1a', 12, 30);
+// Soft reflections without loading any file
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+camera.position.set(6, 4, 9);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI / 2.05;
+controls.target.set(0, 1, 0);
+
+const sun = new THREE.DirectionalLight('#ffe2b8', 3);
+sun.position.set(5, 8, 3);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+scene.add(sun);
+
+const floor = new THREE.Mesh(new THREE.CircleGeometry(20, 64), new THREE.MeshStandardMaterial({ color: '#182033', roughness: 0.6, metalness: 0.2 }));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(1, 0.32, 220, 32), new THREE.MeshPhysicalMaterial({ color: '#ff7a59', roughness: 0.18, metalness: 0.1, clearcoat: 1 }));
+knot.position.y = 1.9;
+knot.castShadow = true;
+scene.add(knot);
+
+// Many copies of one shape: InstancedMesh, one draw call
+const COUNT = 160, dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.06, 16, 16), new THREE.MeshStandardMaterial({ emissive: '#6ee7ff', emissiveIntensity: 1.4 }), COUNT);
+const seeds = Array.from({ length: COUNT }, () => ({ r: 2.5 + Math.random() * 4, a: Math.random() * 6.28, y: 0.3 + Math.random() * 4, s: 0.1 + Math.random() * 0.4 }));
+const m = new THREE.Matrix4();
+scene.add(dots);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.22, 0.4, 1));
+composer.addPass(new OutputPass());
+
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+renderer.setAnimationLoop((ms) => {
+  const t = ms / 1000;
+  knot.rotation.set(t * 0.2, t * 0.35, 0);
+  seeds.forEach((d, i) => dots.setMatrixAt(i, m.makeTranslation(Math.cos(d.a + t * d.s) * d.r, d.y + Math.sin(t + i) * 0.15, Math.sin(d.a + t * d.s) * d.r)));
+  dots.instanceMatrix.needsUpdate = true;
+  controls.update();
+  composer.render();
+});
+</script>
+</body>
+</html>

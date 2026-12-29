@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scroll story</title>
+<style>
+  :root { --night: #10131f; --sand: #f0dfc4; --ember: #ff6b3d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--night); color: var(--sand); font-family: 'Sora Variable', sans-serif; }
+  section { min-height: 100vh; display: grid; place-content: center; padding: 8vw; }
+  h1 { font: 400 clamp(3rem, 12vw, 10rem)/.95 'Bebas Neue', sans-serif; margin: 0; }
+  h1 span { display: inline-block; }
+  p { font-size: clamp(1.05rem, 2vw, 1.35rem); line-height: 1.6; max-width: 34rem; }
+  .track { height: 100vh; display: flex; align-items: center; gap: 6vw; padding: 0 10vw; width: max-content; }
+  .card { width: min(70vw, 26rem); aspect-ratio: 4/5; border-radius: 20px; padding: 28px; display: flex; flex-direction: column; justify-content: flex-end; background: linear-gradient(160deg, var(--c), #1c2136); }
+  .card b { font: 400 3.4rem/1 'Bebas Neue', sans-serif; }
+  .bar { position: fixed; inset: 0 0 auto; height: 4px; background: var(--ember); transform-origin: 0 0; transform: scaleX(0); z-index: 2; }
+</style>
+</head>
+<body>
+<div class="bar"></div>
+<section><h1 class="title">Four nights in the desert</h1><p class="lead">Scroll to walk. The route is 62 kilometres, with one well and no phone signal.</p></section>
+<div class="pin"><div class="track">
+  <div class="card" style="--c:#c2410c"><b>Night one</b><p>The heat leaves the stones at nine.</p></div>
+  <div class="card" style="--c:#0f766e"><b>Night two</b><p>The well is where the map says it is.</p></div>
+  <div class="card" style="--c:#7c2d5e"><b>Night three</b><p>Wind. We sleep sitting up.</p></div>
+  <div class="card" style="--c:#a16207"><b>Night four</b><p>Lights on the horizon: the road.</p></div>
+</div></div>
+<section><h1 class="count">0 km</h1><p>walked, by the time you reach this line.</p></section>
+<script type="module">
+import '@fontsource/bebas-neue';
+import '@fontsource-variable/sora';
+import gsap from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import { SplitText } from 'gsap/SplitText';
+import Lenis from 'lenis';
+
+gsap.registerPlugin(ScrollTrigger, SplitText);
+gsap.to('.bar', { scaleX: 1, ease: 'none', scrollTrigger: { scrub: 0.3 } });
+
+const km = { n: 0 }, count = document.querySelector('.count');
+gsap.to(km, { n: 62, ease: 'none', scrollTrigger: { trigger: '.count', start: 'top bottom', end: 'center center', scrub: true }, onUpdate: () => { count.textContent = `${Math.round(km.n)} km`; } });
+
+const track = document.querySelector('.track');
+gsap.to(track, { x: () => innerWidth - track.scrollWidth, ease: 'none', scrollTrigger: { trigger: '.pin', pin: true, scrub: 1, end: () => '+=' + (track.scrollWidth - innerWidth), invalidateOnRefresh: true } });
+
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const lenis = new Lenis();
+  lenis.on('scroll', ScrollTrigger.update);
+  gsap.ticker.add((t) => lenis.raf(t * 1000));
+  gsap.ticker.lagSmoothing(0);
+  const split = SplitText.create('.title', { type: 'words,chars' });
+  gsap.from(split.chars, { yPercent: 110, opacity: 0, rotate: 8, stagger: 0.025, duration: 0.9, ease: 'power4.out' });
+  gsap.from('.lead', { opacity: 0, y: 20, delay: 0.7, duration: 0.8 });
+}
+</script>
+</body>
+</html>

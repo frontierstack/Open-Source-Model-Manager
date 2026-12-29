@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flow field</title>
+<style>html, body { margin: 0; overflow: hidden; background: #0d1b1e; } canvas { display: block; }</style>
+</head>
+<body>
+<script type="module">
+import p5 from 'p5';
+
+new p5((p) => {
+  const PALETTE = ['#e8c547', '#f26a4b', '#58a4b0', '#f4f1de'];
+  let walkers = [];
+  const start = () => {
+    p.background('#0d1b1e');
+    walkers = Array.from({ length: 900 }, () => ({ x: p.random(p.width), y: p.random(p.height), c: p.random(PALETTE), life: p.random(60, 320) }));
+    p.noiseSeed(p.floor(p.random(1e6)));
+  };
+  p.setup = () => { p.createCanvas(p.windowWidth, p.windowHeight); start(); };
+  p.draw = () => {
+    p.strokeWeight(1.1);
+    for (const w of walkers) {
+      const a = p.noise(w.x * 0.0022, w.y * 0.0022, p.frameCount * 0.0008) * p.TWO_PI * 2.5;
+      const x = w.x + p.cos(a) * 1.8, y = w.y + p.sin(a) * 1.8;
+      const c = p.color(w.c); c.setAlpha(70);
+      p.stroke(c); p.line(w.x, w.y, x, y);
+      w.x = x; w.y = y;
+      if (--w.life < 0 || x < 0 || y < 0 || x > p.width || y > p.height) Object.assign(w, { x: p.random(p.width), y: p.random(p.height), life: p.random(60, 320) });
+    }
+  };
+  p.mousePressed = start;                    // click for a new drawing
+  p.windowResized = () => { p.resizeCanvas(p.windowWidth, p.windowHeight); start(); };
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Star Catcher</title>
+<style>html, body { margin: 0; height: 100%; background: #14102b; } canvas { display: block; }</style>
+</head>
+<body>
+<script type="module">
+import '@fontsource/press-start-2p';
+import * as Phaser from 'phaser';
+
+const W = 800, H = 500, FONT = "'Press Start 2P'";
+
+class Play extends Phaser.Scene {
+  constructor() { super('play'); }
+
+  create() {
+    this.score = 0; this.lives = 3; this.over = false;
+    // Pictures are drawn in code, so the game needs no image files
+    this.draw('ship', 48, 40, (g) => { g.fillStyle(0x7ce7ff).fillTriangle(24, 0, 0, 40, 48, 40); g.fillStyle(0x14102b).fillCircle(24, 24, 6); });
+    this.draw('star', 28, 28, (g) => { g.fillStyle(0xffd447).fillCircle(14, 14, 13); g.fillStyle(0xffffff).fillCircle(10, 10, 4); });
+    this.draw('rock', 40, 40, (g) => { g.fillStyle(0xff5d73).fillRoundedRect(0, 0, 40, 40, 9); });
+    this.draw('dot', 6, 6, (g) => { g.fillStyle(0xffffff).fillRect(0, 0, 6, 6); });
+
+    for (let i = 0; i < 70; i++) this.add.image(Math.random() * W, Math.random() * H, 'dot').setAlpha(Math.random() * 0.5).setScale(Math.random());
+    this.ship = this.physics.add.image(W / 2, H - 50, 'ship').setCollideWorldBounds(true).setDrag(1200, 0).setMaxVelocity(520, 0);
+    this.things = this.physics.add.group();
+    this.burst = this.add.particles(0, 0, 'dot', { speed: { min: 60, max: 260 }, lifespan: 500, scale: { start: 1, end: 0 }, tint: [0xffd447, 0x7ce7ff], emitting: false });
+    this.physics.add.overlap(this.ship, this.things, (_, t) => this.hit(t));
+    this.keys = this.input.keyboard.createCursorKeys();
+    this.hud = this.add.text(16, 16, '', { fontFamily: FONT, fontSize: 14, color: '#ffffff' });
+    this.time.addEvent({ delay: 620, loop: true, callback: () => this.drop() });
+    this.show();
+  }
+  draw(key, w, h, paint) {
+    if (this.textures.exists(key)) return;
+    const g = this.make.graphics({ add: false }); paint(g); g.generateTexture(key, w, h); g.destroy();
+  }
+  drop() {
+    if (this.over) return;
+    const rock = Math.random() < 0.35;
+    this.things.create(30 + Math.random() * (W - 60), -30, rock ? 'rock' : 'star').setVelocityY(140 + this.score * 4 + Math.random() * 80).setAngularVelocity(rock ? 120 : 0).setData('rock', rock);
+  }
+  hit(t) {
+    this.burst.explode(16, t.x, t.y);
+    if (t.getData('rock')) { this.lives--; this.cameras.main.shake(160, 0.012); } else this.score++;
+    t.destroy(); this.show();
+    if (this.lives <= 0) this.end();
+  }
+  show() { this.hud.setText(`STARS ${this.score}   LIVES ${this.lives}`); }
+  end() {
+    this.over = true; this.physics.pause();
+    this.add.text(W / 2, H / 2, `GAME OVER\n\n${this.score} STARS\n\nTAP OR PRESS SPACE`, { fontFamily: FONT, fontSize: 22, align: 'center', color: '#ffd447' }).setOrigin(0.5);
+    this.time.delayedCall(400, () => { this.input.once('pointerdown', () => this.scene.restart()); this.input.keyboard.once('keydown-SPACE', () => this.scene.restart()); });
+  }
+  update() {
+    if (this.over) return;
+    const p = this.input.activePointer, touch = p.isDown ? Math.sign(Math.round((p.worldX - this.ship.x) / 12)) : 0;
+    this.ship.setAccelerationX(2600 * (this.keys.right.isDown - this.keys.left.isDown + touch));
+    for (const t of this.things.getChildren().slice()) if (t.y > H + 40) t.destroy();
+  }
+}
+
+await document.fonts.load(`14px ${FONT}`);
+new Phaser.Game({ type: Phaser.AUTO, width: W, height: H, backgroundColor: '#14102b', physics: { default: 'arcade' }, scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH }, scene: Play });
+</script>
+</body>
+</html>

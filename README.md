@@ -68,6 +68,7 @@ Ask in plain language. The model decides which tools it needs, shows each step a
 - **Web research:** search and page reading, including pages that need a real browser
 - **Files:** PDF, Word, Excel, CSV, email, archives, and text recognition for images
 - **Code:** Python and Node.js run in an isolated gVisor sandbox
+- **Web pages, apps and games:** built with more than 200 installed libraries (three.js, React, Vue, Svelte, Tailwind, GSAP, D3, Phaser and more) into one HTML file that also works offline
 - **Output:** charts, PDF, Word and PowerPoint reports, images and video players
 - **Control:** thinking effort per message, saved system prompts and report templates
 - **Look:** 18 themes, 6 layouts, chat folders and favourites

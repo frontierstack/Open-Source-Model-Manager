@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>D3 chart</title>
+<style>
+  body { margin: 0; background: #fff; color: #1c1917; font-family: 'IBM Plex Sans Variable', sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 40px 20px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; } p { margin: 0 0 20px; color: #57534e; }
+  svg { width: 100%; height: auto; overflow: visible; } .axis text { font: 12px 'IBM Plex Sans Variable', sans-serif; fill: #57534e; } .axis path, .axis line { stroke: #d6d3d1; }
+  .tip { position: absolute; padding: 8px 12px; border-radius: 8px; background: #1c1917; color: #fff; font-size: 13px; pointer-events: none; opacity: 0; transition: opacity .15s; }
+</style>
+</head>
+<body>
+<main><h1>Rainfall was highest in October</h1><p>Millimetres per month, 2025</p><div id="chart"></div></main>
+<div class="tip" role="status"></div>
+<script type="module">
+import '@fontsource-variable/ibm-plex-sans';
+import * as d3 from 'd3';
+
+const data = [['Jan', 78], ['Feb', 61], ['Mar', 54], ['Apr', 43], ['May', 58], ['Jun', 66], ['Jul', 71], ['Aug', 80], ['Sep', 88], ['Oct', 112], ['Nov', 101], ['Dec', 90]].map(([month, mm]) => ({ month, mm }));
+const W = 820, H = 380, M = { top: 20, right: 10, bottom: 32, left: 40 };
+const x = d3.scaleBand(data.map((d) => d.month), [M.left, W - M.right]).padding(0.28);
+const y = d3.scaleLinear([0, d3.max(data, (d) => d.mm)], [H - M.bottom, M.top]).nice();
+const svg = d3.select('#chart').append('svg').attr('viewBox', [0, 0, W, H]).attr('role', 'img').attr('aria-label', 'Bar chart of rainfall per month');
+svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - M.bottom})`).call(d3.axisBottom(x).tickSize(0).tickPadding(10));
+svg.append('g').attr('class', 'axis').attr('transform', `translate(${M.left},0)`).call(d3.axisLeft(y).ticks(5).tickSize(-(W - M.left - M.right))).call((g) => g.select('.domain').remove());
+
+const top = d3.greatest(data, (d) => d.mm), tip = d3.select('.tip');
+svg.append('g').selectAll('rect').data(data).join('rect')
+  .attr('x', (d) => x(d.month)).attr('width', x.bandwidth()).attr('rx', 4).attr('fill', (d) => (d === top ? '#0369a1' : '#bae6fd'))
+  .attr('y', y(0)).attr('height', 0)
+  .on('pointermove', (e, d) => tip.style('opacity', 1).style('left', `${e.pageX + 12}px`).style('top', `${e.pageY - 36}px`).text(`${d.month}: ${d.mm} mm`))
+  .on('pointerleave', () => tip.style('opacity', 0))
+  .transition().duration(700).delay((_, i) => i * 35).attr('y', (d) => y(d.mm)).attr('height', (d) => y(0) - y(d.mm));
+</script>
+</body>
+</html>

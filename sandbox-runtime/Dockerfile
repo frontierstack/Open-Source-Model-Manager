@@ -472,12 +472,35 @@ RUN for c in "gcc --version" "clang --version" "x86_64-w64-mingw32-gcc --version
              "go version" "rustc --version" "cargo --version" "tsc --version"; do $c | head -1; done \
     && DOTNET_CLI_HOME=/tmp dotnet --version && rm -rf /tmp/.dotnet
 
+# Building web pages, apps and games, for the build_web_app and code_libraries
+# skills, in the order they change least:
+#   Python   web frameworks, charts, graphics, documents, linters (requirements.txt)
+#   npm      about 215 front-end libraries with Vite, in /opt/msweb. Types, source
+#            maps and documentation are left out: nothing here reads them.
+# To update them: change the names in msweb/node/package.json, then in that folder
+# npm install --package-lock-only --ignore-scripts --legacy-peer-deps
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        graphviz libegl1 libgl1 fonts-noto-color-emoji \
+    && rm -rf /var/lib/apt/lists/*
+COPY msweb/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --no-deps -r /tmp/requirements.txt && pip check \
+    && rm -rf /root/.cache /tmp/requirements.txt
+COPY msweb/node/package.json msweb/node/package-lock.json /opt/msweb/
+RUN cd /opt/msweb && HOME=/tmp npm_config_cache=/tmp/npm npm ci --no-audit --no-fund --ignore-scripts --legacy-peer-deps --maxsockets 12 --fetch-retries 6 --loglevel=error \
+    && find node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -iname 'readme*' -o -iname 'changelog*' -o -name '*.flow' \) -delete \
+    && rm -rf /tmp/npm /tmp/.npm && chmod -R a+rX /opt/msweb \
+    && MSWEB=1 node -e "['vite','three','react','tailwindcss3','sass'].forEach(p=>require.resolve('/opt/msweb/node_modules/'+p+'/package.json'));console.log('front-end libraries OK')"
+
 # msre: the library behind disassemble / decompile / binary_info /
 # extract_strings / hex_dump / unpack_binary / gdb_batch (the skills in
 # webapp/default-skills.json are thin wrappers over it), and mscompile, the one
-# behind compile_code. Last layer, so a change rebuilds the image in seconds.
+# behind compile_code; msweb, behind build_web_app and code_libraries. Last
+# layers, so a change rebuilds the image in seconds.
 COPY mscompile /usr/local/lib/python3.12/site-packages/mscompile
 COPY msre /usr/local/lib/python3.12/site-packages/msre
+COPY msweb/__init__.py msweb/build.mjs msweb/catalog.txt msweb/check.py /usr/local/lib/python3.12/site-packages/msweb/
+COPY msweb/recipes /usr/local/lib/python3.12/site-packages/msweb/recipes
+RUN python3 /usr/local/lib/python3.12/site-packages/msweb/check.py
 RUN python3 -c "import msre; from msre import core, gosym, native, managed, info, strings, unpack, gdb; print('msre', msre.VERSION); import mscompile; print('mscompile', mscompile.VERSION)"
 
 USER sandbox

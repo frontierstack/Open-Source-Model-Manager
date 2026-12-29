@@ -187,3 +187,9 @@ TEST_*.md
 # ============================================================================
 
 .git/
+
+# Build inputs of the sandbox image that the rules above would drop
+!sandbox-runtime/msweb/requirements.txt
+!sandbox-runtime/msweb/catalog.txt
+!sandbox-runtime/msweb/node/package-lock.json
+sandbox-runtime/msweb/catalog.json

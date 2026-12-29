@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Map</title>
+<style>
+  body { margin: 0; display: grid; grid-template-columns: 300px 1fr; height: 100dvh; font-family: 'DM Sans Variable', sans-serif; color: #1f2937; }
+  aside { overflow: auto; padding: 24px; } h1 { font-size: 1.35rem; margin: 0 0 16px; } #map { background: #dbe7ee; }
+  .place { display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid #e5e7eb; background: none; padding: 14px 0; font: inherit; cursor: pointer; } .place:hover b { color: #b91c1c; } .place span { color: #6b7280; font-size: .9rem; }
+  .pin { cursor: pointer; width: 18px; height: 18px; border-radius: 50%; background: #dc2626; border: 3px solid #fff; box-shadow: 0 1px 6px #0006; }
+  @media (max-width: 720px) { body { grid-template-columns: 1fr; grid-template-rows: 55dvh 1fr; } #map { order: -1; } }
+</style>
+</head>
+<body>
+<aside><h1>Swimming spots</h1><div id="list"></div></aside><div id="map"></div>
+<script type="module">
+import '@fontsource-variable/dm-sans';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import maplibregl from 'maplibre-gl';
+
+// positions are [longitude, latitude]
+const places = [
+  { name: 'Lake Nokomis', at: [-93.2417, 44.9086], text: 'Two sandy beaches, shallow water' },
+  { name: 'Bde Maka Ska', at: [-93.3117, 44.9419], text: 'Skyline view, busy at weekends' },
+  { name: 'Cedar Lake', at: [-93.3203, 44.9601], text: 'Quiet, reached on foot' },
+];
+const bounds = places.reduce((b, p) => b.extend(p.at), new maplibregl.LngLatBounds());
+// The map itself comes from the internet; OpenFreeMap needs no key. Other styles: positron (grey), bright.
+const map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty', bounds, fitBoundsOptions: { padding: 60 } });
+map.addControl(new maplibregl.NavigationControl(), 'top-right');
+for (const p of places) {
+  const pin = Object.assign(document.createElement('div'), { className: 'pin', title: p.name });
+  const popup = new maplibregl.Popup({ offset: 16 }).setHTML(`<b>${p.name}</b><br>${p.text}`);
+  const marker = new maplibregl.Marker({ element: pin }).setLngLat(p.at).setPopup(popup).addTo(map);
+  const b = document.createElement('button');
+  b.className = 'place'; b.innerHTML = `<b>${p.name}</b><br><span>${p.text}</span>`;
+  b.onclick = () => { map.flyTo({ center: p.at, zoom: 14 }); if (!popup.isOpen()) marker.togglePopup(); };
+  document.querySelector('#list').append(b);
+}
+</script>
+</body>
+</html>

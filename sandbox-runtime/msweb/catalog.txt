@@ -1,0 +1,338 @@
+# What code_libraries answers from. One line per library:
+#   name | what it is for | import | note            (* before a name: a first choice of its group)
+# "== title" starts a group, "== python: title" a group of Python packages.
+# Versions come from the installed packages; a name listed here that is not
+# installed fails the image build (check.py). npm packages that are installed
+# but not listed are still found, by their own description.
+== 3D and WebGL
+*three | 3D scenes, WebGL engine | import * as THREE from 'three' | Extras come from 'three/addons/…', e.g. import { OrbitControls } from 'three/addons/controls/OrbitControls.js', GLTFLoader from 'three/addons/loaders/GLTFLoader.js'. There is no THREE.OrbitControls. Lights need higher intensities than in old examples (directional 2-3).
+*@react-three/fiber | three.js scenes as React components | import { Canvas, useFrame, useThree } from '@react-three/fiber'
+*@react-three/drei | ready helpers for react three fiber: controls, text, environment, shadows, loaders | import { OrbitControls, Environment, Text3D, ContactShadows, Float } from '@react-three/drei' | <Environment preset> downloads a picture; build the light from <Lightformer> children instead.
+@react-three/postprocessing | bloom, depth of field, vignette in react three fiber | import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing'
+@react-three/rapier | physics for react three fiber | import { Physics, RigidBody } from '@react-three/rapier'
+postprocessing | fast screen effects for plain three.js | import { EffectComposer, EffectPass, RenderPass, BloomEffect } from 'postprocessing'
+@dimforge/rapier3d-compat | 3D physics engine (wasm inside) | import RAPIER from '@dimforge/rapier3d-compat' | await RAPIER.init() before use
+cannon-es | small 3D physics engine | import * as CANNON from 'cannon-es'
+three-globe | data globe for three.js | import ThreeGlobe from 'three-globe'
+globe.gl | interactive data globe, complete | import Globe from 'globe.gl' | Its example textures are web addresses; use globeMaterial() or your own picture.
+3d-force-graph | 3D network graph | import ForceGraph3D from '3d-force-graph'
+three-spritetext | text labels in a three.js scene | import SpriteText from 'three-spritetext'
+troika-three-text | sharp text in three.js | import { Text } from 'troika-three-text' | Needs a font address or data URI for other fonts than its default, which it downloads.
+@babylonjs/core | complete 3D game engine | import { Engine, Scene, ArcRotateCamera, HemisphericLight, MeshBuilder, Vector3 } from '@babylonjs/core'
+playcanvas | 3D game engine | import * as pc from 'playcanvas'
+*ogl | very small WebGL library, good for shader backgrounds | import { Renderer, Program, Mesh, Triangle } from 'ogl'
+regl | functional WebGL | import createREGL from 'regl'
+aframe | 3D and VR scenes written as HTML tags | import 'aframe'
+vanta | animated 3D backgrounds | import WAVES from 'vanta/dist/vanta.waves.min' | pass THREE: VANTA effects take { el, THREE }
+lil-gui | small control panel for demos | import GUI from 'lil-gui'
+tweakpane | control panel for demos | import { Pane } from 'tweakpane'
+leva | control panel for React demos | import { useControls } from 'leva'
+@google/model-viewer | show a glb model with one tag | import '@google/model-viewer'
+== Games, 2D canvas and physics
+*phaser | complete 2D game framework: scenes, physics, sprites, input, sound | import * as Phaser from 'phaser' | Version 3 is installed; draw textures with this.make.graphics().generateTexture() when there are no image files. Particles: this.add.particles(x, y, key, config).
+*pixi.js | fast 2D WebGL drawing | import { Application, Graphics, Sprite, Text } from 'pixi.js' | const app = new Application(); await app.init({ resizeTo: window }); document.body.append(app.canvas)
+kaplay | simple game library | import kaplay from 'kaplay'
+excalibur | TypeScript 2D game engine | import * as ex from 'excalibur'
+littlejsengine | tiny arcade game engine | import * as LJS from 'littlejsengine'
+*p5 | creative coding sketches, generative art | import p5 from 'p5' | Version 1. Use instance mode: new p5((p) => { p.setup = …; p.draw = … })
+konva | canvas with shapes, drag and layers | import Konva from 'konva'
+react-konva | konva for React | import { Stage, Layer, Rect } from 'react-konva'
+fabric | canvas editor with objects | import { Canvas, Rect, FabricText } from 'fabric'
+paper | vector graphics on canvas | import paper from 'paper'
+two.js | 2D drawing in svg or canvas | import Two from 'two.js'
+*matter-js | 2D rigid body physics | import Matter from 'matter-js'
+planck | 2D physics (Box2D) | import * as planck from 'planck'
+roughjs | hand drawn shapes | import rough from 'roughjs'
+canvas-confetti | confetti | import confetti from 'canvas-confetti'
+@tsparticles/slim | particle backgrounds | import { tsParticles } from '@tsparticles/engine'; import { loadSlim } from '@tsparticles/slim'
+simplex-noise | smooth noise | import { createNoise2D, createNoise3D } from 'simplex-noise'
+nipplejs | on-screen joystick for touch | import nipplejs from 'nipplejs'
+chess.js | chess rules | import { Chess } from 'chess.js'
+bitecs | entity component system | import { createWorld, addEntity } from 'bitecs'
+rot-js | roguelike toolkit | import * as ROT from 'rot-js'
+== Sound and music
+*tone | synthesizers, sequencers, effects | import * as Tone from 'tone' | await Tone.start() inside a click; Tone.getTransport(), not Tone.Transport
+howler | play sound files | import { Howl } from 'howler'
+zzfx | sound effects from numbers, no files | import { zzfx } from 'zzfx'
+wavesurfer.js | waveform player | import WaveSurfer from 'wavesurfer.js'
+abcjs | sheet music from text | import abcjs from 'abcjs'
+== Animation and scrolling
+*gsap | timelines, scroll animation, text splitting, morphing; all plugins included | import gsap from 'gsap'; import { ScrollTrigger } from 'gsap/ScrollTrigger' | gsap.registerPlugin(ScrollTrigger). SplitText, MorphSVGPlugin, DrawSVGPlugin and Flip are included too.
+@gsap/react | gsap inside React | import { useGSAP } from '@gsap/react'
+*motion | animation for React (was framer-motion) and plain JS | import { motion, AnimatePresence, useScroll } from 'motion/react' | plain JS: import { animate, inView, scroll } from 'motion'
+animejs | small animation engine | import { animate, stagger, createTimeline } from 'animejs' | Version 4: animate(target, { … }), there is no anime() function any more.
+@react-spring/web | spring animation for React | import { useSpring, animated } from '@react-spring/web'
+@formkit/auto-animate | animates list changes with one line | import autoAnimate from '@formkit/auto-animate'
+lenis | smooth scrolling | import Lenis from 'lenis'
+aos | reveal on scroll | import AOS from 'aos'; import 'aos/dist/aos.css'
+*swiper | touch slider, carousel | import { Swiper, SwiperSlide } from 'swiper/react'; import 'swiper/css' | plain JS: import SwiperBundle from 'swiper/bundle'; import 'swiper/css/bundle'
+embla-carousel-react | carousel for React without own style | import useEmblaCarousel from 'embla-carousel-react'
+@splidejs/splide | accessible slider | import Splide from '@splidejs/splide'; import '@splidejs/splide/css'
+lottie-web | play Lottie animations | import lottie from 'lottie-web'
+splitting | split text into letters | import Splitting from 'splitting'
+typed.js | typing effect | import Typed from 'typed.js'
+countup.js | counting numbers | import { CountUp } from 'countup.js'
+vanilla-tilt | tilt on hover | import VanillaTilt from 'vanilla-tilt'
+animate.css | ready CSS animations | import 'animate.css'
+tw-animate-css | enter and exit animation classes for Tailwind 4 | @import "tw-animate-css"; (in CSS)
+== Charts and diagrams
+*recharts | charts for React | import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts'
+*chart.js | charts on canvas | import Chart from 'chart.js/auto'
+react-chartjs-2 | chart.js for React | import { Line } from 'react-chartjs-2'; import 'chart.js/auto'
+*echarts | large set of interactive charts, maps, gauges | import * as echarts from 'echarts'
+echarts-for-react | echarts for React | import ReactECharts from 'echarts-for-react'
+*d3 | own charts and data graphics | import * as d3 from 'd3'
+@observablehq/plot | short code for statistical charts | import * as Plot from '@observablehq/plot'
+apexcharts | dashboard charts | import ApexCharts from 'apexcharts'
+plotly.js-dist-min | scientific charts, 3D surfaces | import Plotly from 'plotly.js-dist-min' | adds 4 MB to the page
+lightweight-charts | stock charts, candlesticks | import { createChart, CandlestickSeries } from 'lightweight-charts' | chart.addSeries(CandlestickSeries, options)
+uplot | very fast time series | import uPlot from 'uplot'; import 'uplot/dist/uPlot.min.css'
+@nivo/core | charts for React in many forms (bar, line, pie, sankey, calendar …) | import { ResponsiveBar } from '@nivo/bar'
+vega-embed | charts from a vega-lite description | import embed from 'vega-embed'
+*@xyflow/react | flow charts, node editors for React | import { ReactFlow, Background, Controls } from '@xyflow/react'; import '@xyflow/react/dist/style.css'
+*mermaid | diagrams from text | import mermaid from 'mermaid' | mermaid.initialize({ startOnLoad: false }); await mermaid.run()
+cytoscape | network graphs with layouts | import cytoscape from 'cytoscape'
+sigma | very large networks | import Sigma from 'sigma'; import Graph from 'graphology'
+vis-network | network graphs | import { Network, DataSet } from 'vis-network/standalone'
+force-graph | 2D force graph on canvas | import ForceGraph from 'force-graph'
+elkjs | automatic diagram layout | import ELK from 'elkjs/lib/elk.bundled.js'
+tabulator-tables | tables with sort, filter, edit | import { TabulatorFull as Tabulator } from 'tabulator-tables'; import 'tabulator-tables/dist/css/tabulator_simple.min.css'
+ag-grid-community | data grid | import { createGrid, ModuleRegistry, AllCommunityModule } from 'ag-grid-community' | ModuleRegistry.registerModules([AllCommunityModule]) first
+@tanstack/react-table | table logic for React, own markup | import { useReactTable, getCoreRowModel, flexRender } from '@tanstack/react-table'
+frappe-gantt | gantt chart | import Gantt from 'frappe-gantt'
+== Maps
+*leaflet | maps with markers | import L from 'leaflet'; import 'leaflet/dist/leaflet.css' | Default marker pictures break in a bundle: use L.divIcon. tile.openstreetmap.org refuses pages opened from disk and CARTO wants a key: use https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x} (attribution 'Tiles © Esri') or maplibre-gl
+react-leaflet | leaflet for React | import { MapContainer, TileLayer, Marker } from 'react-leaflet'; import 'leaflet/dist/leaflet.css'
+maplibre-gl | vector maps with markers, 3D terrain | import maplibregl from 'maplibre-gl'; import 'maplibre-gl/dist/maplibre-gl.css' | Style without key: https://tiles.openfreemap.org/styles/liberty
+ol | OpenLayers, maps with many formats | import Map from 'ol/Map.js'; import View from 'ol/View.js'; import 'ol/ol.css'
+deck.gl | large data on maps | import { Deck } from '@deck.gl/core'; import { ScatterplotLayer } from '@deck.gl/layers'
+@turf/turf | geography calculations | import * as turf from '@turf/turf'
+world-atlas | country shapes without internet | import world from 'world-atlas/countries-110m.json'; import { feature } from 'topojson-client'
+react-simple-maps | svg world maps for React | import { ComposableMap, Geographies, Geography } from 'react-simple-maps'
+== Frameworks
+*react | user interface components | import { useState, useEffect } from 'react' | A file with a default export is mounted by the build; no createRoot needed.
+preact | small React alternative | import { render } from 'preact'; import { useState } from 'preact/hooks'
+*vue | user interface framework, .vue files work | import { ref, computed } from 'vue'
+*svelte | compiled components, .svelte files, runes ($state, $derived) | import { onMount } from 'svelte'
+solid-js | fast reactive components in JSX | import { createSignal } from 'solid-js'
+lit | web components | import { LitElement, html, css } from 'lit'
+*alpinejs | behaviour written in HTML attributes | import Alpine from 'alpinejs' | window.Alpine = Alpine; Alpine.start()
+htmx.org | server driven pages with attributes | import 'htmx.org'
+jquery | DOM helper | import $ from 'jquery'
+== State, data and forms
+*zustand | small state store for React | import { create } from 'zustand'; import { persist } from 'zustand/middleware'
+jotai | atoms for React state | import { atom, useAtom } from 'jotai'
+@reduxjs/toolkit | redux | import { configureStore, createSlice } from '@reduxjs/toolkit'
+xstate | state machines | import { createMachine, createActor } from 'xstate'
+@tanstack/react-query | loading and caching data | import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
+react-router | pages inside a React app | import { HashRouter, Routes, Route, Link } from 'react-router' | One HTML file has no server: use HashRouter, not BrowserRouter.
+vue-router | pages inside a Vue app | import { createRouter, createWebHashHistory } from 'vue-router'
+pinia | state store for Vue | import { defineStore, createPinia } from 'pinia'
+@vueuse/core | helper functions for Vue | import { useLocalStorage, useMouse } from '@vueuse/core'
+react-hook-form | forms in React | import { useForm } from 'react-hook-form'
+zod | check data against a schema | import { z } from 'zod'
+dexie | browser database | import Dexie from 'dexie'
+== Styling
+*tailwindcss | utility classes, version 4 | @import "tailwindcss"; (in CSS) | Theme in CSS: @theme { --color-brand: #…; --font-display: …; }. No tailwind.config, no @tailwind lines. In a component the classes alone are enough.
+@tailwindcss/typography | styled long text (class prose) | @plugin "@tailwindcss/typography"; (in CSS)
+daisyui | component classes for Tailwind | @plugin "daisyui"; (in CSS after @import "tailwindcss")
+class-variance-authority | variants of a component's classes | import { cva } from 'class-variance-authority'
+tailwind-merge | join Tailwind classes | import { twMerge } from 'tailwind-merge'
+clsx | join class names | import clsx from 'clsx'
+bootstrap | CSS framework with components | import 'bootstrap/dist/css/bootstrap.min.css'; import * as bootstrap from 'bootstrap'
+bootswatch | themes for bootstrap | import 'bootswatch/dist/lux/bootstrap.min.css'
+bulma | CSS framework | import 'bulma/css/bulma.min.css'
+@picocss/pico | good looking plain HTML | import '@picocss/pico'
+open-props | CSS variables for sizes, colors, easing | import 'open-props/style'
+styled-components | CSS in React components | import styled from 'styled-components'
+nes.css | 8 bit look | import 'nes.css/css/nes.min.css'
+98.css | Windows 98 look | import '98.css'
+xp.css | Windows XP look | import 'xp.css/dist/XP.css'
+modern-normalize | even browser defaults | import 'modern-normalize'
+== Components
+*radix-ui | accessible unstyled parts for React: dialog, menu, tabs, tooltip, select, slider | import { Dialog, Tabs, Tooltip } from 'radix-ui' | the base of shadcn/ui; @radix-ui/react-dialog and the others are installed too
+@radix-ui/themes | styled components on radix | import { Theme, Button, Card } from '@radix-ui/themes'; import '@radix-ui/themes/styles.css'
+@headlessui/react | unstyled menus, dialogs for Tailwind | import { Dialog, Menu } from '@headlessui/react'
+@mui/material | Material Design for React | import Button from '@mui/material/Button' | Icons one by one: import Home from '@mui/icons-material/Home', never { Home } from '@mui/icons-material'
+@mantine/core | large component set for React | import { MantineProvider, Button } from '@mantine/core'; import '@mantine/core/styles.css'
+@chakra-ui/react | component set for React | import { ChakraProvider, defaultSystem, Button } from '@chakra-ui/react'
+antd | business components for React | import { Button, Table, Form } from 'antd'
+@heroui/react | styled components for React and Tailwind | import { Button } from '@heroui/react'
+react-aria-components | accessible components for React | import { Button, Dialog } from 'react-aria-components'
+vuetify | Material Design for Vue | import { createVuetify } from 'vuetify'; import 'vuetify/styles'
+element-plus | components for Vue | import ElementPlus from 'element-plus'; import 'element-plus/dist/index.css'
+naive-ui | components for Vue | import { NButton } from 'naive-ui'
+@shoelace-style/shoelace | web components for any page | import '@shoelace-style/shoelace/dist/themes/light.css'; import '@shoelace-style/shoelace/dist/components/button/button.js'
+sonner | toasts for React | import { Toaster, toast } from 'sonner'
+cmdk | command menu for React | import { Command } from 'cmdk'
+vaul | drawer for React | import { Drawer } from 'vaul'
+sweetalert2 | dialogs | import Swal from 'sweetalert2'
+@floating-ui/react | position popovers | import { useFloating } from '@floating-ui/react'
+tippy.js | tooltips | import tippy from 'tippy.js'; import 'tippy.js/dist/tippy.css'
+driver.js | guided tour | import { driver } from 'driver.js'; import 'driver.js/dist/driver.css'
+== Drag, layout and media
+*@dnd-kit/core | drag and drop for React, sortable lists | import { DndContext } from '@dnd-kit/core'; import { SortableContext, useSortable } from '@dnd-kit/sortable'
+sortablejs | drag to sort in plain JS | import Sortable from 'sortablejs'
+interactjs | drag, resize, gestures | import interact from 'interactjs'
+react-grid-layout | dashboard with movable tiles | import GridLayout from 'react-grid-layout'; import 'react-grid-layout/css/styles.css'
+gridstack | movable tiles in plain JS | import { GridStack } from 'gridstack'; import 'gridstack/dist/gridstack.min.css'
+react-resizable-panels | split panes | import { PanelGroup, Panel, PanelResizeHandle } from 'react-resizable-panels'
+photoswipe | picture gallery with zoom | import PhotoSwipeLightbox from 'photoswipe/lightbox'; import 'photoswipe/style.css'
+plyr | video and audio player | import Plyr from 'plyr'; import 'plyr/dist/plyr.css'
+hls.js | play HLS streams | import Hls from 'hls.js'
+@fullcalendar/core | calendar | import { Calendar } from '@fullcalendar/core'; import dayGridPlugin from '@fullcalendar/daygrid'
+flatpickr | date picker | import flatpickr from 'flatpickr'; import 'flatpickr/dist/flatpickr.min.css'
+react-day-picker | date picker for React | import { DayPicker } from 'react-day-picker'; import 'react-day-picker/style.css'
+cropperjs | crop pictures | import Cropper from 'cropperjs'
+signature_pad | draw a signature | import SignaturePad from 'signature_pad'
+@use-gesture/react | drag, pinch, wheel in React | import { useDrag } from '@use-gesture/react'
+== Icons and fonts
+*lucide-react | clean line icons for React | import { House, Search } from 'lucide-react' | Without React: createIcons({ icons: { House } }) from 'lucide'; Vue: lucide-vue-next; Svelte: lucide-svelte. Brand logos are in simple-icons.
+@tabler/icons-react | 5000 line icons for React | import { IconHome } from '@tabler/icons-react'
+@phosphor-icons/react | icons in six weights for React | import { House } from '@phosphor-icons/react'
+@heroicons/react | icons by the Tailwind team | import { HomeIcon } from '@heroicons/react/24/outline'
+react-icons | many icon sets for React | import { FaGithub } from 'react-icons/fa6'
+simple-icons | brand logos | import { siGithub } from 'simple-icons' | siGithub.svg is the markup
+@fortawesome/fontawesome-free | Font Awesome as classes | import '@fortawesome/fontawesome-free/css/all.min.css'
+bootstrap-icons | icons as classes | import 'bootstrap-icons/font/bootstrap-icons.min.css'
+flag-icons | country flags | import 'flag-icons/css/flag-icons.min.css'
+*@fontsource-variable/inter | about 190 Google fonts, variable ones | import '@fontsource-variable/inter' | CSS family is 'Inter Variable'. Same pattern: fraunces, space-grotesk, playfair-display, sora, outfit, manrope, syne, bricolage-grotesque, geist, jetbrains-mono, dm-sans, instrument-sans, newsreader, unbounded, orbitron, caveat, cinzel …
+@fontsource/bebas-neue | Google fonts with single weights | import '@fontsource/bebas-neue' | CSS family is 'Bebas Neue'. Weights: '@fontsource/poppins/600.css'. Also instrument-serif, dm-serif-display, press-start-2p, space-mono, anton, abril-fatface, pacifico, permanent-marker, ibm-plex-mono …
+== Text, editors and files
+*marked | markdown to HTML | import { marked } from 'marked'; import DOMPurify from 'dompurify'
+react-markdown | markdown in React | import Markdown from 'react-markdown'; import remarkGfm from 'remark-gfm'
+highlight.js | colored source code | import hljs from 'highlight.js/lib/common'; import 'highlight.js/styles/github-dark.css'
+shiki | colored source code like in VS Code | import { codeToHtml } from 'shiki/bundle/web' | adds several MB
+*codemirror | code editor | import { basicSetup, EditorView } from 'codemirror'; import { javascript } from '@codemirror/lang-javascript'
+monaco-editor | the VS Code editor | import * as monaco from 'monaco-editor' | adds many MB; codemirror is usually enough
+*@tiptap/react | rich text editor for React | import { useEditor, EditorContent } from '@tiptap/react'; import StarterKit from '@tiptap/starter-kit'
+quill | rich text editor | import Quill from 'quill'; import 'quill/dist/quill.snow.css'
+katex | formulas | import katex from 'katex'; import 'katex/dist/katex.min.css'
+reveal.js | slides in the browser | import Reveal from 'reveal.js'; import 'reveal.js/dist/reveal.css'; import 'reveal.js/dist/theme/black.css'
+@xterm/xterm | terminal in a page | import { Terminal } from '@xterm/xterm'; import '@xterm/xterm/css/xterm.css'
+jspdf | make a PDF in the browser | import { jsPDF } from 'jspdf'
+pdfjs-dist | show a PDF | import * as pdfjs from 'pdfjs-dist'
+html-to-image | save part of the page as a picture | import { toPng } from 'html-to-image'
+exceljs | read and write Excel | import ExcelJS from 'exceljs'
+papaparse | read CSV | import Papa from 'papaparse'
+jszip | zip files | import JSZip from 'jszip'
+file-saver | save a file | import { saveAs } from 'file-saver'
+qrcode | QR codes | import QRCode from 'qrcode'
+jsbarcode | barcodes | import JsBarcode from 'jsbarcode'
+== Helpers
+date-fns | dates | import { format, addDays } from 'date-fns'
+dayjs | dates, small | import dayjs from 'dayjs'
+lodash-es | helper functions | import { debounce, groupBy } from 'lodash-es'
+nanoid | short ids | import { nanoid } from 'nanoid'
+mathjs | expressions, matrices, units | import { evaluate } from 'mathjs'
+chroma-js | color scales and mixing | import chroma from 'chroma-js'
+culori | color spaces, oklch | import { oklch, formatHex } from 'culori'
+fuse.js | fuzzy search | import Fuse from 'fuse.js'
+@faker-js/faker | sample data | import { faker } from '@faker-js/faker/locale/en'
+hotkeys-js | keyboard shortcuts | import hotkeys from 'hotkeys-js'
+i18next | translations | import i18next from 'i18next'
+yjs | shared editing | import * as Y from 'yjs'
+@tensorflow/tfjs | machine learning in the browser | import * as tf from '@tensorflow/tfjs'
+== python: Web apps
+*flask | small web apps and APIs | from flask import Flask, request, render_template | with flask_sqlalchemy, flask_login, flask_wtf, flask_cors, flask_socketio
+*fastapi | typed APIs with docs | from fastapi import FastAPI | test: from fastapi.testclient import TestClient; run: uvicorn main:app
+django | complete web framework | from django.shortcuts import render | djangorestframework is installed
+*streamlit | data apps from a script | import streamlit as st | check with streamlit.testing.v1.AppTest.from_file('app.py').run()
+gradio | demos for functions and models | import gradio as gr
+dash | dashboards with plotly | from dash import Dash, dcc, html
+nicegui | user interfaces in Python in the browser | from nicegui import ui
+panel | dashboards from any chart library | import panel as pn
+python-fasthtml | web pages written in Python | from fasthtml.common import fast_app, serve
+jinja2 | HTML templates | from jinja2 import Environment, FileSystemLoader
+htpy | HTML as Python functions | from htpy import div, h1
+dominate | HTML as Python objects | import dominate; from dominate.tags import div
+sqlalchemy | databases | from sqlalchemy import create_engine, select
+sqlmodel | database models with types | from sqlmodel import SQLModel, Field, Session
+pydantic | typed data with checks | from pydantic import BaseModel
+httpx | HTTP client | import httpx
+== python: Charts and graphics
+*plotly | interactive charts, save as HTML | import plotly.express as px | fig.write_html(path, include_plotlyjs=True) works offline
+*seaborn | statistical charts on matplotlib | import seaborn as sns
+altair | charts from a description | import altair as alt | chart.save('x.png') and '.svg' work here, '.html' too
+bokeh | interactive charts as HTML | from bokeh.plotting import figure, output_file, save
+plotnine | ggplot for Python | from plotnine import ggplot, aes, geom_point
+pygal | svg charts | import pygal
+pyecharts | echarts from Python | from pyecharts.charts import Bar
+folium | maps as HTML | import folium
+wordcloud | word clouds | from wordcloud import WordCloud
+networkx | networks | import networkx as nx
+graphviz | graph diagrams | import graphviz
+diagrams | cloud architecture diagrams | from diagrams import Diagram
+great-tables | designed tables | from great_tables import GT
+mplcyberpunk | neon style for matplotlib | import mplcyberpunk
+scienceplots | paper styles for matplotlib | import scienceplots
+pypalettes | 2500 color palettes for matplotlib | from pypalettes import load_cmap
+== python: Pictures, vector and 3D
+*pillow | pictures | from PIL import Image, ImageDraw, ImageFont
+opencv-python-headless | picture processing | import cv2
+scikit-image | picture processing | from skimage import filters
+skia-python | fast 2D drawing with effects and fonts | import skia
+cairosvg | svg to png or pdf | import cairosvg
+drawsvg | make svg, also animated | import drawsvg as draw
+svgwrite | make svg | import svgwrite
+svgpathtools | svg path geometry | from svgpathtools import svg2paths
+coloraide | color spaces, palettes, contrast | from coloraide import Color
+colorthief | main colors of a picture | from colorthief import ColorThief
+qrcode | QR codes | import qrcode
+segno | QR codes as svg | import segno
+python-barcode | barcodes | import barcode
+opensimplex | noise for generated art | import opensimplex
+moviepy | cut and make video | from moviepy import ImageSequenceClip
+imageio | gif and video files | import imageio.v3 as iio
+trimesh | 3D models: make, check, convert (glb, stl, obj) | import trimesh
+manifold3d | solid 3D shapes, cut and join | import manifold3d
+pymunk | 2D physics | import pymunk
+pygame | 2D games | import pygame
+== python: Front-end code and documents
+djlint | format and check HTML templates | import djlint (command: djlint --reformat file.html)
+minify-html | make HTML smaller | import minify_html
+libsass | SCSS to CSS | import sass
+css-inline | styles into tags, for e-mail | import css_inline
+mrml | MJML to e-mail HTML | import mrml
+jsbeautifier | format JavaScript | import jsbeautifier
+pygments | colored source code | from pygments import highlight
+markdown-it-py | markdown to HTML | from markdown_it import MarkdownIt
+python-pptx | PowerPoint | from pptx import Presentation
+docxtpl | Word from a template | from docxtpl import DocxTemplate
+fpdf2 | PDF | from fpdf import FPDF
+pymupdf | read, draw and change PDF | import pymupdf
+xlsxwriter | Excel with charts | import xlsxwriter
+== python: Code quality and terminal apps
+*ruff | check and format Python (command) | python -m ruff check file.py
+black | format Python (command) | python -m black file.py
+mypy | check types (command) | python -m mypy file.py
+*pytest | tests | import pytest
+hypothesis | tests with generated data | from hypothesis import given, strategies as st
+pylint | code review (command) | python -m pylint file.py
+bandit | security review (command) | python -m bandit -r folder
+*rich | colored tables and progress in the terminal | from rich.console import Console
+*textual | full screen terminal apps | from textual.app import App
+typer | command line programs | import typer
+questionary | questions in the terminal | import questionary
+faker | sample data | from faker import Faker
+cookiecutter | project templates | from cookiecutter.main import cookiecutter
+pyinstaller | one program file from a script (Linux) | python -m PyInstaller --onefile app.py | To start a --onefile program here set TMPDIR=/workspace/tmp: /tmp allows no programs.
+== examples
+three-scene | 3D scene in three.js with orbit controls, shadows, bloom, instancing | three-scene.html | webgl threejs orbit
+react-three-scene | 3D scene in React with react three fiber and drei, clickable objects | react-three-scene.jsx | 3d r3f
+landing-page | landing page, website, portfolio in React with Tailwind, motion, fonts, icons | landing-page.jsx | site marketing home tailwindcss framer
+dashboard | dashboard with charts, filters, table in React with Tailwind and recharts | dashboard.jsx | admin data analytics chart
+scroll-story | scroll animation with GSAP ScrollTrigger, SplitText, pinned section, Lenis | scroll-story.html | scrolling parallax animated text
+phaser-game | arcade game in Phaser with keyboard and touch, score, lives, restart | phaser-game.html | 2d
+physics-toy | 2D physics playground with matter.js | physics-toy.html | simulation balls
+p5-sketch | generative art, flow field in p5.js | p5-sketch.html | creative coding particles
+shader | animated shader background with ogl and GLSL | shader.html | webgl glsl background gradient
+d3-chart | animated bar chart in D3 with tooltip | d3-chart.html | graph visualization
+interactive-map | map with markers, popups and a list of places in MapLibre | interactive-map.html | maps places location
+synth | step sequencer, drum machine with Tone.js | synth.html | music sound audio synthesizer
+kanban | kanban board, to-do app in React with drag and drop, saved state (zustand, dnd-kit) | kanban.jsx | todo task sortable list
+flow-diagram | node editor, flow chart in React with xyflow | flow-diagram.jsx | workflow graph diagram
+vue-app | habit tracker app in Vue with saved state and transitions | vue-app.vue | component
+svelte-app | memory card game in Svelte 5 with runes and animation | svelte-app.svelte | component
+flask-app | Python web app with database in Flask, checked with the test client | flask-app.py | server backend crud
+python-charts | designed charts from Python as PNG, SVG and interactive HTML with Altair, matplotlib, Plotly | python-charts.py | graph plot seaborn data visualization

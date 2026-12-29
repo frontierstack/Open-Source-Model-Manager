@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Step sequencer</title>
+<style>
+  body { margin: 0; min-height: 100dvh; display: grid; place-content: center; gap: 20px; background: #232323; color: #eee; font-family: 'Space Mono', monospace; }
+  .row { display: grid; grid-template-columns: 64px repeat(16, minmax(14px, 38px)); gap: 5px; align-items: center; margin-bottom: 5px; }
+  @media (max-width: 760px) { body { place-content: center stretch; padding: 0 16px; } .row { grid-template-columns: 44px repeat(8, 1fr); margin-bottom: 14px; } .step:nth-child(10) { grid-column: 2; } .bar { flex-wrap: wrap; } }
+  .step { aspect-ratio: 1; border: 0; border-radius: 6px; background: #3b3b3b; cursor: pointer; } .step:nth-child(4n+2) { background: #484848; }
+  .step.on { background: #ffb703; } .step.now { outline: 2px solid #8ecae6; }
+  .bar { display: flex; gap: 16px; align-items: center; } .play { padding: 12px 22px; border: 0; border-radius: 8px; background: #8ecae6; font: 700 1rem 'Space Mono', monospace; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="bar"><button class="play">Play</button><label>Tempo <input type="range" min="70" max="170" value="112"></label><output>112</output></div>
+<div id="grid"></div>
+<script type="module">
+import '@fontsource/space-mono/400.css';
+import '@fontsource/space-mono/700.css';
+import * as Tone from 'tone';
+
+const reverb = new Tone.Reverb(1.8).toDestination();
+const pluck = new Tone.PolySynth(Tone.Synth, { oscillator: { type: 'triangle' }, envelope: { attack: 0.005, decay: 0.2, sustain: 0.05, release: 0.6 }, volume: -8 }).connect(reverb);
+const kick = new Tone.MembraneSynth({ volume: -4 }).toDestination();
+const hat = new Tone.NoiseSynth({ envelope: { attack: 0.001, decay: 0.05, sustain: 0 }, volume: -20 }).toDestination();
+const TRACKS = [
+  { name: 'E5', play: (t) => pluck.triggerAttackRelease('E5', '16n', t), on: [2, 10, 13] },
+  { name: 'B4', play: (t) => pluck.triggerAttackRelease('B4', '16n', t), on: [4, 7, 12] },
+  { name: 'G4', play: (t) => pluck.triggerAttackRelease('G4', '16n', t), on: [0, 6, 9] },
+  { name: 'Hat', play: (t) => hat.triggerAttackRelease('32n', t), on: [2, 6, 10, 14] },
+  { name: 'Kick', play: (t) => kick.triggerAttackRelease('C1', '8n', t), on: [0, 4, 8, 12] },
+];
+const grid = document.querySelector('#grid');
+for (const tr of TRACKS) {
+  const row = grid.appendChild(Object.assign(document.createElement('div'), { className: 'row', innerHTML: `<span>${tr.name}</span>` }));
+  tr.steps = Array.from({ length: 16 }, (_, i) => tr.on.includes(i));
+  tr.cells = tr.steps.map((on, i) => {
+    const b = row.appendChild(document.createElement('button'));
+    b.className = 'step' + (on ? ' on' : ''); b.ariaLabel = `${tr.name} step ${i + 1}`;
+    b.onclick = () => { tr.steps[i] = b.classList.toggle('on'); };
+    return b;
+  });
+}
+let step = 0;
+const transport = Tone.getTransport();
+transport.bpm.value = 112;
+transport.scheduleRepeat((time) => {
+  const s = step++ % 16;
+  for (const tr of TRACKS) if (tr.steps[s]) tr.play(time);
+  Tone.getDraw().schedule(() => TRACKS.forEach((tr) => tr.cells.forEach((c, i) => c.classList.toggle('now', i === s))), time);
+}, '16n');
+const button = document.querySelector('.play');
+button.onclick = async () => {
+  await Tone.start();                     // sound may only start after a click
+  if (transport.state === 'started') { transport.stop(); step = 0; button.textContent = 'Play'; } else { transport.start(); button.textContent = 'Stop'; }
+};
+document.querySelector('input').oninput = (e) => { transport.bpm.value = +e.target.value; document.querySelector('output').value = e.target.value; };
+</script>
+</body>
+</html>
