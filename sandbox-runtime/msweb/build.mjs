@@ -18,6 +18,7 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { Next } from './next.mjs';
 
 const LIBS = process.env.MSWEB_LIBS || '/opt/msweb/node_modules';
 const need = createRequire(LIBS + '/_.js');
@@ -27,6 +28,7 @@ const req = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
 const { source, stage, extra } = req;       // extra: folder holding the node_modules installed for this build
 const notes = [], missing = [], used = new Map(), installed = [];
 const note = (t) => { if (!notes.includes(t)) notes.push(t); };
+const next = new Next(stage, note);
 
 const CODE = /\.(?:m?[jt]sx?|cjs|vue|svelte)$/i;
 const TEXTUAL = /\.(?:html?|m?[jt]sx?|cjs|vue|svelte|css|scss|sass|less|json|mdx?)$/i;
@@ -209,6 +211,8 @@ function bare(c) {
     return `${c.name}/${f}`;
 }
 function rewriteImport(id) {
+    const stand = next.shim(id);
+    if (stand) return stand;
     let s = mapped(id) || id;
     if (!/^(?:https?:)?\/\//.test(s)) return s === id ? null : s;
     const c = cdnPackage(s);
@@ -232,6 +236,7 @@ function installMissing(texts) {
             if (/^(?:[./#]|https?:|\/\/|data:|node:|virtual:|\\|@\/|~\/|\$)/.test(id) || /[\s{}$]/.test(id)) continue;
             const name = pkgName(id);
             if (!/^(?:@[\w.-]+\/)?[\w.-]+$/.test(name) || name === '@') continue;
+            if (next.isServer(id)) continue;
             if (pkgDir(name)) { if (!/\.(?:css|scss|sass|less)$/i.test(rel)) use(name); continue; }
             if (isFile(path.join(stage, name)) || isDir(path.join(stage, 'src', name)) || need('module').builtinModules.includes(name)) continue;
             want.add(name);
@@ -495,10 +500,16 @@ async function remoteStyle(href) {
 /** The page to build; makes one around a component or a script. */
 function entryPage() {
     let entry = req.entry && path.join(stage, req.entry);
+    const inNext = !entry || /^(?:src\/)?(?:app|pages)\//.test(req.entry) || /^next\.config\./.test(req.entry);
+    if (inNext && next.detect(files())) {
+        fs.writeFileSync(path.join(stage, '__main.js'), next.entry());
+        const kept = req.entry && next.routes > 1 ? 'The whole project was built, not only the named page.' : '';
+        if (kept) note(kept);
+        return { dir: stage, made: true, html: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title></title></head><body><div id="root"></div><script type="module" src="./__main.js"></script></body></html>' };
+    }
     if (!entry) {
         const pick = ['index.html', 'public/index.html', 'src/index.html', ...files().filter((f) => /^[^/]+\.html?$/i.test(f)),
-            ...['main', 'index', 'App', 'app', 'game', 'script'].flatMap((b) => ['tsx', 'jsx', 'ts', 'js', 'mjs', 'vue', 'svelte'].flatMap((x) => [`src/${b}.${x}`, `${b}.${x}`]))].find((f) => isFile(path.join(stage, f)));
-        if (isFile(path.join(stage, 'next.config.js')) || isFile(path.join(stage, 'next.config.mjs')) || isFile(path.join(stage, 'next.config.ts'))) throw new Error('This is a Next.js project: it needs its own server and cannot become one HTML file. Write the page as a plain React component (App.jsx) and build that.');
+            ...['main', 'index', 'App', 'app', 'game', 'script', 'page'].flatMap((b) => ['tsx', 'jsx', 'ts', 'js', 'mjs', 'vue', 'svelte'].flatMap((x) => [`src/${b}.${x}`, `${b}.${x}`]))].find((f) => isFile(path.join(stage, f)));
         if (!pick) throw new Error('No page found: expected index.html, or src/main.jsx, App.jsx, App.vue, App.svelte, main.js or similar in this folder.');
         entry = path.join(stage, pick);
     }
@@ -506,7 +517,7 @@ function entryPage() {
         let html = read(entry), dir = path.dirname(entry);
         if (path.basename(dir) === 'public' && !/<script\b[^>]*src=/i.test(html)) {          // create-react-app keeps the page apart from its script
             const s = ['src/index', 'src/main'].flatMap((b) => ['tsx', 'jsx', 'ts', 'js'].map((x) => `${b}.${x}`)).find((f) => isFile(path.join(stage, f)));
-            if (s) html = html.replace(/<\/body>/i, `<script type="module" src="/${s}"></script></body>`);
+            if (s) { const tag = `<script type="module" src="/${s}"></script>`; html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, tag + '</body>') : html + tag; }
             dir = stage;
         }
         return { html, dir };
@@ -550,6 +561,13 @@ async function main() {
     for (let c = 32; c < 127; c++) pageChars.add(c);
     for (const t of text) for (const ch of t.text) { const c = ch.codePointAt(0); if (c > 126) pageChars.add(c); }
 
+    const fonts = next.scanFonts(text);
+    if (fonts.length) {
+        const css = [];
+        for (const u of fonts) try { css.push(await googleFonts(u)); } catch (e) { missing.push(`font ${u} (${e.message})`); }
+        fs.writeFileSync(path.join(dir, '__fonts.css'), css.join('\n'));
+        html = html.replace(/<\/head>/i, '<link rel="stylesheet" href="./__fonts.css"></head>');
+    }
     html = await preparePage(html, dir);
     for (const f of files().filter((x) => /(?:^|\/)__(?:inline|main|vendor)/.test(x) && !all.includes(x))) text.push({ rel: f, text: read(path.join(stage, f)) });
     for (const m of html.matchAll(/<script type="module"[^>]*>([\s\S]*?)<\/script>/g)) if (m[1].trim()) text.push({ rel: 'page.js', text: m[1] });
@@ -650,6 +668,9 @@ async function bundle(page, dir, joined, css3) {
     const warnings = [], plugins = [{
         name: 'msweb', enforce: 'pre',
         async resolveId(id, importer) {
+            if (next.server(id, importer || '')) return '\0msweb-server';
+            const stand = next.shim(id);
+            if (stand) return stand;
             const to = rewriteImport(id);
             // d3's own entry is marked free of side effects, so .transition() was dropped.
             if ((to || id) === 'd3') { const r = await this.resolve('d3', importer && !/^\0|\?html-proxy/.test(importer) ? importer : page, { skipSelf: true }); return r && { ...r, moduleSideEffects: true }; }
@@ -661,13 +682,18 @@ async function bundle(page, dir, joined, css3) {
             }
             return null;
         },
-        transform(code, id) {      // workers and files next to the module become part of the page
+        load(id) { return id === '\0msweb-server' ? 'export default {};' : null; },
+        async transform(code, id) {      // workers and files next to the module become part of the page
             if (id.includes('node_modules') || !(CODE.test(id.split('?')[0]) || /\?html-proxy.*\.js$/.test(id))) return null;
             // These have no default export, but are often written as if they had.
-            const named = code.replace(/^(\s*import\s+)([A-Za-z_$][\w$]*)(\s*(?:,\s*(\{[^}]*\}))?\s*from\s*)(["'])(three|phaser|d3|pixi\.js|cannon-es|echarts|ogl|planck|excalibur|@tensorflow\/tfjs|@babylonjs\/core|tone|lucide|@turf\/turf|playcanvas)\5/gm,
+            const named = next.transform(code, id).replace(/^(\s*import\s+)([A-Za-z_$][\w$]*)(\s*(?:,\s*(\{[^}]*\}))?\s*from\s*)(["'])(three|phaser|d3|pixi\.js|cannon-es|echarts|ogl|planck|excalibur|@tensorflow\/tfjs|@babylonjs\/core|tone|lucide|@turf\/turf|playcanvas)\5/gm,
                 (m, a, x, mid, rest, q, p) => `${a}* as ${x} from ${q}${p}${q}${rest ? `;import ${rest} from ${q}${p}${q}` : ''}`);
-            const next = named.replace(/new\s+(Shared)?Worker\(\s*new\s+URL\(\s*(["'])([^"']+)\2\s*,\s*import\.meta\.url\s*\)[^)]*\)/g, (m, s, q, p) => `new (await import(${JSON.stringify(p + '?worker&inline')})).default()`);
-            return next === code ? null : { code: next, map: null };
+            const out = named.replace(/new\s+(Shared)?Worker\(\s*new\s+URL\(\s*(["'])([^"']+)\2\s*,\s*import\.meta\.url\s*\)[^)]*\)/g, (m, s, q, p) => `new (await import(${JSON.stringify(p + '?worker&inline')})).default()`);
+            // Tags in a plain .js file: common in Next.js and create-react-app projects.
+            if (/\.m?js$/.test(id.split('?')[0]) && /(?:return|=>|[=(?:,&])\s*\(?\s*<(?:[A-Za-z][\w.]*[\s/>]|>)/.test(out)) {
+                try { return { code: (await (await esbuild()).transform(out, { loader: 'jsx', jsx: 'automatic', jsxImportSource: preact ? 'preact' : 'react', target: 'es2022' })).code, map: null }; } catch { /* not tags after all: the bundler says what is wrong */ }
+            }
+            return out === code ? null : { code: out, map: null };
         },
     }];
     const uses = (re) => re.test(joined);
@@ -681,16 +707,17 @@ async function bundle(page, dir, joined, css3) {
     const outDir = stage + '-out';
     const run = () => build({
         root: dir, configFile: false, logLevel: 'silent', base: './', publicDir: isDir(path.join(stage, 'public')) ? path.join(stage, 'public') : false, plugins, cacheDir: stage + '-cache',
-        resolve: { alias: [{ find: /^@\//, replacement: (isDir(path.join(stage, 'src')) ? path.join(stage, 'src') : dir) + '/' }, { find: /^~\//, replacement: (isDir(path.join(stage, 'src')) ? path.join(stage, 'src') : dir) + '/' }, { find: /^vue$/, replacement: 'vue/dist/vue.esm-bundler.js' }],
+        resolve: { alias: [...pathAliases(), { find: /^@\//, replacement: (isDir(path.join(stage, 'src')) ? path.join(stage, 'src') : dir) + '/' }, { find: /^~\//, replacement: (isDir(path.join(stage, 'src')) ? path.join(stage, 'src') : dir) + '/' }, { find: /^vue$/, replacement: 'vue/dist/vue.esm-bundler.js' }],
             dedupe: ['react', 'react-dom', 'three', 'vue', 'svelte', 'solid-js', '@react-three/fiber', 'yjs', '@codemirror/state', '@codemirror/view'] },
-        define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}', __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
+        define: { 'process.env.NODE_ENV': '"production"', ...next.env(), 'process.env': '{}', __VUE_OPTIONS_API__: 'true', __VUE_PROD_DEVTOOLS__: 'false', __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: 'false' },
         css: { postcss: { plugins: [...css3, trimFonts] } },
         ...(solid ? {} : { oxc: { jsx: { runtime: 'automatic', importSource: preact ? 'preact' : 'react' } } }),
         build: { outDir, emptyOutDir: true, target: 'es2022', assetsInlineLimit: 1e9, cssCodeSplit: false, modulePreload: false, minify: req.minify !== false, sourcemap: false, reportCompressedSize: false, chunkSizeWarningLimit: 1e6, rolldownOptions: { input: page, onLog(level, w) { if (/UNRESOLVED|MISSING_EXPORT|IMPORT_IS_UNDEFINED/.test(w.code || '')) warnings.push(String(w.message).replace(/\x1b\[[0-9;]*m/g, '').split('\n')[0].slice(0, 300)); } } },
         worker: { format: 'es' },
     });
     for (let i = 0; ; i++) {
-        try { await run(); break; } catch (e) {
+        try { await run(); if (next.problem()) throw new Error('server'); break; } catch (e) {
+            if (next.problem()) throw Object.assign(new Error(next.problem()), { needsServer: true });
             const m = /failed to resolve import "([^"]+)"|Could not resolve ["']([^"']+)["']|Can't resolve '([^']+)'|Cannot find (?:module|package) '([^']+)'/i.exec(e.message || '');
             const id = m && (m[1] || m[2] || m[3] || m[4]);
             if (i < 3 && id && !/^[./@]\/?$|^[./]/.test(id) && !pkgDir(pkgName(id)) && installNow([pkgName(id)])) continue;
@@ -702,6 +729,22 @@ async function bundle(page, dir, joined, css3) {
     let html = read(f);
     for (const x of left) { const base = path.basename(x); if (html.includes(base)) { html = html.replace(new RegExp(`(["'\`])[^"'\`\\s]*${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\1`, 'g'), (m0, q) => q + dataUri(path.join(outDir, x)) + q); } }
     return { html, warnings };
+}
+
+/** "paths" of tsconfig.json or jsconfig.json. */
+function pathAliases() {
+    for (const f of ['tsconfig.json', 'jsconfig.json', 'tsconfig.app.json']) {
+        if (!isFile(path.join(stage, f))) continue;
+        const text = read(path.join(stage, f)), at = path.join(stage, /"baseUrl"\s*:\s*"([^"]+)"/.exec(text)?.[1] || '.'), out = [];
+        const block = /"paths"\s*:\s*\{([\s\S]*?)\}/.exec(text)?.[1] || '';
+        for (const m of block.matchAll(/"([^"]+)"\s*:\s*\[\s*"([^"]+)"/g)) {
+            const from = m[1].replace(/\*$/, ''), to = path.join(at, m[2].replace(/\*$/, ''));
+            if (!from || !(isDir(to) || isFile(to))) continue;
+            out.push({ find: new RegExp(`^${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${m[1].endsWith('*') ? '' : '$'}`), replacement: to + (m[1].endsWith('*') && !to.endsWith('/') ? '/' : '') });
+        }
+        if (out.length) return out;
+    }
+    return [];
 }
 
 /** Vite's and Rollup's errors as file, line, message. */

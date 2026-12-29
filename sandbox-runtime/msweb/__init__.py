@@ -168,6 +168,14 @@ def _build(params, started):
     shared = (rel if rel != '.' else '') in SHARED
     if is_dir and shared and rel != 'web':
         raise Problem('%s is a folder of mixed files. Pass the page itself, or a folder that holds only this project.' % src)
+    project = None
+    if not is_dir:                     # a page inside a Next.js project: the project is what can be built
+        m = re.match(r'(.+?)/(?:src/)?(?:app|pages)(?:/|$)', src)
+        if m and (any(os.path.isfile('%s/next.config.%s' % (m.group(1), x)) for x in ('js', 'mjs', 'ts')) or re.search(r'/page\.[jt]sx?$', src)):
+            project = m.group(1)
+            if os.path.relpath(project, WORK) in SHARED + ('.',):
+                raise Problem('Put this Next.js project in a folder of its own, e.g. /workspace/web/<name>/app/page.tsx.')
+            folder, shared = project, False
     stem = _slug(name or '') or _slug(title or '')
     if stem.endswith('-html'):
         stem = stem[:-5]
@@ -191,6 +199,8 @@ def _build(params, started):
     root = folder
     if not is_dir and os.path.basename(folder) == 'src' and os.path.isfile(os.path.join(os.path.dirname(folder), 'index.html')):
         root = os.path.dirname(folder)
+    if project:
+        root, shared = project, False
     request, answer = stage + '.request.json', stage + '.result.json'
     try:
         if shared and not is_dir:
