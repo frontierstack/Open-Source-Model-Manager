@@ -234,10 +234,10 @@ i18next | translations | import i18next from 'i18next'
 yjs | shared editing | import * as Y from 'yjs'
 @tensorflow/tfjs | machine learning in the browser | import * as tf from '@tensorflow/tfjs'
 == python: Web apps
-*flask | small web apps and APIs | from flask import Flask, request, render_template | with flask_sqlalchemy, flask_login, flask_wtf, flask_cors, flask_socketio
-*fastapi | typed APIs with docs | from fastapi import FastAPI | test: from fastapi.testclient import TestClient; run: uvicorn main:app
+*flask | small web apps and APIs | from flask import Flask, request, render_template | with flask_sqlalchemy, flask_login, flask_wtf, flask_cors, flask_socketio. Live in the chat: run_app
+*fastapi | typed APIs with docs | from fastapi import FastAPI | test: from fastapi.testclient import TestClient; live in the chat: run_app
 django | complete web framework | from django.shortcuts import render | djangorestframework is installed
-*streamlit | data apps from a script | import streamlit as st | check with streamlit.testing.v1.AppTest.from_file('app.py').run()
+*streamlit | data apps from a script | import streamlit as st | live in the chat: run_app. Test: streamlit.testing.v1.AppTest.from_file('app.py').run()
 gradio | demos for functions and models | import gradio as gr
 dash | dashboards with plotly | from dash import Dash, dcc, html
 nicegui | user interfaces in Python in the browser | from nicegui import ui

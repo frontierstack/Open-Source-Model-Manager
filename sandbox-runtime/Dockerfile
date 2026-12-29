@@ -498,7 +498,7 @@ RUN cd /opt/msweb && HOME=/tmp npm_config_cache=/tmp/npm npm ci --no-audit --no-
 # layers, so a change rebuilds the image in seconds.
 COPY mscompile /usr/local/lib/python3.12/site-packages/mscompile
 COPY msre /usr/local/lib/python3.12/site-packages/msre
-COPY msweb/__init__.py msweb/build.mjs msweb/next.mjs msweb/catalog.txt msweb/check.py /usr/local/lib/python3.12/site-packages/msweb/
+COPY msweb/__init__.py msweb/build.mjs msweb/next.mjs msweb/serve.py msweb/catalog.txt msweb/check.py /usr/local/lib/python3.12/site-packages/msweb/
 COPY msweb/recipes /usr/local/lib/python3.12/site-packages/msweb/recipes
 COPY msweb/next /usr/local/lib/python3.12/site-packages/msweb/next
 RUN python3 /usr/local/lib/python3.12/site-packages/msweb/check.py
