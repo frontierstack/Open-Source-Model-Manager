@@ -1455,6 +1455,13 @@ async function ensureWorkspace(userId, conversationId = null, bucketOverride = n
     };
 }
 
+const deleteHooks = [];
+/** `fn(owner, bucket)` runs before a workspace is deleted (live apps end there). */
+function onWorkspaceDelete(fn) { deleteHooks.push(fn); }
+async function beforeDelete(owner, bucket) {
+    for (const fn of deleteHooks) await Promise.resolve(fn(owner, bucket)).catch(e => console.warn(`[sandboxRunner] before deleting ${owner}/${bucket}: ${e.message}`));
+}
+
 /** Delete a conversation-scoped workspace bucket. Called from the
  *  conversation-delete handler to wipe every sandboxed artifact that
  *  chat produced. Returns { deleted, byteCount } for audit logging.
@@ -1469,6 +1476,7 @@ async function deleteConversationWorkspace(userId, conversationId) {
     const owner = userId == null ? 'global' : String(userId).replace(/[^A-Za-z0-9_-]/g, '_');
     const bucket = 'conv-' + String(conversationId).replace(/[^A-Za-z0-9_-]/g, '_');
     const dirIn = path.join(WORKSPACE_DIR_IN_CONTAINER, owner, bucket);
+    await beforeDelete(owner, bucket);
     let byteCount = 0;
     let fileCount = 0;
     try {
@@ -1511,7 +1519,7 @@ function workspaceOwnerDir(userId) {
 // Dirs that add noise, not signal, to a workspace inventory.
 const WORKSPACE_SUMMARY_NOISE = new Set([
     '.git', 'node_modules', '__pycache__', '.venv', 'venv',
-    'dist', 'build', '.cache', '.DS_Store',
+    'dist', 'build', '.cache', '.DS_Store', '.apps', '.next',
 ]);
 
 /** Read-only inventory of ONE workspace bucket, for context injection (the
@@ -1749,6 +1757,7 @@ async function deleteWorkspaceBucketByOwner(owner, bucket) {
     const safeBucket = String(bucket || '').replace(/[^A-Za-z0-9_-]/g, '_');
     if (!safeOwner || !safeBucket) return { deleted: false, error: 'bad owner/bucket' };
     const dirIn = path.join(WORKSPACE_DIR_IN_CONTAINER, safeOwner, safeBucket);
+    await beforeDelete(safeOwner, safeBucket);
     let byteCount = 0, fileCount = 0;
     try {
         for await (const f of walkFiles(dirIn)) {
@@ -1896,6 +1905,8 @@ module.exports = {
     listWorkspaces,
     listAllWorkspaces,
     deleteWorkspaceBucketByOwner,
+    onWorkspaceDelete,
+    runscAvailable,
     migrateLegacyWorkspaces,
     ensureWorkspace,
     workspaceOwnerDir,

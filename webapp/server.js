@@ -601,6 +601,7 @@ const SSL_CERT_PATH = path.join(CERTS_DIR, 'server.crt');
 let server;
 let httpRedirectServer;
 let useHttps = false;
+let liveAppTls = null;        // the same certificate serves the live apps' ports
 
 if (fsSync.existsSync(SSL_KEY_PATH) && fsSync.existsSync(SSL_CERT_PATH)) {
     try {
@@ -613,6 +614,7 @@ if (fsSync.existsSync(SSL_KEY_PATH) && fsSync.existsSync(SSL_CERT_PATH)) {
             minVersion: 'TLSv1.2',
         };
         server = https.createServer(sslOptions, app);
+        liveAppTls = sslOptions;
         useHttps = true;
         console.log('HTTPS enabled with SSL certificates');
 
@@ -3768,6 +3770,9 @@ app.use((req, res, next) => {
 // authenticate via a non-forgeable header and don't carry the session cookie.
 // Both frontends tag every same-origin request via a window.fetch wrapper
 // (src/csrfFetch.js), so this is transparent to normal use.
+// Pages of live apps are the same site on another port: their requests end here.
+const appRunner = require('./services/appRunner');
+app.use(appRunner.guard);
 const CSRF_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 app.use((req, res, next) => {
     if (CSRF_SAFE_METHODS.has(req.method)) return next();
@@ -8518,6 +8523,38 @@ try {
     console.warn('[browser_agent] service failed to load:', e.message);
     browserAgentSvc = null;
 }
+
+try {
+    appRunner.init({
+        sslOptions: liveAppTls, servers: [server, httpRedirectServer].filter(Boolean),
+        onLog: (msg, userId) => { console.log(`[live-app] ${msg}`); try { broadcast({ type: 'log', level: 'info', message: `[Live app] ${msg}` }, userId); } catch (_) { /* best-effort */ } },
+    });
+} catch (e) { console.warn('[live-app] not available:', e.message); }
+
+// The live apps of a chat (services/appRunner.js). They live in its workspace.
+const liveAppPlace = (req) => {
+    const id = String(req.params.id || ''), name = req.params.name;
+    if (!/^[a-zA-Z0-9_-]+$/.test(id) || (name !== undefined && name !== appRunner.slug(name))) return null;
+    return { owner: require('./services/sandboxRunner').workspaceOwnerDir(req.userId ?? null), bucket: `conv-${id}`, id, name };
+};
+const liveAppRoute = (fn) => async (req, res) => {
+    const at = liveAppPlace(req);
+    if (!at) return res.status(400).json({ error: 'Invalid conversation or app name' });
+    if (!appRunner.enabled()) return res.status(503).json({ error: 'Live apps are switched off on this server' });
+    try { await fn(req, res, at); } catch (e) { res.status(e.code === 'FULL' ? 409 : 400).json({ error: e.message }); }
+};
+app.get('/api/conversations/:id/apps', requireAuth, liveAppRoute(async (req, res, at) => res.json({ apps: await appRunner.list(at.owner, at.bucket) })));
+app.get('/api/conversations/:id/apps/:name/log', requireAuth, liveAppRoute(async (req, res, at) => res.json({ log: await appRunner.output(at.owner, at.bucket, at.name, 30000) })));
+app.post('/api/conversations/:id/apps/:name/:what(open|start|stop)', requireAuth, liveAppRoute(async (req, res, at) => {
+    let state = await appRunner.get(at.owner, at.bucket, at.name);
+    if (!state) return res.status(404).json({ error: 'This app is gone: its sandbox was deleted' });
+    if (req.params.what === 'stop') { await appRunner.stop(at.owner, at.bucket, at.name); return res.json({ app: await appRunner.get(at.owner, at.bucket, at.name) }); }
+    if (req.params.what === 'start' || !state.port) {
+        await appRunner.start({ owner: at.owner, bucket: at.bucket, name: at.name, userId: req.userId ?? null, conversationId: at.id });
+        state = await appRunner.get(at.owner, at.bucket, at.name);
+    }
+    res.json({ app: state, open: appRunner.ticket(at.owner, at.bucket, at.name) });
+}));
 app.get('/api/browser-agent/shots/:runId/:file', requireAuth, async (req, res) => {
     const p = browserAgentSvc && browserAgentSvc.shotPath(req.userId ?? null, req.params.runId, req.params.file);
     if (!p) return res.status(404).end();
@@ -24948,7 +24985,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     // browser tester is on the table.
                     if (ws.files.some(f => /\.html?$/i.test(String(f.rel || '')))) preflightForcedTools.add('preview_html');
                     // Source of a page built earlier: changing it means building it again.
-                    if ([...ws.files, ...ws.dirs].some(f => /^web(?:\/|$)/.test(String(f.rel || f || '')))) for (const t of ['build_web_app', 'search_replace_file', 'preview_html']) preflightForcedTools.add(t);
+                    if ([...ws.files, ...ws.dirs].some(f => /^web(?:\/|$)/.test(String(f.rel || f || '')))) for (const t of ['build_web_app', 'run_app', 'search_replace_file', 'preview_html']) preflightForcedTools.add(t);
                     logChatActivity(`Workspace pre-flight: surfaced ${ws.repos.length} repo(s) + ${ws.files.length + ws.dirs.length} path(s) persisting from earlier turns`);
                     console.log(`[Chat Stream] Workspace pre-flight: ${ws.repos.length} repo(s) + ${ws.files.length} file(s) + ${ws.dirs.length} dir(s) surfaced for conv ${String(conversationId).slice(0, 12)}…${ws.truncated ? ' (truncated)' : ''}`);
                 }
@@ -30067,10 +30104,10 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // from blind churn on a document — the former deserves
                             // the longer leash that append_to_file/replace_lines get.
                             let execPath = null;
-                            if (/^(run_python|run_node|compile_code|build_web_app)$/.test(call.function.name)) {
+                            if (/^(run_python|run_node|compile_code|build_web_app|run_app)$/.test(call.function.name)) {
                                 try {
                                     const a = JSON.parse(call.function.arguments || '{}');
-                                    execPath = call.function.name === 'compile_code' || call.function.name === 'build_web_app' ? [].concat(a.path || [], a.files || []) : a.codeFile || null;
+                                    execPath = call.function.name === 'compile_code' || /^(build_web_app|run_app)$/.test(call.function.name) ? [].concat(a.path || [], a.files || []) : a.codeFile || null;
                                 } catch (_) { /* */ }
                             }
                             const errorSig = loopGuard.errorSignature(resultMsg.content);
@@ -30105,7 +30142,8 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // such calls in a row, the result carries a NON-blocking
                             // advisory (the call ran; the model just gets told the
                             // approach is not working and what happens next).
-                            const prog = progressLedger.record({ toolName: recName, resultHash: rh, failed: recFailed || errStreak.streak >= 2, empty: outcomeEmpty });
+                            const prog = progressLedger.record({ toolName: recName, resultHash: rh, failed: recFailed || errStreak.streak >= 2, empty: outcomeEmpty,
+                                edit: /^(?:create_file|update_file|append_to_file|replace_lines|search_replace_file|move_file|copy_file)$/.test(recName) && !/"replacements":0\b/.test(String(resultMsg.content || '')) ? toolCallHistory[toolCallHistory.length - 1].argsHash : '' });
                             if (errStreak.advise) {
                                 resultMsg = attachAdvisory(resultMsg,
                                     `Loop guard: ${recName} has now hit the SAME error ${errStreak.streak} times in a row — "${errorSig}". Changing the arguments has not changed the outcome; the environment is refusing this operation, not your code. Stop retrying it. ` +
@@ -30166,6 +30204,15 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // pcap/dpkt, evtx, numpy/pandas compute and custom crypto
                             // are never flagged (no dedicated tool exists for them).
                             // Advise each tool at most once per turn.
+                            if ((recName === 'run_python' || recName === 'run_node') && !toolCtx._localhostAdvised && fullByName.has('run_app')) {
+                                try {
+                                    if (loopGuard.callsLocalhost((JSON.parse(call.function.arguments || '{}') || {}).code)) {
+                                        toolCtx._localhostAdvised = true;
+                                        if (toolCtx._forcedToolNames instanceof Set) for (const t of ['run_app', 'preview_html']) toolCtx._forcedToolNames.add(t);
+                                        resultMsg = attachAdvisory(resultMsg, 'localhost in this script is the script\'s own container: a live app does not answer there, so this result says nothing about the app. Call the app with run_app {action:"request", url:"/path", method, body}, and test its pages, logins and forms with preview_html (path "http://localhost:<port>/path", with actions).');
+                                    }
+                                } catch (_) { /* advisory */ }
+                            }
                             if ((recName === 'run_python' || recName === 'run_node') && !recFailed) {
                                 try {
                                     const code = String((JSON.parse(call.function.arguments || '{}') || {}).code || '');
@@ -30398,6 +30445,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 // full spec (real data URLs), not the model-facing lean copy
                                 imageSpec: ((parsedFullSpec && parsedFullSpec.imageSpec) || (parsedForChip && parsedForChip.imageSpec)) || undefined,
                                 videoSpec: (parsedForChip && parsedForChip.videoSpec) || undefined,
+                                liveApp: ((parsedFullSpec && parsedFullSpec.liveApp) || (parsedForChip && parsedForChip.liveApp)) || undefined,
                                 browserAgent: ((parsedFullSpec && parsedFullSpec.browserAgent) || (parsedForChip && parsedForChip.browserAgent)) || undefined,
                                 artifacts: (chipArtifacts && chipArtifacts.length) ? chipArtifacts : undefined,
                                 sandboxed: policy.sandboxed,
@@ -40163,12 +40211,12 @@ app.use((req, res) => {
                     parameters: {
                         type: 'object',
                         properties: {
-                            path: { type: 'string', description: 'Workspace path of the page to test, e.g. /workspace/artifacts/lava.html (a bare filename is searched for).' },
+                            path: { type: 'string', description: 'Workspace path of the page to test, e.g. /workspace/artifacts/lava.html, or the address of a live app, e.g. http://localhost:5000/login.' },
                             html: { type: 'string', description: 'Inline HTML to render instead of a file (small pages only).' },
                             waitMs: { type: 'integer', description: 'Milliseconds to let the page run after load before inspecting (default 3000, max 15000). Raise for animations/async data.' },
                             actions: {
                                 type: 'array',
-                                description: 'Interactions to perform after load, in order. Items: {type:"click",selector}, {type:"type",selector,text}, {type:"hover",selector}, {type:"press",key}, {type:"wait",ms}, {type:"mouse",x,y,dx,dy} (press-drag on a canvas).',
+                                description: 'Steps after load, in order: {type:"type",label:"Username",value:"tay"}, {type:"click",text:"Sign in"}, {type:"select",label,value}, {type:"hover",text}, {type:"press",key}, {type:"wait",ms}, {type:"mouse",x,y,dx,dy} (press-drag on a canvas). `selector` (CSS) works in place of label/text.',
                                 items: { type: 'object' },
                             },
                             viewport: { type: 'object', description: '{width,height} in CSS px (default 1280×800).' },
@@ -40191,7 +40239,17 @@ app.use((req, res) => {
             let hostPath = null;
             let displayPath = null;
             let resolvedNote = null;
-            if (!inlineHtml) {
+            // A live app: http://localhost:3000/login, as run_app names it.
+            let liveUrl = null;
+            if (!inlineHtml && /^(?:https?:\/\/)?(?:localhost|127\.0\.0\.1)(?::\d+)?(?:[/?#]|$)/i.test(reqPath)) {
+                const at = new URL(/^http/i.test(reqPath) ? reqPath : 'http://' + reqPath), { owner, bucket } = await chatScope.workspaceFor(ctx);
+                const up = (await appRunner.list(owner, bucket)).filter(a => a.state === 'running');
+                const a = up.find(x => String(x.appPort) === at.port) || (up.length === 1 ? up[0] : null);
+                if (!a) return { success: false, error: up.length ? `No live app on port ${at.port}. Running: ${up.map(x => `${x.name} (http://localhost:${x.appPort})`).join(', ')}` : 'No live app is running in this chat. Start it with run_app.' };
+                liveUrl = appRunner.localUrl(appRunner.ticket(owner, bucket, a.name, at.pathname + at.search + at.hash));
+                displayPath = at.href;
+            }
+            if (!inlineHtml && !liveUrl) {
                 if (!reqPath) return { success: false, error: 'Pass `path` (a workspace .html file) or inline `html`.' };
                 let ws;
                 try {
@@ -40253,11 +40311,13 @@ app.use((req, res) => {
             const viewport = (args?.viewport && typeof args.viewport === 'object') ? { width: +args.viewport.width || 1280, height: +args.viewport.height || 800 } : { width: 1280, height: 800 };
             let r;
             try {
-                r = await playwrightService.renderLocalPage({ filePath: hostPath, rootDir: workspaceRoot, html: inlineHtml, waitMs, actions, viewport, timeout: 20000 });
+                r = await playwrightService.renderLocalPage({ url: liveUrl, filePath: hostPath, rootDir: workspaceRoot, html: inlineHtml, waitMs, actions, viewport, timeout: 20000 });
             } catch (e) {
                 return { success: false, error: `Render failed: ${String(e && e.message || e).split('\n')[0].slice(0, 300)}`, path: displayPath || undefined };
             }
 
+            // The browser asks for an icon by itself; most apps have none.
+            if (liveUrl) { r.failedRequests = r.failedRequests.filter(f => !/\/favicon\.ico/.test(f.url)); r.console = r.console.filter(m => !/favicon\.ico/.test(m.at || '')); }
             const isBabelNoise = (t) => /in-browser Babel transformer/i.test(t);
             const consoleErrors = r.console.filter(m => m.type === 'error').slice(0, 20);
             const consoleWarnings = r.console.filter(m => m.type === 'warning' && !isBabelNoise(m.text) && !/GL Driver Message/.test(m.text));
@@ -40346,6 +40406,7 @@ app.use((req, res) => {
                 },
                 canvases,
                 ...(r.actions && r.actions.length ? { actions: r.actions } : {}),
+                ...(liveUrl && r.endedAt ? { endedAt: r.endedAt.replace(/^https?:\/\/[^/]+/, new URL(displayPath).origin) } : {}),
                 elapsedMs: r.elapsedMs,
                 ...(resolvedNote ? { note: resolvedNote } : {}),
                 ...(imageSpec ? { imageSpec } : {}),
@@ -40354,6 +40415,110 @@ app.use((req, res) => {
                     : scriptFailures.some(f => /^https?:/.test(f.url))
                         ? 'A library did not load from its CDN. Do not try other CDN addresses: call build_web_app with this path, it puts the library into the page. Then call preview_html again.'
                         : 'Fix the code (search_replace_file / replace_lines; a page made by build_web_app: its source, then build again), then call preview_html again to confirm before re-delivering.',
+            };
+        },
+    });
+
+    // ----- run_app --------------------------------------------------------
+    // A web app that needs its server, kept running in the chat's sandbox and
+    // opened in the chat (services/appRunner.js, sandbox-runtime/msweb/serve.py).
+    tools.registerTool({
+        name: 'run_app',
+        build(ctx) {
+            if (!appRunner.enabled() || !chatScope.conversationOf(ctx) || (ctx && ctx.delegateDepth > 0)) return null;
+            return {
+                type: 'function',
+                function: {
+                    name: 'run_app',
+                    description:
+                        'Run a web app that needs a server, live in the chat: Next.js, Vite, Express, Flask, FastAPI, Django, Streamlit, Gradio, Go. ' +
+                        'It installs what the source imports, starts it, checks the page in a browser and returns errors; the user gets a card to open it. Pages without a backend: build_web_app.\n\n' +
+                        'Write the source under /workspace/web/<name>/ first, then pass that folder (or the one file). No npm install, no pip install and no server start of your own: run_app does it, and a server started in run_python or run_bash ends with that call. ' +
+                        'Dev servers reload by themselves after an edit; call run_app again only when it failed or the way it starts changed. ' +
+                        'The app must listen on the port in the PORT environment variable or on its framework\'s usual port. Data it writes (SQLite, uploads) stays in its folder. ' +
+                        'Test other pages with preview_html (path "http://localhost:3000/login"), its API with action "request".',
+                    parameters: {
+                        type: 'object',
+                        properties: {
+                            path: { type: 'string', description: 'Project folder or app file, e.g. /workspace/web/shop or /workspace/web/stats/app.py.' },
+                            action: { type: 'string', enum: ['start', 'logs', 'request', 'stop', 'status'], description: 'Default start (also restarts). logs = its output; request = call one of its addresses.' },
+                            name: { type: 'string', description: 'Short name of the app; default: the folder name.' },
+                            command: { type: 'string', description: 'How to start it, only when it is not found by itself.' },
+                            port: { type: 'integer', description: 'Port the app listens on, only when it is fixed in the code.' },
+                            url: { type: 'string', description: 'For request: path such as /api/items.' },
+                            method: { type: 'string', description: 'For request: GET, POST, PUT, DELETE.' },
+                            body: { description: 'For request: JSON or text to send.' },
+                        },
+                        additionalProperties: false,
+                    },
+                },
+            };
+        },
+        async execute(args, ctx) {
+            const a = args || {}, conversationId = chatScope.conversationOf(ctx);
+            if (!appRunner.enabled()) return { success: false, error: 'Live apps are switched off on this server. Test the parts with run_python or run_node and hand over the project.' };
+            if (!conversationId) return { success: false, error: 'A live app belongs to a saved chat, and this one is not saved.' };
+            const sandbox = require('./services/sandboxRunner');
+            const ws = await chatScope.workspaceFor(ctx), { owner, bucket } = ws;
+            const known = await appRunner.list(owner, bucket);
+            const wanted = String(a.path || '').trim();
+            const rel = path.posix.normalize(wanted.replace(/^\/?workspace(?=\/|$)/, '').replace(/^\/+/, '') || '.');
+            const own = (p) => { const parts = p.replace(/\/$/, '').split('/').filter(x => x && !/^(?:src|app|pages)$/.test(x) && !/^(?:app|main|server|index|manage|page|run|streamlit_app)\.\w+$/.test(x)); return appRunner.slug((parts.pop() || '').replace(/\.(?:py|[cm]?[jt]sx?|html?)$/, '')); };
+            const byPath = wanted && known.find(x => x.path === '/workspace/' + rel);
+            const name = appRunner.slug(a.name) || (byPath && byPath.name) || (rel !== '.' && own(rel)) || (known.length === 1 ? known[0].name : '');
+            const current = known.find(x => x.name === name);
+            const names = known.map(x => `${x.name} (${x.state})`);
+            const action = String(a.action || (a.url && !wanted ? 'request' : 'start')).toLowerCase();
+
+            if (action === 'status') return { success: true, apps: known.map(({ name: n, kind, state, path: p, appPort, error, reason }) => ({ name: n, kind, state, path: p, ...(appPort && state === 'running' ? { address: `http://localhost:${appPort}` } : {}), ...(error ? { error } : {}), ...(reason ? { reason } : {}) })) };
+            if (action !== 'start') {
+                if (!current) return { success: false, error: name ? `There is no app "${name}" in this chat.` : 'Say which app (name).', apps: names };
+                if (action === 'stop') { await appRunner.stop(owner, bucket, name); return { success: true, name, state: 'stopped', note: 'Its files and data stay. The user can start it again from its card.' }; }
+                if (action === 'logs') return { success: true, name, state: current.state, output: await appRunner.output(owner, bucket, name, 8000) };
+                if (action === 'request') {
+                    if (current.state !== 'running') return { success: false, error: `"${name}" is ${current.state}. Start it first.`, ...(current.error ? { why: current.error } : {}) };
+                    try {
+                        const r = await appRunner.request(owner, bucket, name, { method: String(a.method || (a.body !== undefined ? 'POST' : 'GET')).toUpperCase(), path: String(a.url || '/').replace(/^https?:\/\/[^/]+/i, '') || '/', body: a.body });
+                        return { success: r.status < 400, status: r.status, contentType: r.headers['content-type'], ...(r.headers.location ? { location: r.headers.location } : {}), body: r.body.slice(0, 12000), ...(r.status >= 500 ? { output: (await appRunner.output(owner, bucket, name, 3000)) } : {}) };
+                    } catch (e) { return { success: false, error: e.message, output: await appRunner.output(owner, bucket, name, 3000) }; }
+                }
+                return { success: false, error: `Unknown action "${action}": start, logs, request, stop or status.` };
+            }
+
+            let appPath = current && !wanted ? current.path : '/workspace/' + rel;
+            if (!wanted && !current) return { success: false, error: 'Pass path: the project folder (or the app file).', ...(names.length ? { apps: names } : {}) };
+            const at = path.join(ws.localInContainer, appPath.replace(/^\/workspace\/?/, ''));
+            const st = rel.startsWith('..') || !await sandbox.staysInside(ws.localInContainer, at) ? null : await fs.stat(at).catch(() => null);
+            if (!st) {
+                const inWeb = await fs.readdir(path.join(ws.localInContainer, 'web')).catch(() => []);
+                return { success: false, error: `${wanted} does not exist.`, ...(inWeb.length ? { inWeb: inWeb.slice(0, 30).map(x => '/workspace/web/' + x) } : {}), hint: 'Write the source first with create_file under /workspace/web/<name>/.' };
+            }
+            if (st.isDirectory() && ['', '.', 'web', 'artifacts', 'uploads', 'downloads', 'outputs', 'archives', 'reports'].includes(appPath.replace(/^\/workspace\/?/, ''))) return { success: false, error: `${appPath} holds unrelated files. Put the app in a folder of its own, /workspace/web/<name>/.` };
+            if (!name) return { success: false, error: 'Give the app a name.' };
+            const t0 = Date.now();
+            try { await appRunner.start({ owner, bucket, name, title: a.name && a.name !== name ? String(a.name).slice(0, 60) : undefined, userId: ctx?.userId ?? null, conversationId, path: appPath, command: a.command === undefined ? '' : String(a.command), port: parseInt(a.port, 10) || 0 }); }
+            catch (e) { return { success: false, error: e.message }; }
+            const s = await appRunner.ready(owner, bucket, name, 300000, ctx?.signal);
+            const liveApp = { name, title: s?.title || name, kind: s?.kind || '' };
+            const tail = async (n) => (await appRunner.output(owner, bucket, name, n)).trim();
+            if (!s || s.state === 'failed' || s.state === 'stopped') return { success: false, name, kind: s?.kind, command: s?.command, error: s?.error || s?.reason || 'The app stopped.', output: await tail(5000), hint: 'Correct what the output names, then call run_app again.' };
+            if (s.state !== 'running') return { success: true, name, state: s.state, note: `Still ${s.step || 'starting'} after ${Math.round((Date.now() - t0) / 1000)} s. Look again with action "logs".`, output: await tail(2000), liveApp };
+
+            const address = `http://localhost:${s.appPort}`;
+            const base = { success: true, name, kind: s.kind, address, command: s.command, ...(s.installed.length ? { installed: s.installed } : {}), seconds: Math.round((Date.now() - t0) / 1000), liveApp };
+            const first = await appRunner.request(owner, bucket, name, { path: '/' }).catch(e => ({ status: 0, headers: {}, body: e.message }));
+            if (!/text\/html/.test(first.headers['content-type'] || '') && !(first.status >= 300 && first.status < 400)) {
+                return { ...base, ...(first.status >= 500 || !first.status ? { success: false, error: `The start page answers with ${first.status || first.body}`, output: await tail(3000) } : {}), startPage: { status: first.status, contentType: first.headers['content-type'], body: first.body.slice(0, 600) }, note: 'It runs and has no HTML start page. Test its addresses with action "request".' };
+            }
+            const check = await tools.toolRegistry.get('preview_html').execute({ path: address + '/', waitMs: 2500 }, ctx).catch(e => ({ success: false, error: e.message }));
+            const { imageSpec, verdict, summary, findings, diagnosis, dom } = check;
+            const bad = verdict && verdict !== 'ok';
+            return {
+                ...base, check: check.success ? { verdict, summary, ...(bad ? { findings, diagnosis } : {}), text: dom && dom.bodyTextPreview } : { error: check.error },
+                ...(bad || first.status >= 400 ? { output: await tail(3000) } : {}),
+                note: bad ? 'It runs, but the start page has the problems listed. Correct the source: it reloads by itself, then test with preview_html.'
+                    : `It runs, and the user has a card to open it in the chat. Test what matters with preview_html (path "${address}/…", with actions) and correct the source: it reloads by itself. The address works only inside this server: never give it to the user, say "open the app on the card". Only this user can open it, and it sleeps when unused: a place to try the app, not hosting for others.`,
+                ...(imageSpec ? { imageSpec } : {}),
             };
         },
     });

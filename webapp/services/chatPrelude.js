@@ -26,7 +26,7 @@ function buildInstant() {
     return `Today is ${todayText()}. The user's instructions — their system prompt and their messages — come first. Answer directly and briefly, in the user's language; start with the answer itself.`;
 }
 
-const GATED = ['web', 'run_python', 'create_tool', 'create_report', 'make_downloadable', 'create_file', 'render_chart', 'count_entries', 'preview_html', 'build_web_app', 'build_automation', 'delegate', 'find_tools'];
+const GATED = ['web', 'run_python', 'create_tool', 'create_report', 'make_downloadable', 'create_file', 'render_chart', 'count_entries', 'preview_html', 'build_web_app', 'run_app', 'build_automation', 'delegate', 'find_tools'];
 
 /**
  * @param {object} o
@@ -100,7 +100,7 @@ function build({ tools = null, delegate = true, automation = true, maxTimeoutSec
         `The sandbox has no web browser and cannot install one${has('preview_html') ? ': test a page you wrote with preview_html' : ''}.`,
     ]);
     if (has('build_web_app')) section('WEB PAGES, APPS, GAMES', [
-        'Anything interactive or designed (site, app, game, 3D): write the source with create_file under /workspace/web/<name>/, import the installed libraries by name, then build_web_app makes one finished HTML file. No CDN tags.',
+        `Anything interactive or designed (site, app, game, 3D): source under /workspace/web/<name>/, installed libraries by name, no CDN tags; build_web_app makes one HTML file.${has('run_app') ? ' Needs a backend, database or login: run_app.' : ''}`,
         `code_libraries: imports and working examples.${has('preview_html') ? ' After each build: preview_html, correct the source, build again.' : ''}`,
         'Design it for this subject: one clear idea, fitting colors and font, real text, size contrast. No purple gradients, equal cards in rows or emoji as icons. It works at 360 px too, and every control does something.',
     ]);

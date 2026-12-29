@@ -173,11 +173,11 @@ ms_firewall_warning() {
     if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status: active'; then
         local rules; rules=$(ufw status 2>/dev/null || true)
         if ! echo "$rules" | grep -qE '(^|[^0-9])3001'; then
-            echo "ufw is active and no rule allows 3001/3002 — run: sudo ufw allow 3001/tcp && sudo ufw allow 3002/tcp"
+            echo "ufw is active and no rule allows 3001/3002 — run: sudo ufw allow 3001:3002/tcp && sudo ufw allow 3010:3011/tcp (live apps)"
         fi
     elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
         if ! firewall-cmd --list-ports 2>/dev/null | grep -q '3001/tcp'; then
-            echo "firewalld is active and no rule allows 3001/3002 — run: sudo firewall-cmd --add-port=3001/tcp --add-port=3002/tcp --permanent && sudo firewall-cmd --reload"
+            echo "firewalld is active and no rule allows 3001/3002 — run: sudo firewall-cmd --add-port=3001-3002/tcp --add-port=3010-3011/tcp --permanent && sudo firewall-cmd --reload"
         fi
     fi
     return 0

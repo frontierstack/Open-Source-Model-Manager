@@ -115,7 +115,7 @@ Actions (default: set up forwarding):
                         portproxy is needed and the WSL IP no longer matters.
 
 Options:
-  --ports 3001,3002     Ports to forward/allow (default: 3001,3002)
+  --ports 3001,3002     Ports to forward/allow (default: 3001,3002,3010,3011)
   --with-http-redirect  Also forward 3080 (the webapp's plain-HTTP -> HTTPS
                         redirect). Off by default; HTTPS is the real entrypoint.
   --allow-public        Include the Windows "Public" firewall profile. Off by
@@ -171,7 +171,7 @@ PORTS=()
 if [ -n "$PORTS_OVERRIDE" ]; then
     IFS=',' read -r -a PORTS <<< "$(echo "$PORTS_OVERRIDE" | tr -d ' ')"
 else
-    PORTS=(3001 3002)
+    PORTS=(3001 3002 3010 3011)   # the last two: live apps in the chat
     [ "$WITH_HTTP_REDIRECT" = true ] && PORTS+=(3080)
 fi
 for p in "${PORTS[@]}"; do

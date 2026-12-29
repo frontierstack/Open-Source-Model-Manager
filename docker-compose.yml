@@ -29,6 +29,10 @@ services:
     ports:
       - "3001:3001"      # HTTPS
       - "3080:3080"      # HTTP redirect to HTTPS
+      # Live apps the model starts in a chat (run_app), one app per port. Each
+      # has an address of its own, apart from the sign-in of the two above.
+      - "3010:3010"
+      - "3011:3011"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./scripts:/usr/src/app/scripts
@@ -42,6 +46,8 @@ services:
     environment:
       - HUGGING_FACE_HUB_TOKEN=${HUGGING_FACE_HUB_TOKEN}
       - HOST_IP=${HOST_IP:-}
+      # Ports for live apps, as published above. Empty switches them off.
+      - LIVE_APP_PORTS=${LIVE_APP_PORTS-3010,3011}
       # HOST_MODELS_PATH is auto-detected from container mount.
       # Only set manually if model loading fails (Windows+WSL edge cases):
       # - HOST_MODELS_PATH=${HOST_MODELS_PATH:-}

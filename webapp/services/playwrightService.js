@@ -4158,26 +4158,27 @@ async function renderLocalPage(opts = {}) {
         filePath = null,
         rootDir = null,          // files under it may be used by the page (default: the page's own folder)
         html = null,
+        url = null,              // a live app of the sandbox, through its own port (services/appRunner.js)
         waitMs = 3000,
         actions = [],
         viewport = { width: 1280, height: 800 },
         timeout = 20000,
         screenshot = true,
     } = opts;
-    if (!filePath && typeof html !== 'string') throw new Error('renderLocalPage: filePath or html required');
+    if (!filePath && !url && typeof html !== 'string') throw new Error('renderLocalPage: filePath, url or html required');
     const fs = require('fs');
     const path = require('path');
 
     let tmpFile = null;
     let target = filePath;
-    if (!target) {
+    if (!target && !url) {
         const os = require('os');
         const crypto = require('crypto');
         tmpFile = path.join(os.tmpdir(), `preview-${crypto.randomBytes(6).toString('hex')}.html`);
         await fs.promises.writeFile(tmpFile, html, 'utf8');
         target = tmpFile;
     }
-    const fileUrl = 'file://' + path.resolve(target);
+    const fileUrl = url || 'file://' + path.resolve(target);
 
     let poolEntry = null;
     let context = null;
@@ -4191,13 +4192,15 @@ async function renderLocalPage(opts = {}) {
     try {
         poolEntry = await getBrowser(lease, 'legacy'); // a local file: no bot checks, keep the setup preview_html was built on
         context = await poolEntry.browser.newContext({
+            // Only the app's own port is direct; whatever else its page loads takes the usual route.
+            ...(url ? { proxy: { server: require('./webRoute').PROXY_URL, bypass: new URL(url).host } } : {}),
             viewport: { width: Math.max(320, Math.min(2560, viewport.width | 0 || 1280)), height: Math.max(240, Math.min(2000, viewport.height | 0 || 800)) },
             ignoreHTTPSErrors: true,
             deviceScaleFactor: 1,
         });
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
-        await confineFileRequests(context, tmpFile || rootDir || path.dirname(path.resolve(target)));
+        if (!url) await confineFileRequests(context, tmpFile || rootDir || path.dirname(path.resolve(target)));
         // A WebGL canvas is empty again as soon as its frame is on screen, so the
         // check below read every working three.js page as blank. Keeping the
         // drawn frame makes it readable.
@@ -4240,18 +4243,42 @@ async function renderLocalPage(opts = {}) {
         await page.waitForTimeout(Math.max(0, Math.min(15000, waitMs | 0)));
 
         const actionLog = [];
-        for (const a of (Array.isArray(actions) ? actions.slice(0, 12) : [])) {
-            const t = String(a && a.type || '').toLowerCase();
+        // A step names its element by selector, or by what a person sees: the
+        // label of a field, the text of a button.
+        const target = async (a, field) => {
+            if (a.selector) return page.locator(String(a.selector)).first();
+            const word = String((field ? a.label || a.placeholder || a.name || a.field : a.text || a.label || a.name) || '').trim();
+            if (!word) throw new Error(field ? 'say which field: selector or label' : 'say what: selector or text');
+            const quoted = JSON.stringify(word);
+            const ways = field
+                ? [page.getByLabel(word, { exact: true }), page.getByLabel(word), page.getByPlaceholder(word), page.locator(`:is(input,textarea,select)[name=${quoted} i]`),
+                    page.locator(`:text(${quoted})`).locator('xpath=following::*[self::input or self::textarea or self::select][1]')]
+                : [page.getByRole('button', { name: word, exact: true }), page.getByRole('link', { name: word, exact: true }), page.getByRole('button', { name: word }), page.getByRole('link', { name: word }), page.getByRole('tab', { name: word }), page.getByLabel(word), page.getByText(word)];
+            for (const end = Date.now() + 3000; ;) {
+                for (const w of ways) for (const el of (await w.all().catch(() => [])).slice(0, 5)) if (await el.isVisible().catch(() => false)) return el;
+                if (Date.now() > end) throw new Error(`nothing visible is called ${quoted}`);
+                await page.waitForTimeout(150);
+            }
+        };
+        for (const a of (Array.isArray(actions) ? actions.slice(0, 20) : [])) {
+            let t = String(a && (a.type || a.action) || '').toLowerCase();
+            if (t === 'fill' || t === 'input') t = 'type';
+            const what = a && (a.selector || a.label || (t === 'type' ? a.placeholder || a.name : a.text)) || '';
             try {
-                if (t === 'click' && a.selector) { await page.click(String(a.selector), { timeout: 4000 }); actionLog.push({ ok: true, action: `click ${a.selector}` }); }
-                else if (t === 'hover' && a.selector) { await page.hover(String(a.selector), { timeout: 4000 }); actionLog.push({ ok: true, action: `hover ${a.selector}` }); }
-                else if (t === 'type' && a.selector) { await page.fill(String(a.selector), String(a.text || ''), { timeout: 4000 }); actionLog.push({ ok: true, action: `type into ${a.selector}` }); }
-                else if (t === 'press') { await page.keyboard.press(String(a.key || 'Enter')); actionLog.push({ ok: true, action: `press ${a.key || 'Enter'}` }); }
+                if (t === 'click') { await (await target(a)).click({ timeout: 4000 }); await page.waitForLoadState('load', { timeout: 8000 }).catch(() => {}); actionLog.push({ ok: true, action: `click ${what}` }); }
+                else if (t === 'hover') { await (await target(a)).hover({ timeout: 4000 }); actionLog.push({ ok: true, action: `hover ${what}` }); }
+                else if (t === 'type' || t === 'select') {
+                    const el = await target(a, true), value = String(a.value ?? a.text ?? '');
+                    if (await el.evaluate(x => x.tagName === 'SELECT').catch(() => false)) await el.selectOption(value, { timeout: 4000 }).catch(() => el.selectOption({ label: value }, { timeout: 2000 }));
+                    else await el.fill(value, { timeout: 4000 });
+                    actionLog.push({ ok: true, action: `type into ${what}` });
+                }
+                else if (t === 'press') { await page.keyboard.press(String(a.key || 'Enter')); await page.waitForTimeout(300); await page.waitForLoadState('load', { timeout: 8000 }).catch(() => {}); actionLog.push({ ok: true, action: `press ${a.key || 'Enter'}` }); }
                 else if (t === 'wait') { await page.waitForTimeout(Math.max(0, Math.min(10000, (a.ms | 0) || 1000))); actionLog.push({ ok: true, action: `wait ${(a.ms | 0) || 1000}ms` }); }
                 else if (t === 'mouse' && a.x != null) { await page.mouse.move(+a.x, +a.y || 0); await page.mouse.down(); await page.mouse.move((+a.x) + ((a.dx | 0) || 40), (+a.y || 0) + ((a.dy | 0) || 40), { steps: 8 }); await page.mouse.up(); actionLog.push({ ok: true, action: `drag from ${a.x},${a.y}` }); }
-                else actionLog.push({ ok: false, action: JSON.stringify(a).slice(0, 120), error: 'unknown action (click|hover|type|press|wait|mouse)' });
+                else actionLog.push({ ok: false, action: JSON.stringify(a).slice(0, 120), error: 'unknown action (click|hover|type|select|press|wait|mouse)' });
             } catch (e) {
-                actionLog.push({ ok: false, action: `${t} ${a.selector || ''}`.trim(), error: String(e && e.message || e).split('\n')[0].slice(0, 200) });
+                actionLog.push({ ok: false, action: `${t} ${what}`.trim(), error: String(e && e.message || e).split('\n')[0].slice(0, 200) });
             }
         }
         if (actionLog.length) await page.waitForTimeout(800);
@@ -4326,6 +4353,7 @@ async function renderLocalPage(opts = {}) {
         return {
             success: true,
             url: fileUrl,
+            endedAt: page.url(),
             title: dom.title || '',
             elapsedMs: Date.now() - started,
             console: consoleMsgs,
