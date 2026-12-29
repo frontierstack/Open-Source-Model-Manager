@@ -13,6 +13,7 @@ const os = require('os');
 const axios = require('axios');
 const router = require('./engineRouter');
 const strataFiles = require('./strataFiles');
+const strataTuning = require('./strataTuning');
 
 // Versions: the checkout's pins (engineVersions.json), unless an upgrade from
 // the console / scripts/engine-upgrade.sh promoted a newer one (recorded in
@@ -42,6 +43,14 @@ const STRATA_SSE_IMAGE = 'modelserver-strata:latest';
 const HF_VOLUME = 'modelserver_hf_cache';
 const STRATA_INTERNAL_DEFAULTS = { context: 262144, parallel: 1, kv: 'q4_0' };
 const STRATA_KV_MODES = ['q4_0', 'int8', 'k8v4', 'fp16'];   // Strata's KV_MODES (strata_cli/launch/settings.py)
+// What the instance card says about the measured speed settings of a load:
+// the keys that came from the measurement and one plain sentence for them.
+function tuningView(settings, tunedKeys) {
+    const keys = Array.isArray(tunedKeys) ? tunedKeys : [];
+    if (!keys.length) return {};
+    const map = Object.fromEntries((settings || []).map(x => String(x).split('=')).filter(p => p.length === 2 && keys.includes(p[0])));
+    return { tunedSettings: keys, tuningSummary: strataTuning.describe(map) };
+}
 
 const UPSTREAM = {
     llamacpp: 'ggml-org/llama.cpp', sglang: 'sgl-project/sglang', vllm: 'vllm-project/vllm', strata: 'Niko1221/Strata',
@@ -543,8 +552,24 @@ function create(deps) {
             if (!/^([a-z][a-z0-9-]{1,40}|STRATA_[A-Z0-9_]{1,40})$/.test(k) || !/^[\w.:,-]{1,40}$/.test(String(v))) {
                 const e = new Error(`Invalid engine setting: ${k}`); e.statusCode = 400; throw e;
             }
-            settings.push(`${k}=${v}`);
         }
+        // Settings measured on this machine for this model on this many cards
+        // (services/strataTuning.js) fill in what the caller did not name:
+        // a model split over several cards wants other values than Strata's
+        // single-card defaults. `tuned: false` loads with Strata's own; a
+        // value of "default" for one key takes that key back out of the
+        // saved preset (Strata's `--set KEY=off`).
+        const cardsUsed = gpuDevices ? gpuDevices.length : detected;
+        const measured = (size.singleCard || opts.tuned === false) ? null : strataTuning.entryFor(sizeKey, cardsUsed);
+        const merged = strataTuning.merge(opts.engineSettings, measured ? measured.settings : null);
+        for (const [k, v] of Object.entries(merged.settings)) settings.push(`${k}=${v}`);
+        for (const [k, v] of Object.entries(opts.engineSettings || {})) { if (String(v) === 'default') settings.push(`${k}=off`); }
+        const tunedKeys = merged.tuned;
+        // Which drafter guesses ahead (Strata's DRAFTING): the caller's, else
+        // the measured one, else Strata's own choice.
+        const draftingAsked = opts.drafting != null && opts.drafting !== '' ? String(opts.drafting).toLowerCase() : (measured && measured.drafting ? String(measured.drafting).toLowerCase() : null);
+        if (draftingAsked && !['auto', 'mtp', 'dflash2', 'off'].includes(draftingAsked)) { const e = new Error('drafting must be auto, mtp, dflash2 or off'); e.statusCode = 400; throw e; }
+        const drafting = size.singleCard ? null : draftingAsked;
         // Strata keeps every --set in its saved preset and merges new ones on
         // top, so a value set once (kv-resident from an A/B test) would stick
         // on every later start. State the engine default unless asked.
@@ -560,6 +585,8 @@ function create(deps) {
             ...(size.preset ? [`PRESET=${copy > 1 ? `${size.preset}-${copy}` : size.preset}`] : []),
             ...(opts.retune === true ? ['RETUNE=1'] : []),
             ...(settings.length ? [`STRATA_SET=${settings.join(' ')}`] : []),
+            ...(tunedKeys.length ? [`MODELSERVER_STRATA_TUNED=${tunedKeys.join(',')}`] : []),
+            ...(drafting && drafting !== 'auto' ? [`DRAFTING=${drafting}`] : []),
             ...gpuDevicesEnv(gpuDevices),
         ];
         if (roles) env.push(`GPU_ROLES=${roles}`);
@@ -615,7 +642,7 @@ function create(deps) {
             },
         });
         await container.start();
-        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, singleCard: !!size.singleCard, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataKey: sizeKey, modelFolder: haveLocal ? localDir : null, strataFamily: size.local ? null : family, kv, tune, engineSettings: settings, contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
+        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, singleCard: !!size.singleCard, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataKey: sizeKey, modelFolder: haveLocal ? localDir : null, strataFamily: size.local ? null : family, kv, tune, engineSettings: settings, ...tuningView(settings, tunedKeys), ...(drafting && drafting !== 'auto' ? { drafting } : {}), contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
         setKey(instanceNetAlias(containerName), port, apiKey);
         await registerInstance(name, container, { containerName, port, config, backend: 'strata' });
         broadcast({ type: 'log', message: `[Strata] starting ${name} (${size.label}, ${context} context) on port ${port}. ${size.local || haveLocal ? 'The first start checks the files, which takes a few minutes.' : `The first start downloads about ${size.downloadGiB} GB and prepares the model, which can take a long time.`}` });
@@ -703,7 +730,7 @@ function create(deps) {
             const port = parseInt(get('STRATA_PORT') || get('PORT') || '8080', 10);
             const key = get('API_KEY');
             if (key) setKey(instanceNetAlias(containerName), port, key);
-            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataPreset: get('PRESET') || 'docker', strataKey: get('MODELSERVER_STRATA_KEY') || sizeKeyForLabel(get('MODELSERVER_STRATA_SIZE') || get('MODEL')), modelFolder: ((get('MODEL_PATH') || '').match(/^\/models\/([^/]+)/) || [])[1] || null, singleCard: String(get('MODELSERVER_STRATA_KEY') || '').startsWith('local:') || !!((router.FLASH_NEXT_SIZES[sizeKeyForLabel(get('MODELSERVER_STRATA_SIZE') || get('MODEL'))] || {}).singleCard), strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
+            return { port, config: { contextSize: parseInt(get('CONTEXT'), 10) || 65536, parallelSlots: parseInt(get('PARALLEL'), 10) || 1, gpuDevices, strataSize: get('MODELSERVER_STRATA_SIZE') || get('MODEL'), strataPreset: get('PRESET') || 'docker', strataKey: get('MODELSERVER_STRATA_KEY') || sizeKeyForLabel(get('MODELSERVER_STRATA_SIZE') || get('MODEL')), modelFolder: ((get('MODEL_PATH') || '').match(/^\/models\/([^/]+)/) || [])[1] || null, singleCard: String(get('MODELSERVER_STRATA_KEY') || '').startsWith('local:') || !!((router.FLASH_NEXT_SIZES[sizeKeyForLabel(get('MODELSERVER_STRATA_SIZE') || get('MODEL'))] || {}).singleCard), strataFamily: get('FAMILY'), kv: get('KV'), tune: get('TUNE'), engineSettings: (get('STRATA_SET') || '').split(' ').filter(Boolean), ...tuningView((get('STRATA_SET') || '').split(' ').filter(Boolean), (get('MODELSERVER_STRATA_TUNED') || '').split(',').filter(Boolean)), ...(get('DRAFTING') ? { drafting: get('DRAFTING') } : {}), contextShift: get('MODELSERVER_CTX_SHIFT') !== 'false', compressMemory: get('MODELSERVER_COMPRESS_MEMORY') === 'true' } };
         }
         const port = parseInt(get('VLLM_PORT') || '8000', 10);
         const len = parseInt(get('VLLM_MAX_LEN'), 10) || 16384;
@@ -884,6 +911,25 @@ function create(deps) {
                 const result = await createStrataInstance(req.body || {});
                 res.json({ message: 'Instance created', backend: 'strata', ...result });
             } catch (error) { res.status(error.statusCode || 500).json({ error: error.message }); }
+        });
+
+        // Speed settings measured on this machine, per model and card count.
+        app.get('/api/engines/strata/tuning', requireAuth, needs('models'), (req, res) => {
+            res.json({ file: strataTuning.FILE, ...strataTuning.read() });
+        });
+        app.put('/api/engines/strata/tuning', requireAuth, async (req, res) => {
+            if (!callerIsAdmin(req)) return res.status(403).json({ error: 'Admin only' });
+            const b = req.body || {};
+            const sizeKey = String(b.size || '').toLowerCase();
+            const cards = parseInt(b.cards, 10);
+            if (!(await strataSizeOf(sizeKey)) || !(cards >= 1 && cards <= 16)) return res.status(400).json({ error: 'size (a Strata model size) and cards (1-16) are required' });
+            if (b.settings !== null && (typeof b.settings !== 'object' || Array.isArray(b.settings))) return res.status(400).json({ error: 'settings must be an object of engine settings, or null to remove the entry' });
+            const bad = b.settings ? Object.keys(b.settings).filter(k => !(k in strataTuning.clean({ [k]: b.settings[k] }))) : [];
+            if (bad.length) return res.status(400).json({ error: `Invalid engine setting: ${bad[0]}` });
+            try {
+                const next = strataTuning.save(sizeKey, cards, b.settings === null ? null : { settings: b.settings, drafting: b.drafting, note: b.note, engine: b.engine, measuredAt: b.measuredAt });
+                res.json({ ok: true, ...next });
+            } catch (e) { res.status(500).json({ error: e.message }); }
         });
 
         app.post('/api/engines/vllm/load', requireAuth, needs('models'), async (req, res) => {

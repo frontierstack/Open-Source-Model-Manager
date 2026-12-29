@@ -203,7 +203,7 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
             if (!envWritten) {
                 try {
                     const info = await docker.getContainer(inst.containerId).inspect();
-                    const keep = (info.Config.Env || []).filter(e => /^(FAMILY|MODEL|MODEL_PATH|CONTEXT|PARALLEL|KV|VISION|TUNE|STRATA_SET|GPU_ROLES|GPU|GPUS)=/.test(e));
+                    const keep = (info.Config.Env || []).filter(e => /^(FAMILY|MODEL|MODEL_PATH|CONTEXT|PARALLEL|KV|VISION|TUNE|STRATA_SET|DRAFTING|GPU_ROLES|GPU|GPUS)=/.test(e));
                     fs.mkdirSync(STATE_DIR, { recursive: true });
                     fs.writeFileSync(STRATA_TEST_ENV, keep.join('\n') + '\n');
                     envWritten = true;
@@ -214,6 +214,7 @@ function create({ docker, modelInstances, broadcast, streamContainerLogs, monito
                 context: c.contextSize, parallel: c.parallelSlots, kv: c.kv, gpuDevices: c.gpuDevices ?? null,
                 contextShift: c.contextShift !== false, compressMemory: c.compressMemory === true,
                 engineSettings: Object.fromEntries((c.engineSettings || []).map(x => String(x).split('=')).filter(p => p.length === 2)),
+                ...(c.drafting ? { drafting: c.drafting } : {}),
             });
         }
         fs.writeFileSync(RESTORE_FILE, JSON.stringify({ at: Date.now(), instances: restore }, null, 2));

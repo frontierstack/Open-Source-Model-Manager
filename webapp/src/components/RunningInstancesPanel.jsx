@@ -39,6 +39,7 @@ function specsFor(instance) {
             ['Requests', cfg.parallelSlots ?? 1, 'Requests served at the same time'],
             ['GPUs', gpus(cfg), 'Cards this model uses'],
             ['Tuning', cfg.tune && cfg.tune !== 'skip' ? cfg.tune : 'Saved preset', 'Strata measures settings for this machine once and reuses them'],
+            ...(cfg.tuningSummary ? [['Speed settings', 'Measured here', `Measured on this machine for this model on these cards: ${cfg.tuningSummary}.`, true]] : []),
             ...common,
         ];
     }

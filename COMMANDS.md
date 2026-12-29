@@ -217,6 +217,37 @@ docker logs -f strata-Qwen3.8-Flash-Next
 
 Strata keeps its downloads and prepared packs in `models/.strata-data`, so deleting that folder is what frees the space. Keep `models/` on an SSD: Strata reads its lookup table from disk constantly and stalls on a hard drive. Instances are named `strata-*` and `vllm-hf-*`.
 
+### Speed Settings Measured on This Machine
+
+Strata's defaults are chosen for one graphics card. A model split over several cards wants other values, and the right ones differ from machine to machine, so they are measured and stored per model size and card count in `models/.modelserver/strata-tuning.json`. A load adds them for every setting the request does not name; the instance card shows "Speed settings: Measured here".
+
+```bash
+# What is stored
+curl -k https://localhost:3001/api/engines/strata/tuning -H "X-API-Key: $KEY" -H "X-API-Secret: $SECRET"
+
+# Store settings for q2_0 on 4 cards (admin). "settings": null removes the entry.
+curl -k -X PUT https://localhost:3001/api/engines/strata/tuning \
+  -H "X-API-Key: $KEY" -H "X-API-Secret: $SECRET" -H "Content-Type: application/json" \
+  -d '{"size": "q2_0", "cards": 4, "settings": {"prefill-pipe": "448", "resident-experts": "on", "ple-io": "ram", "conversation-cache-mib": "8192", "conversation-cache-slots": "8"}}'
+
+# Load without them, or with one of them left at Strata's default
+curl -k -X POST https://localhost:3001/api/engines/strata/load \
+  -H "X-API-Key: $KEY" -H "X-API-Secret: $SECRET" -H "Content-Type: application/json" \
+  -d '{"size": "q2_0", "context": 204800, "tuned": false}'
+curl -k -X POST https://localhost:3001/api/engines/strata/load \
+  -H "X-API-Key: $KEY" -H "X-API-Secret: $SECRET" -H "Content-Type: application/json" \
+  -d '{"size": "q2_0", "context": 204800, "engineSettings": {"ple-io": "default"}}'
+```
+
+What the settings do:
+
+- `prefill-pipe`: a prompt is read in smaller pieces so all cards work on it at once instead of one after another. The best value depends on the machine; a wrong one is slower than the default.
+- `resident-experts`: no copy in RAM of the model parts the cards already hold (about 32 GB for Flash-Next Q2_0).
+- `ple-io=ram`: the lookup table is held in RAM (about 27 GB) instead of being read from the SSD for every token and prompt.
+- `conversation-cache-mib`, `conversation-cache-slots`, `conversation-cache-min-free-mib`: how much RAM parked conversations may use, how many are kept, and how much RAM must stay free. A conversation that is not parked is read again from the start when its next turn comes after another request.
+
+Strata keeps every setting a preset was started with. To take one back out, load once with the value `default`.
+
 ---
 
 ## WSL2 Setup (Windows hosts without Docker Desktop)
