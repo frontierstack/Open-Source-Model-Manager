@@ -308,7 +308,7 @@ function shortModelLabel(model) {
 // separable at a glance without anyone configuring anything. Curated sources
 // ([Chat], [Sandbox], [Error] …) keep the theme accent — they are the app
 // talking about itself, and the accent is what the user picked for that.
-const CURATED = new Set(['chat', 'sandbox', 'error', 'system', 'memory', 'automation', 'pi', 'webapp']);
+const CURATED = new Set(['chat', 'sandbox', 'error', 'system', 'memory', 'argus', 'automation', 'pi', 'webapp']);
 function sourceHue(name) {
     let h = 0;
     for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;

@@ -4,7 +4,7 @@
 
 # Open Source Model Manager
 
-**Self-hosted platform to run local LLMs: web console, AI chat, agents, workflow automation and an OpenAI-compatible API**
+**Self-hosted platform to run local LLMs: web console, AI chat, agents, the Argus background agent and an OpenAI-compatible API**
 
 Download a model from Hugging Face, load it on your own GPU with **llama.cpp, SGLang, vLLM or Strata**, and use it from the browser, your phone, the terminal or your own code.
 
@@ -24,7 +24,7 @@ Download a model from Hugging Face, load it on your own GPU with **llama.cpp, SG
 ## Why use it
 
 - **Your data stays with you.** Models, chats and files live on your own machine. Prompts go to your own models, not to a cloud AI service.
-- **One place for everything.** Model downloads, GPU settings, chat, tools, automations, users and API keys share one login.
+- **One place for everything.** Model downloads, GPU settings, chat, tools, Argus, users and API keys share one login.
 - **Works with your existing code.** Point an OpenAI SDK client at your server and use a key from the console.
 - **Useful out of the box.** The chat can search the web, run Python, read your files, draw charts and write reports with more than 130 built-in tools.
 
@@ -63,7 +63,7 @@ The browser warns about the certificate on the first visit because the server cr
 
 Ask in plain language. The model decides which tools it needs, shows each step and answers with sources, charts and files you can download.
 
-<img src="docs/images/chat.webp" width="100%" alt="Self-hosted ChatGPT-style interface: a local LLM analyses a sales file, draws a revenue chart and attaches a spreadsheet">
+<img src="docs/images/chat.webp" width="100%" alt="Self-hosted ChatGPT-style interface: a local LLM analyzes a sales file, draws a revenue chart and attaches a spreadsheet">
 
 - **Web research:** search and page reading, including pages that need a real browser
 - **Files:** PDF, Word, Excel, CSV, email, archives, and text recognition for images
@@ -71,7 +71,7 @@ Ask in plain language. The model decides which tools it needs, shows each step a
 - **Web pages, apps and games:** built with more than 200 installed libraries (three.js, React, Vue, Svelte, Tailwind, GSAP, D3, Phaser and more) into one HTML file that also works offline
 - **Output:** charts, PDF, Word and PowerPoint reports, images and video players
 - **Control:** thinking effort per message, saved system prompts and report templates
-- **Look:** 18 themes, 6 layouts, chat folders and favourites
+- **Look:** 18 themes, 6 layouts, chat folders and favorites
 
 ### Agents that work as a team
 
@@ -87,15 +87,17 @@ Web pages, diagrams and documents open next to the chat while the model writes t
 
 Apps that need a server run live in the chat too: Next.js, Flask, FastAPI, Django, Streamlit, Express and others. The model writes the app, installs what it needs, starts it and checks it, and you open it beside the chat. It has its own database and logins, and all of it belongs to that chat's sandbox: delete the sandbox and everything goes with it.
 
-### Workflow automation
+### Argus, your background agent
 
-Build automations on a visual canvas, or describe what you want and let the model build and test them. Start them by hand, on a schedule, by webhook, or from a Slack or Telegram message.
+Give Argus a task in plain words, in its own view or by writing "send this to Argus" in a chat. It plans the task into a few steps, works through them with the chat's tools, and asks before the actions you want to approve. Tasks keep running after you close the page.
 
-<img src="docs/images/automation.webp" width="100%" alt="No-code AI workflow automation: a schedule reads two feeds, keeps new items, summarises them with a local LLM and posts to Slack">
-
-- About 40 step types: models, web pages, feeds, HTTP requests, databases, files, scripts and logic
-- Remembers earlier runs, so an alert covers only what is new or changed
+- Permissions for each kind of action (look things up, write files, run code, act on websites, send messages): allow, allow and notify, or ask first
+- Schedules for recurring tasks, with results and approval requests sent to Telegram or Slack
+- Persistent mode for building things (a website, a game, a script): after the plan's last step Argus tests the real result with its tools, fixes what the check found and checks again, until a check passes
+- A log of everything it did, and a "Continue in chat" button that moves a result into a normal chat
 - Runs inside the server, with no extra service to install
+
+Argus replaced the automation engine; saved automations are carried over as paused schedules.
 
 ### Model management
 
@@ -109,9 +111,9 @@ Search Hugging Face, filter by size, format and engine, and download with resume
 
 ### Made for phones too
 
-The console, the chat and the automation editor each have their own phone layout.
+The console, the chat and Argus each have their own phone layout.
 
-<img src="docs/images/mobile.webp" width="100%" alt="Mobile interface for local LLMs: AI chat, model dashboard and workflow automation on a phone">
+<img src="docs/images/mobile.webp" width="100%" alt="Mobile interface for local LLMs: AI chat and model dashboard on a phone">
 
 ### And more
 
@@ -323,7 +325,7 @@ SESSION_SECRET=your-secret            # Created automatically
 | Service | Port | Purpose |
 |---|---|---|
 | Console | 3001 | Management, API and WebSocket |
-| Chat | 3002 | Chat and automations |
+| Chat | 3002 | Chat and Argus |
 | Live apps | 3010, 3011 | Apps the model runs in a chat, one per port. Change with `LIVE_APP_PORTS` and the `ports:` in `docker-compose.yml` |
 | Models | 8001 and up | Reachable only from the server itself |
 
@@ -343,7 +345,7 @@ flowchart LR
     E --> G["Your GPUs"]
 ```
 
-Every engine and every sandbox run is its own Docker container. Accounts, chats, automations and settings are stored as files in `models/.modelserver/`, so there is no database to run. API keys are encrypted on disk.
+Every engine and every sandbox run is its own Docker container. Accounts, chats, Argus tasks and settings are stored as files in `models/.modelserver/`, so there is no database to run. API keys are encrypted on disk.
 
 ## FAQ
 
@@ -365,7 +367,7 @@ Chat, files and the API work offline once the images and models are downloaded. 
 
 ### How is it different from Ollama, LM Studio or Open WebUI?
 
-It combines the model server and the interface: several engines, GPU placement, user accounts, agents, a code sandbox and automations in one install. A smaller tool may suit you better if you only want to try one model on a laptop.
+It combines the model server and the interface: several engines, GPU placement, user accounts, agents, a code sandbox and a background agent in one install. A smaller tool may suit you better if you only want to try one model on a laptop.
 
 ## Troubleshooting
 

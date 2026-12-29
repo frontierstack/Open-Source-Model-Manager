@@ -13,7 +13,7 @@ Complete command reference for Open Source Model Manager utilities and managemen
 - [Model Instance Management](#model-instance-management)
 - [Monitoring & Debugging](#monitoring--debugging)
 - [Chat UI Features](#chat-ui-features)
-- [Automation Engine](#automation-engine)
+- [Argus](#argus)
 - [Docker Commands](#docker-commands)
 - [Troubleshooting Commands](#troubleshooting-commands)
 - [Advanced Usage](#advanced-usage)
@@ -109,7 +109,7 @@ sudo ./update.sh --deep-clean        # also prune ALL unused build cache (next f
 What it does, in order:
 
 1. **Preflight** — root, git, Docker, free disk, WSL detection.
-2. **Pull** — `git fetch` + fast-forward from GitHub. Local edits to tracked files are stashed and restored afterwards; a local branch that is *ahead* of the remote is refused (push or rebase first). A zip-download install with no `.git` is bootstrapped into a proper checkout (any hand-edited file is backed up under `.build-state/pre-bootstrap-*/`). `.env`, `certs/`, `models/` and other ignored files are never touched.
+2. **Pull** — `git fetch` + fast-forward from GitHub. Local edits to tracked files are stashed and restored afterward; a local branch that is *ahead* of the remote is refused (push or rebase first). A zip-download install with no `.git` is bootstrapped into a proper checkout (any hand-edited file is backed up under `.build-state/pre-bootstrap-*/`). `.env`, `certs/`, `models/` and other ignored files are never touched.
 3. **Checksum** — every image's build inputs (all tracked + untracked-not-ignored files under `webapp/`, `chat/`, `sandbox-runtime/`, `llamacpp/`, `sglang/`, minus that context's `.dockerignore`) are hashed and compared with the hash recorded at the last successful build (`.build-state/<component>.tree`). On the first run there is no record, so the plan is decided from what the pull changed plus a comparison of the running container's files with the checkout, and a baseline is recorded.
 4. **Build** — only the images whose inputs changed (parallel by default, `--no-parallel` for low-memory hosts). Build logs: `.build-state/<component>.log`. A failed build leaves the running containers untouched.
 5. **Deploy** — rebuilt services are force-recreated; a container found running an older image than its tag (e.g. after a `./build.sh` that nobody redeployed) is recreated too; otherwise containers are left alone. `scripts/` is bind-mounted into the webapp, so script changes are live without a rebuild. Running model instances keep the old `llamacpp`/`sglang` image until reloaded (or use `--stop-instances`).
@@ -562,99 +562,211 @@ Select from saved system prompts to customize the AI's behavior:
 - Click the scroll icon to select a prompt
 - Create/edit prompts in Settings
 
-### Automation
+### Argus (Background Agent)
 
-The chat app hosts the visual workflow editor for the first-party **Automation Engine**. Click the **"Automation"** button next to **"+ New chat"** to switch into the full-screen editor:
-- Drag nodes from the palette (Triggers / Tools / Connectors / Logic Gates) onto the board and wire them into a DAG.
-- Configure each node with draggable **chips** instead of raw `{{}}` templates — drop an upstream step's output into any field via the "Data from earlier steps" palette.
-- Toggle a node's **power button** to disable it (and any branch depending only on it) on the next run.
-- Use **Build with LLM** / **Edit with LLM** to generate or revise a workflow from a plain-language description.
+The chat app hosts **Argus**, the background agent. Click **"Argus"** in the sidebar to open its full-screen view:
+- On the **Tasks** screen, describe a task in plain words. Argus answers with a plan card: **Start task** runs it, **Discard** drops it. Running and finished tasks are listed below the box.
+- Approve or decline the steps it stops at, and pause, resume, retry or skip from the task's page.
+- Turn on **Persistent** for something that has to work at the end (a website, a game, a script). Argus then tests the result and keeps fixing it until a check passes.
+- Set what it may do without asking under **Permissions**, and what it can reach under **Connections**.
+- In a normal chat, write "send this to Argus" or use **Send to Argus** on a message to hand the work over. The chat shows a live card for the task.
 
-See [Automation Engine](#automation-engine) for the full building-block list and the scripting API.
+See [Argus](#argus) for how it works and the scripting API.
 
 ---
 
-## Automation Engine
+## Argus
 
-First-party, **in-process** workflow automation — no extra service to run. An automation is a DAG of nodes built visually in the **chat app** (the "Automation" button next to "+ New chat"). It reuses the app's auth, sandbox skills, models, and SSE streaming. A workflow can run:
+A background agent that runs **in-process**, with no extra service. A task is a goal broken into 1 to 10 steps. Each step is one full agent turn with the chat's tools (web, browser, files, code) in the task's own sandbox folder. Argus stops to ask where your permissions say so, and tasks keep running after you close the page. Argus replaced the automation engine; saved automations are carried over as paused schedules.
 
-- **manually** (from the editor),
-- on a **schedule** (every N seconds/minutes/hours/days, or cron),
-- by **webhook** (token-gated, unauthenticated, runs as the owner),
-- by an incoming **Telegram** or **Slack** message,
-- or on a **system event** (e.g. `model.loaded`).
+The API calls a task a job: the routes are `/api/argus/jobs…` and the JSON fields are `job`, `jobs`, `jobId` and `lastJobId`.
 
-### Building Blocks
+A task starts:
 
-- **Triggers** — Manual, Schedule, Webhook, Telegram, Slack, Event.
-- **Tools** — Model/LLM, Web Search, Fetch URL, Playwright Fetch, Scrapling Fetch, HTTP Request, Script Block (Python), Create PDF, HTML to PDF, Create File, Render Chart, query_sqlite, Database: Store / Query.
-- **Connectors** — Parse JSON, Render HTML, Export File, Slack, Telegram, Send File, Map/Loop.
-- **Logic Gates** — If/Else, Switch, Filter, Merge, Delay, Set.
+- from the **Tasks** screen of the Argus view: describe it in the box, and Argus answers with a plan card (**Start task** / **Discard**). Running and finished tasks are listed below the box,
+- from a **normal chat** ("send this to Argus", the **Send to Argus** action, or the chat model's `send_to_argus` tool),
+- on a **schedule** (a time of day on chosen weekdays, or every N minutes),
+- or through the **API**.
 
-### Editor Features (chat app)
+An answer that is not a plan, and the result of a finished task, have a **Continue in chat** button. It creates a new conversation that starts with that result, so you can go on with it in a normal chat. No Argus route is involved.
 
-- **Chip-based node settings** — each node is configured with draggable chips (value / choice / toggle / number / parameter) rather than raw `{{}}` templates or dropdowns. A **"Data from earlier steps"** palette lets you drag an upstream node's output into any field. Custom chips can be authored (guided modal or LLM-assisted via the chip builder) and persist per user.
-- **Per-node power toggle** — a power button on each node disables it (`node.data.disabled`). A disabled node, and any branch that depends only on it, is skipped on the next run; a disabled trigger node won't fire.
-- **Build / Edit with LLM** — describe a workflow in plain language to generate a new one or edit the open one. Edit returns a preview diff you Apply.
+Inside Argus the model has the tools `chats`, `plan_job`, `job_result`, `notify_user` and `add_step`; a normal chat has `send_to_argus`.
+
+### Tasks, Steps and Approvals
+
+| Task status | Meaning |
+|-------------|---------|
+| `plan` | Not started (created with `start: false`); `resume` starts it |
+| `work` | In progress, a step is running |
+| `you` | Needs approval; `approve` goes on, `decline` blocks the task |
+| `wait` | Waiting for a free model or for another task's step; also after a server restart |
+| `stuck` | Blocked: a step failed, you declined it, or persistent mode used up its rounds; `retry` or `skip` |
+| `done` | Done; `result` holds the answer, `artifacts` the files |
+| `off` | Paused; `resume` continues |
+
+Step status is `todo`, `run`, `done`, `failed` or `skipped`. You can add a step, remove one that has not started, or put an approval on a single step. The server runs two steps at the same time (`ARGUS_MAX_PARALLEL`); a step may take up to 25 minutes (`ARGUS_STEP_TIMEOUT_MS`).
+
+### Persistent Mode
+
+A task in persistent mode does not end with the plan's last step. Argus adds a step "Check the work against what was asked" and tests the real result with its tools: it runs the script, builds the project, opens the page. When the check finds anything missing or broken, Argus adds a step "Fix what the check found" and checks again, round after round, until a check passes. It is meant for building things: a website, a game, a script.
+
+After 8 rounds (`ARGUS_PERSIST_ROUNDS`) the task stops as blocked (`stuck`) and says what is still open. **Keep going** (the `retry` route) gives it another 8 rounds. **Accept as it is** (the `skip` route) finishes the task as it stands.
+
+Persistent mode is switched on:
+
+- with the **Persistent** switch under the task box or on a plan card,
+- with the switch on a running task's page,
+- in words: "keep going until it works", "until it is done",
+- through the API: `persist: true` in the body of `POST /api/argus/chat` and `POST /api/argus/jobs`, `{ "persist": true|false }` in the body of `POST /api/argus/plans/:msgId/start`, and `POST /api/argus/jobs/:id/persist` with `{ "on": true|false }`.
+
+A job object then carries `persist: { on, round, max, done }`. The steps Argus added carry `check: true` or `fix: true`; a fix step also has `detail`, the list of what the check found.
+
+### Permissions
+
+Every step has a kind, and each kind has one rule: `do` (allow), `tell` (allow and notify) or `ask` (ask first).
+
+| Kind | What it covers | Default |
+|------|----------------|---------|
+| `look` | Look things up: search the web, read pages, files and your chats | `do` |
+| `draft` | Write files and reports in its own workspace | `do` |
+| `code` | Run scripts and builds inside the sandbox | `tell` |
+| `act` | Act on websites through a browser: forms, clicks, downloads | `ask` |
+| `msg` | Send messages, uploads and requests that change something outside this server | `ask` |
+
+Inside a step, tools of a kind that still needs approval are not offered. If the task cannot be finished without one, Argus adds it as its own step and asks.
+
+### Connections
+
+- **Your chats**: off / read only. Lets a task read your saved conversations.
+- **The web**: off / read only / read and act.
+- **Files and code**: off / files only / files and code.
+- **Telegram** (bot token and chat ID): results and approval requests with Approve and Decline buttons.
+- **Slack** (incoming webhook): results, and approval requests as text that you answer in Argus.
+
+A connection that is off wins over any permission. Secrets are stored encrypted and are never returned by the API.
+
+### Schedules, Activity and Notifications
+
+- **Schedules**: `time` (`HH:MM`), `days` (0 = Sunday to 6 = Saturday) and `every` (minutes between runs, 5 to 1440; 0 = once a day at `time`). `on: false` pauses a schedule, `auto: true` runs it without asking. The runs of a schedule share one folder, so a run can compare with the one before. A run that finds nothing new sends no message.
+- **Activity log**: what Argus did and who decided (you, automatic, or automatic with a notification).
+- **Notifications**: approvals only, also results, or every step, with quiet hours.
+
+### Where the Data Lives
+
+```
+models/.modelserver/argus/<account>/state.json       # permissions, connections, schedules, preferences, exchange with Argus, activity log
+models/.modelserver/argus/<account>/jobs/<id>.json   # one task with every step's result
+```
+
+Files a task writes are in its own sandbox workspace folder and are removed with the task. Server log lines are prefixed `[Argus]`.
 
 ### `download_html` Skill
 
-`download_html` is a sandbox skill that downloads a page's **raw HTML** into the workspace, so you can then parse it with `read_file` / `grep_code` rather than relying on inline extraction. Useful inside automation runs (and chat) when you need the full unprocessed markup.
+`download_html` is a sandbox skill that downloads a page's **raw HTML** into the workspace, so you can then parse it with `read_file` / `grep_code` rather than relying on inline extraction. Useful inside Argus tasks (and chat) when you need the full unprocessed markup.
 
-### Automation API
+### Argus API
 
-All routes require an API key with the **`automation`** permission. Use a bearer-mode key (`Authorization: Bearer <key>`); `-k` skips verification of the self-signed dev cert.
+Authentication is the same as for the other `/api` routes: a session cookie, an API key + secret, or a bearer-mode key (`Authorization: Bearer <key>`). There is no separate Argus permission; a key works on the data of the account that owns it. Errors come back as `{ "error": "plain sentence" }`. `-k` skips verification of the self-signed dev cert.
 
 ```bash
 BASE=https://localhost:3001
 AUTH="Authorization: Bearer your_bearer_token"
 
-# List / create automations
-curl -sk "$BASE/api/automations" -H "$AUTH"
-curl -sk -X POST "$BASE/api/automations" -H "$AUTH" \
+# Everything in one read: jobs, rules, access, schedules, log, prefs, chat, usage
+curl -sk "$BASE/api/argus" -H "$AUTH"
+# Counts only: { approvals, running, waiting, stuck }
+curl -sk "$BASE/api/argus/summary" -H "$AUTH"
+# Live events (SSE): sync, job, notice and chat_* frames
+curl -sk -N "$BASE/api/argus/events" -H "$AUTH"
+
+# Give Argus a task. It plans the steps and starts at once.
+curl -sk -X POST "$BASE/api/argus/jobs" -H "$AUTH" \
   -H "Content-Type: application/json" \
-  -d '{"name":"My workflow","nodes":[],"edges":[]}'
-
-# Get / update / delete one
-curl -sk "$BASE/api/automations/<id>" -H "$AUTH"
-curl -sk -X PUT "$BASE/api/automations/<id>" -H "$AUTH" \
-  -H "Content-Type: application/json" -d '{"name":"Renamed","nodes":[],"edges":[]}'
-curl -sk -X DELETE "$BASE/api/automations/<id>" -H "$AUTH"
-
-# Run it — SSE stream (live node events) ...
-curl -sk -N -X POST "$BASE/api/automations/<id>/run" -H "$AUTH"
-# ... or run-sync (final JSON only — use this for scripts / omp)
-curl -sk -X POST "$BASE/api/automations/<id>/run-sync" -H "$AUTH"
-
-# Run history
-curl -sk -X POST "$BASE/api/automations/<id>/runs" -H "$AUTH"   # list runs
-curl -sk "$BASE/api/automations/runs/<runId>" -H "$AUTH"         # one run's per-node detail
-
-# Build / edit with LLM
-curl -sk -X POST "$BASE/api/automations/build" -H "$AUTH" \
+  -d '{"goal":"Compare the three most used open source vector databases and write a one-page report"}'
+# The same in persistent mode: after the plan Argus tests the result and keeps fixing until a check passes
+curl -sk -X POST "$BASE/api/argus/jobs" -H "$AUTH" \
   -H "Content-Type: application/json" \
-  -d '{"prompt":"Every hour, fetch a feed and Telegram me new items","test":true}'
-# Edit returns {proposed, diff} — preview only, does NOT save
-curl -sk -X POST "$BASE/api/automations/<id>/edit" -H "$AUTH" \
-  -H "Content-Type: application/json" -d '{"prompt":"change the schedule to daily"}'
+  -d '{"goal":"Build a snake game as one HTML page with a score counter and a restart button","persist":true}'
+# With your own plan (kinds: look, draft, code, act, msg), a saved chat as context, and not started yet
+curl -sk -X POST "$BASE/api/argus/jobs" -H "$AUTH" \
+  -H "Content-Type: application/json" \
+  -d '{"goal":"Weekly report on new llama.cpp releases","conversationId":"<conversationId>","plan":{"title":"llama.cpp release report","steps":[{"t":"Read the release notes of the last seven days","k":"look"},{"t":"Write a one-page summary as a PDF","k":"draft"}]},"start":false}'
 
-# Public webhook trigger (NO auth header — token gates it; runs as the owner)
-curl -sk -X POST "$BASE/api/automations/webhook/<token>" \
-  -H "Content-Type: application/json" -d '{"any":"payload"}'
+# One task with step results and files (404 when it is gone)
+curl -sk "$BASE/api/argus/jobs/<id>" -H "$AUTH"
+# Approve / decline the waiting step; pause / resume; retry / skip a failed step
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/approve" -H "$AUTH"
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/decline" -H "$AUTH"
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/pause"   -H "$AUTH"
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/resume"  -H "$AUTH"
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/retry"   -H "$AUTH"
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/skip"    -H "$AUTH"
+# Persistent mode on or off for a task that is not finished -> { job } with persist: { on, round, max, done }
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/persist" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"on":true}'
+# A persistent task that stopped after its 8 rounds (status stuck):
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/retry" -H "$AUTH"         # keep going: another 8 rounds
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/skip"  -H "$AUTH"         # accept as it is: the task finishes as it stands
+# End a running task / remove a finished one; clear all finished tasks
+curl -sk -X DELETE "$BASE/api/argus/jobs/<id>" -H "$AUTH"
+curl -sk -X DELETE "$BASE/api/argus/jobs?done=1" -H "$AUTH"
 
-# Custom node-setting chips
-curl -sk "$BASE/api/chips" -H "$AUTH"
-curl -sk "$BASE/api/chips/kinds" -H "$AUTH"
-curl -sk -X POST "$BASE/api/chips" -H "$AUTH" -H "Content-Type: application/json" -d '{...}'
-curl -sk -X PUT "$BASE/api/chips/<id>" -H "$AUTH" -H "Content-Type: application/json" -d '{...}'
-curl -sk -X DELETE "$BASE/api/chips/<id>" -H "$AUTH"
-curl -sk -X POST "$BASE/api/chips/build" -H "$AUTH" \
-  -H "Content-Type: application/json" -d '{"prompt":"a chip for picking a Slack channel"}'
+# Steps: add one, remove one that has not started (index from 0), ask before one step
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/steps" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"text":"Also list the license of each project"}'
+curl -sk -X DELETE "$BASE/api/argus/jobs/<id>/steps/2" -H "$AUTH"
+curl -sk -X POST "$BASE/api/argus/jobs/<id>/steps/2/hold" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"hold":true}'
 
-# Custom node-types (building blocks)
-curl -sk "$BASE/api/node-types" -H "$AUTH"
-curl -sk "$BASE/api/node-types/builtin" -H "$AUTH"
-curl -sk -X POST "$BASE/api/node-types" -H "$AUTH" -H "Content-Type: application/json" -d '{...}'
+# Permissions: send only the kinds you change (do | tell | ask)
+curl -sk -X PUT "$BASE/api/argus/rules" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"code":"ask","act":"ask"}'
+# Connections: chats | web | files | telegram | slack
+curl -sk -X PUT "$BASE/api/argus/access/web" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"mode":"read"}'
+curl -sk -X PUT "$BASE/api/argus/access/telegram" -H "$AUTH" \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"act","fields":{"botToken":"<bot token>","chatId":"<chat id>"}}'
+curl -sk -X POST "$BASE/api/argus/access/telegram/test" -H "$AUTH"   # { ok, message }
+
+# Schedules: create, change or pause, delete, run now
+curl -sk -X POST "$BASE/api/argus/schedules" -H "$AUTH" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Check the llama.cpp releases page and tell me what is new","time":"08:00","days":[1,2,3,4,5],"every":0,"auto":false}'
+curl -sk -X PUT "$BASE/api/argus/schedules/<id>" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"on":false}'
+curl -sk -X DELETE "$BASE/api/argus/schedules/<id>" -H "$AUTH"
+curl -sk -X POST "$BASE/api/argus/schedules/<id>/run" -H "$AUTH"
+
+# Preferences: name, voice (brief | warm), ping (ask | done | all), quiet hours, model, effort, skin
+curl -sk -X PUT "$BASE/api/argus/prefs" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"ping":"done","quietFrom":"22:00","quietTo":"07:30"}'
+
+# The Tasks screen: send a task or a question to Argus. 202 at once; the reply (a plan card or an answer)
+# arrives over the event stream (409 while one is being written). "persist": true asks for persistent mode.
+curl -sk -X POST "$BASE/api/argus/chat" -H "$AUTH" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Every weekday at 8, check the llama.cpp releases and send me what is new"}'
+curl -sk -X POST "$BASE/api/argus/chat" -H "$AUTH" \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Build a one-page website for my bakery with opening hours and a menu","persist":true}'
+curl -sk -X POST "$BASE/api/argus/chat/stop" -H "$AUTH"               # stop the reply
+curl -sk -X DELETE "$BASE/api/argus/chat" -H "$AUTH"                  # clear the exchange with Argus
+# Start or discard a plan (msgId = the id of the message that carries the plan card)
+curl -sk -X POST "$BASE/api/argus/plans/<msgId>/start" -H "$AUTH"     # { job, schedule? }
+curl -sk -X POST "$BASE/api/argus/plans/<msgId>/start" -H "$AUTH" \
+  -H "Content-Type: application/json" -d '{"persist":true}'           # start it in persistent mode (false = without)
+curl -sk -X POST "$BASE/api/argus/plans/<msgId>/discard" -H "$AUTH"
+
+# Hand a saved chat to Argus (text = optional extra instruction, messageId = up to that message)
+curl -sk -X POST "$BASE/api/argus/send" -H "$AUTH" \
+  -H "Content-Type: application/json" \
+  -d '{"conversationId":"<conversationId>","text":"Finish this comparison and write it up as a PDF"}'
+# Saved chats to attach to a task
+curl -sk "$BASE/api/argus/chats?q=report" -H "$AUTH"
+
+# Erase ALL Argus data of this account (cannot be undone)
+curl -sk -X DELETE "$BASE/api/argus" -H "$AUTH"
 ```
 
 ---

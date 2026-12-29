@@ -134,7 +134,7 @@ const App = () => {
 
     // Tab order state
     const [tabOrder, setTabOrder] = useState(() => {
-        const defaultOrder = [0, 1, 2, 3, 4, 5, 6, 7, 10]; // 8 (Automations) removed — built in the Chat app; 9 (Knowledge Base) removed
+        const defaultOrder = [0, 1, 2, 3, 4, 5, 6, 7, 10]; // 8 (Automations) removed — Argus, the background agent in the Chat app, replaced them; 9 (Knowledge Base) removed
         try {
             const saved = localStorage.getItem('tabOrder');
             if (saved) {
@@ -975,8 +975,8 @@ const App = () => {
                                     />
                                 )}
                                 {activeId === 7 && <SandboxPanel showSnackbar={showSnackbar} isMobile={isMobile} />}
-                                {/* Automations are built + managed entirely in the Chat app
-                                    (sidebar → Automation); the webapp tab was removed. */}
+                                {/* Argus, the background agent, lives entirely in the Chat app
+                                    (its Argus tab); this app has no tab for it. */}
                                 {activeId === 10 && <MemoryPanel />}
                             </Suspense>
                         </TabBoundary>

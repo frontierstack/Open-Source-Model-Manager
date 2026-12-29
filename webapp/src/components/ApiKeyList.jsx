@@ -4,7 +4,9 @@ import { ChevronRight, Copy, Eye, EyeOff, Pause, Pencil, Play, RotateCcw, Trash2
 import ActionSheet, { useSheetItem } from './shared/ActionSheet';
 import Sheet from './shared/Sheet';
 
-const PERMISSION_LABEL = { query: 'models', query_web: 'web', agents: 'agents', skills: 'tools', automation: 'automation', models: 'manage models', instances: 'instances', admin: 'admin' };
+// A permission without a label here (one from an older version, such as
+// `automation`) is shown under its own name.
+const PERMISSION_LABEL = { query: 'models', query_web: 'web', agents: 'agents', skills: 'tools', models: 'manage models', instances: 'instances', admin: 'admin' };
 const compact = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0));
 
 const Secret = ({ label, value, onCopy }) => {

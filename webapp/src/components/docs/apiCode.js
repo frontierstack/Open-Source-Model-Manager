@@ -2927,7 +2927,7 @@ fetch(\`${baseUrl}/api/conversations/\${conversationId}\`, {
             // ============================================================================
             '/api/memories': {
                 curl: `# List CORE MEMORY: one living memory per theme of work (research, coding,
-# data analysis, documents, media, security, automations, general) with its
+# data analysis, documents, media, security, scheduled work, general) with its
 # playbook, stats, proven approach, lessons, things to avoid and your own
 # guidance. Shared by web chat and omp (same account).
 curl -k -X GET "${baseUrl}/api/memories" \\
@@ -3311,11 +3311,11 @@ response = requests.delete(
 
 result = response.json()
 if result.get('cancelled'):
-    print(f"Stream cancelled (had content: {result['hadContent']})")
+    print(f"Stream canceled (had content: {result['hadContent']})")
     if result['hadContent']:
         print("Partial response was saved to the conversation")
 else:
-    print(f"Not cancelled: {result.get('reason', 'unknown')}")`,
+    print(f"Not canceled: {result.get('reason', 'unknown')}")`,
                 powershell: `$headers = @{
     "Authorization" = "Bearer your_bearer_token"
 }
@@ -3330,9 +3330,9 @@ $conversationId = "conv_abc123"
 
 $result = Invoke-RestMethod -Uri "${baseUrl}/api/conversations/$conversationId/streaming" -Method Delete -Headers $headers
 if ($result.cancelled) {
-    Write-Output "Stream cancelled (had content: $($result.hadContent))"
+    Write-Output "Stream canceled (had content: $($result.hadContent))"
 } else {
-    Write-Output "Not cancelled: $($result.reason)"
+    Write-Output "Not canceled: $($result.reason)"
 }`,
                 javascript: `const conversationId = 'conv_abc123';
 
@@ -3344,12 +3344,12 @@ fetch(\`${baseUrl}/api/conversations/\${conversationId}/streaming\`, {
 .then(res => res.json())
 .then(result => {
   if (result.cancelled) {
-    console.log(\`Stream cancelled (had content: \${result.hadContent})\`);
+    console.log(\`Stream canceled (had content: \${result.hadContent})\`);
     if (result.hadContent) {
       console.log('Partial response was saved to the conversation');
     }
   } else {
-    console.log(\`Not cancelled: \${result.reason}\`);
+    console.log(\`Not canceled: \${result.reason}\`);
   }
 })
 .catch(err => console.error(err));`
@@ -4086,308 +4086,214 @@ const replies = await Promise.all(['Summarize HTTP/3 in two lines', 'Name three 
 replies.forEach(r => console.log(r.model, '->', r.choices[0].message.content.slice(0, 80)));`
             },
             // ============================================================================
-            // AUTOMATION & CHIPS
+            // ARGUS (BACKGROUND AGENT)
             // ============================================================================
-            '/api/automations': {
-                curl: `# List all workflow automations. Requires the \`automation\` permission.
-
-# Bearer Token Authentication
-curl -k -X GET ${baseUrl}/api/automations \\
-  -H "Authorization: Bearer your_bearer_token"
-
-# OR API Key + Secret Authentication
-curl -k -X GET ${baseUrl}/api/automations \\
-  -H "X-API-Key: your_api_key" \\
-  -H "X-API-Secret: your_api_secret"
-
-# Create a new automation (a { nodes, edges } DAG)
-curl -k -X POST ${baseUrl}/api/automations \\
+            // Tasks planned into steps, approvals, schedules, persistent mode. The API
+            // calls a task a job (/api/argus/jobs, { job }). No special permission: any
+            // signed-in session or key works on its own account's data
+            // (/models/.modelserver/argus/<account>/).
+            '/api/argus/jobs': {
+                curl: `# Give Argus a task. It plans the steps itself and starts at once.
+# Optional fields: "conversationId" (a saved chat to read as context),
+# "plan" (your own steps, see below), "start": false (keep it in status "plan"),
+# "persist": true (persistent mode: after the plan Argus tests the result and
+# keeps fixing and checking until a check passes; see below).
+curl -k -X POST ${baseUrl}/api/argus/jobs \\
   -H "Authorization: Bearer your_bearer_token" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "name": "Daily digest",
-    "nodes": [
-      { "id": "t1", "type": "trigger.schedule", "data": { "intervalMs": 86400000 } },
-      { "id": "m1", "type": "model", "data": { "prompt": "Summarize the day." } }
-    ],
-    "edges": [{ "source": "t1", "target": "m1" }]
-  }'`,
-                python: `import requests
-
-# List automations — Bearer Token Authentication
-response = requests.get(
-    '${baseUrl}/api/automations',
-    headers={'Authorization': 'Bearer your_bearer_token'},
-    verify=False
-)
-
-# OR API Key + Secret Authentication
-response = requests.get(
-    '${baseUrl}/api/automations',
-    headers={
-        'X-API-Key': 'your_api_key',
-        'X-API-Secret': 'your_api_secret'
-    },
-    verify=False
-)
-automations = response.json()
-print(f"Automations: {len(automations)}")
-
-# Create an automation
-response = requests.post(
-    '${baseUrl}/api/automations',
-    headers={
-        'Authorization': 'Bearer your_bearer_token',
-        'Content-Type': 'application/json'
-    },
-    json={
-        'name': 'Daily digest',
-        'nodes': [
-            {'id': 't1', 'type': 'trigger.schedule', 'data': {'intervalMs': 86400000}},
-            {'id': 'm1', 'type': 'model', 'data': {'prompt': 'Summarize the day.'}}
-        ],
-        'edges': [{'source': 't1', 'target': 'm1'}]
-    },
-    verify=False
-)
-print(f"Created automation: {response.json()['id']}")`,
-                powershell: `# Bearer Token Authentication
-$headers = @{ "Authorization" = "Bearer your_bearer_token"; "Content-Type" = "application/json" }
-
-# OR API Key + Secret Authentication
-$headers = @{
-    "X-API-Key" = "your_api_key"
-    "X-API-Secret" = "your_api_secret"
-    "Content-Type" = "application/json"
-}
-
-# List automations
-$automations = Invoke-RestMethod -Uri "${baseUrl}/api/automations" -Headers $headers
-Write-Output "Automations: $($automations.Count)"
-
-# Create an automation
-$body = @{
-    name  = "Daily digest"
-    nodes = @(
-        @{ id = "t1"; type = "trigger.schedule"; data = @{ intervalMs = 86400000 } },
-        @{ id = "m1"; type = "model"; data = @{ prompt = "Summarize the day." } }
-    )
-    edges = @(@{ source = "t1"; target = "m1" })
-} | ConvertTo-Json -Depth 6
-$response = Invoke-RestMethod -Uri "${baseUrl}/api/automations" -Method Post -Headers $headers -Body $body
-Write-Output "Created automation: $($response.id)"`,
-                javascript: `// List automations — Bearer Token Authentication
-fetch('${baseUrl}/api/automations', {
-  headers: { 'Authorization': 'Bearer your_bearer_token' }
-})
-.then(res => res.json())
-.then(automations => console.log(\`Automations: \${automations.length}\`));
-
-// OR API Key + Secret Authentication
-fetch('${baseUrl}/api/automations', {
-  headers: {
-    'X-API-Key': 'your_api_key',
-    'X-API-Secret': 'your_api_secret'
-  }
-})
-.then(res => res.json())
-.then(automations => console.log(\`Automations: \${automations.length}\`));
-
-// Create an automation
-fetch('${baseUrl}/api/automations', {
-  method: 'POST',
-  headers: {
-    'Authorization': 'Bearer your_bearer_token',
-    'Content-Type': 'application/json'
-  },
-  body: JSON.stringify({
-    name: 'Daily digest',
-    nodes: [
-      { id: 't1', type: 'trigger.schedule', data: { intervalMs: 86400000 } },
-      { id: 'm1', type: 'model', data: { prompt: 'Summarize the day.' } }
-    ],
-    edges: [{ source: 't1', target: 'm1' }]
-  })
-})
-.then(res => res.json())
-.then(result => console.log('Created automation:', result.id));`
-            },
-            '/api/automations/:id/run-sync': {
-                curl: `# Run an automation and get the final JSON result (non-SSE).
-# Use /api/automations/:id/run for an SSE live-frame stream instead.
-# Requires the \`automation\` permission.
-
-# Bearer Token Authentication
-curl -k -X POST ${baseUrl}/api/automations/your_automation_id/run-sync \\
-  -H "Authorization: Bearer your_bearer_token" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "input": { "text": "optional run input" } }'
-
-# OR API Key + Secret Authentication
-curl -k -X POST ${baseUrl}/api/automations/your_automation_id/run-sync \\
-  -H "X-API-Key: your_api_key" \\
-  -H "X-API-Secret: your_api_secret" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "input": { "text": "optional run input" } }'`,
-                python: `import requests
-
-# Bearer Token Authentication
-response = requests.post(
-    '${baseUrl}/api/automations/your_automation_id/run-sync',
-    headers={
-        'Authorization': 'Bearer your_bearer_token',
-        'Content-Type': 'application/json'
-    },
-    json={'input': {'text': 'optional run input'}},
-    verify=False
-)
-
-# OR API Key + Secret Authentication
-response = requests.post(
-    '${baseUrl}/api/automations/your_automation_id/run-sync',
-    headers={
-        'X-API-Key': 'your_api_key',
-        'X-API-Secret': 'your_api_secret',
-        'Content-Type': 'application/json'
-    },
-    json={'input': {'text': 'optional run input'}},
-    verify=False
-)
-print(response.json())`,
-                powershell: `# Bearer Token Authentication
-$headers = @{ "Authorization" = "Bearer your_bearer_token"; "Content-Type" = "application/json" }
-
-# OR API Key + Secret Authentication
-$headers = @{
-    "X-API-Key" = "your_api_key"
-    "X-API-Secret" = "your_api_secret"
-    "Content-Type" = "application/json"
-}
-
-$body = @{ input = @{ text = "optional run input" } } | ConvertTo-Json
-$response = Invoke-RestMethod -Uri "${baseUrl}/api/automations/your_automation_id/run-sync" -Method Post -Headers $headers -Body $body
-Write-Output $response`,
-                javascript: `// Bearer Token Authentication
-fetch('${baseUrl}/api/automations/your_automation_id/run-sync', {
-  method: 'POST',
-  headers: {
-    'Authorization': 'Bearer your_bearer_token',
-    'Content-Type': 'application/json'
-  },
-  body: JSON.stringify({ input: { text: 'optional run input' } })
-})
-.then(res => res.json())
-.then(result => console.log('Run result:', result));
-
-// OR API Key + Secret Authentication
-fetch('${baseUrl}/api/automations/your_automation_id/run-sync', {
-  method: 'POST',
-  headers: {
-    'X-API-Key': 'your_api_key',
-    'X-API-Secret': 'your_api_secret',
-    'Content-Type': 'application/json'
-  },
-  body: JSON.stringify({ input: { text: 'optional run input' } })
-})
-.then(res => res.json())
-.then(result => console.log('Run result:', result));`
-            },
-            '/api/automations/build': {
-                curl: `# Build a workflow from a natural-language prompt (LLM-drafted).
-# Pass { "test": true } to run it once and auto-repair on failure.
-# Requires the \`automation\` permission.
-
-# Bearer Token Authentication
-curl -k -X POST ${baseUrl}/api/automations/build \\
-  -H "Authorization: Bearer your_bearer_token" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "prompt": "Every morning fetch the top HN story and send it to Telegram",
-    "test": true
+    "goal": "Compare the three most used open source vector databases and write a one-page report"
   }'
 
-# OR API Key + Secret Authentication
-curl -k -X POST ${baseUrl}/api/automations/build \\
-  -H "X-API-Key: your_api_key" \\
-  -H "X-API-Secret: your_api_secret" \\
+# Supply the plan yourself. Step kinds: look, draft, code, act, msg (10 steps at most).
+# With "start": false the task waits until POST /api/argus/jobs/job_id/resume.
+curl -k -X POST ${baseUrl}/api/argus/jobs \\
+  -H "Authorization: Bearer your_bearer_token" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "prompt": "Every morning fetch the top HN story and send it to Telegram"
-  }'`,
-                python: `import requests
-
-# Bearer Token Authentication
-response = requests.post(
-    '${baseUrl}/api/automations/build',
-    headers={
-        'Authorization': 'Bearer your_bearer_token',
-        'Content-Type': 'application/json'
+    "goal": "Weekly report on new llama.cpp releases",
+    "plan": {
+      "title": "llama.cpp release report",
+      "steps": [
+        { "t": "Read the release notes of the last seven days", "k": "look" },
+        { "t": "Write a one-page summary as a PDF", "k": "draft" }
+      ]
     },
-    json={
-        'prompt': 'Every morning fetch the top HN story and send it to Telegram',
-        'test': True
-    },
-    verify=False
-)
+    "start": false
+  }'
 
-# OR API Key + Secret Authentication
-response = requests.post(
-    '${baseUrl}/api/automations/build',
-    headers={
-        'X-API-Key': 'your_api_key',
-        'X-API-Secret': 'your_api_secret',
-        'Content-Type': 'application/json'
-    },
-    json={'prompt': 'Every morning fetch the top HN story and send it to Telegram'},
-    verify=False
-)
-workflow = response.json()
-print(f"Built automation: {workflow['id']}")`,
-                powershell: `# Bearer Token Authentication
-$headers = @{ "Authorization" = "Bearer your_bearer_token"; "Content-Type" = "application/json" }
+# Persistent mode, for building things (a website, a game, a script). The job then
+# carries "persist": { on, round, max, done }; the steps Argus adds carry "check": true
+# or "fix": true. After 8 rounds without a passing check it stops with status "stuck".
+curl -k -X POST ${baseUrl}/api/argus/jobs \\
+  -H "Authorization: Bearer your_bearer_token" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "goal": "Build a snake game as one HTML page with a score counter and a restart button",
+    "persist": true
+  }'
 
-# OR API Key + Secret Authentication
-$headers = @{
-    "X-API-Key" = "your_api_key"
-    "X-API-Secret" = "your_api_secret"
+# Follow the task. status: plan | work | you (needs approval) | wait | stuck | done | off (paused)
+curl -k -X GET ${baseUrl}/api/argus/jobs/job_id \\
+  -H "Authorization: Bearer your_bearer_token" \\
+  -H "Accept: application/json"`,
+                python: `import time
+import requests
+
+BASE = '${baseUrl}'
+headers = {
+    'Authorization': 'Bearer your_bearer_token',
+    'Content-Type': 'application/json'
+}
+
+# Give Argus a task. It plans the steps itself and starts at once.
+# Optional fields: 'conversationId' (a saved chat to read as context),
+# 'plan': {'title': ..., 'steps': [{'t': 'what to do', 'k': 'look'}]} (kinds: look, draft, code, act, msg),
+# 'start': False (keep it in status "plan" until POST .../resume),
+# 'persist': True (persistent mode: after the plan Argus tests the result and keeps
+# fixing and checking until a check passes; job['persist'] = {on, round, max, done}).
+job = requests.post(BASE + '/api/argus/jobs', headers=headers, json={
+    'goal': 'Compare the three most used open source vector databases and write a one-page report'
+}, verify=False).json()['job']
+print(job['id'], job['title'], [s['t'] for s in job['steps']])
+
+# Follow it until it is done, blocked or paused. Approve the steps it asks about.
+while True:
+    job = requests.get(BASE + '/api/argus/jobs/' + job['id'], headers=headers, verify=False).json()['job']
+    if job['status'] == 'you':
+        print('Needs approval:', job['approval']['q'])
+        requests.post(BASE + '/api/argus/jobs/' + job['id'] + '/approve', headers=headers, verify=False)
+    elif job['status'] in ('done', 'stuck', 'off'):
+        break
+    time.sleep(5)
+
+print(job['status'], job.get('result') or job.get('stuck'))
+for f in job.get('artifacts', []):
+    print('file:', f['name'], BASE + f['url'])`,
+                powershell: `$headers = @{
+    "Authorization" = "Bearer your_bearer_token"
     "Content-Type" = "application/json"
 }
 
-$body = @{
-    prompt = "Every morning fetch the top HN story and send it to Telegram"
-    test   = $true
-} | ConvertTo-Json
-$response = Invoke-RestMethod -Uri "${baseUrl}/api/automations/build" -Method Post -Headers $headers -Body $body
-Write-Output "Built automation: $($response.id)"`,
-                javascript: `// Bearer Token Authentication
-fetch('${baseUrl}/api/automations/build', {
-  method: 'POST',
-  headers: {
-    'Authorization': 'Bearer your_bearer_token',
-    'Content-Type': 'application/json'
-  },
-  body: JSON.stringify({
-    prompt: 'Every morning fetch the top HN story and send it to Telegram',
-    test: true
-  })
-})
-.then(res => res.json())
-.then(workflow => console.log('Built automation:', workflow.id));
+# Give Argus a task. It plans the steps itself and starts at once.
+# Optional fields: conversationId (a saved chat to read as context), plan (your own steps),
+# start = $false (keep it in status "plan" until POST .../resume),
+# persist = $true (persistent mode: after the plan Argus tests the result and keeps
+# fixing and checking until a check passes).
+$body = @{ goal = "Compare the three most used open source vector databases and write a one-page report" } | ConvertTo-Json
+$job = (Invoke-RestMethod -Uri "${baseUrl}/api/argus/jobs" -Method Post -Headers $headers -Body $body).job
+Write-Output "$($job.id)  $($job.title)"
 
-// OR API Key + Secret Authentication
-fetch('${baseUrl}/api/automations/build', {
+# Follow it until it is done, blocked or paused. Approve the steps it asks about.
+do {
+    Start-Sleep -Seconds 5
+    $job = (Invoke-RestMethod -Uri "${baseUrl}/api/argus/jobs/$($job.id)" -Headers $headers).job
+    if ($job.status -eq "you") {
+        Write-Output "Needs approval: $($job.approval.q)"
+        Invoke-RestMethod -Uri "${baseUrl}/api/argus/jobs/$($job.id)/approve" -Method Post -Headers $headers | Out-Null
+    }
+} until ($job.status -in @("done", "stuck", "off"))
+
+Write-Output $job.status
+Write-Output $job.result`,
+                javascript: `const BASE = '${baseUrl}';
+const headers = {
+  'Authorization': 'Bearer your_bearer_token',
+  'Content-Type': 'application/json'
+};
+
+// Give Argus a task. It plans the steps itself and starts at once.
+// Optional fields: conversationId (a saved chat to read as context),
+// plan: { title, steps: [{ t: 'what to do', k: 'look' }] } (kinds: look, draft, code, act, msg),
+// start: false (keep it in status "plan" until POST .../resume),
+// persist: true (persistent mode: after the plan Argus tests the result and keeps
+// fixing and checking until a check passes; job.persist = { on, round, max, done }).
+let { job } = await fetch(BASE + '/api/argus/jobs', {
   method: 'POST',
-  headers: {
-    'X-API-Key': 'your_api_key',
-    'X-API-Secret': 'your_api_secret',
-    'Content-Type': 'application/json'
-  },
+  headers,
   body: JSON.stringify({
-    prompt: 'Every morning fetch the top HN story and send it to Telegram'
+    goal: 'Compare the three most used open source vector databases and write a one-page report'
   })
-})
-.then(res => res.json())
-.then(workflow => console.log('Built automation:', workflow.id));`
+}).then(r => r.json());
+console.log(job.id, job.title, job.steps.map(s => s.t));
+
+// Follow it until it is done, blocked or paused. Approve the steps it asks about.
+while (!['done', 'stuck', 'off'].includes(job.status)) {
+  await new Promise(r => setTimeout(r, 5000));
+  ({ job } = await fetch(BASE + '/api/argus/jobs/' + job.id, { headers }).then(r => r.json()));
+  if (job.status === 'you') {
+    console.log('Needs approval:', job.approval.q);
+    await fetch(BASE + '/api/argus/jobs/' + job.id + '/approve', { method: 'POST', headers });
+  }
+}
+console.log(job.status, job.result || job.stuck);`
+            },
+            '/api/argus/events': {
+                curl: `# Live events of your account (Server-Sent Events). -N turns off buffering.
+# Frame types: hello, sync {parts}, job {job}, notice {kind, t, jobId},
+# chat_start, chat_delta {t}, chat_rewind {text}, chat_tool {tool}, chat_done {message}.
+# After a "sync" frame read GET /api/argus again; after a reconnect too.
+curl -k -N ${baseUrl}/api/argus/events \\
+  -H "Authorization: Bearer your_bearer_token" \\
+  -H "Accept: text/event-stream"`,
+                python: `import json
+import requests
+
+# Live events of your account (Server-Sent Events).
+# Frame types: hello, sync {parts}, job {job}, notice {kind, t, jobId},
+# chat_start, chat_delta {t}, chat_rewind {text}, chat_tool {tool}, chat_done {message}.
+response = requests.get(
+    '${baseUrl}/api/argus/events',
+    headers={
+        'Authorization': 'Bearer your_bearer_token',
+        'Accept': 'text/event-stream'
+    },
+    stream=True,
+    verify=False
+)
+for line in response.iter_lines():
+    if not line.startswith(b'data: '):
+        continue  # blank separators and ": keepalive" comments
+    event = json.loads(line[6:])
+    if event['type'] == 'job':
+        print('task', event['job']['status'], event['job']['title'])
+    elif event['type'] == 'notice':
+        print(event['kind'], event['t'])
+    elif event['type'] == 'sync':
+        print('changed:', event['parts'])  # read GET /api/argus again`,
+                powershell: `# PowerShell buffers event streams, so poll the cheap summary instead
+# and read the full state when a count changes.
+$headers = @{
+    "Authorization" = "Bearer your_bearer_token"
+}
+while ($true) {
+    $s = Invoke-RestMethod -Uri "${baseUrl}/api/argus/summary" -Headers $headers
+    Write-Output "approvals=$($s.approvals) running=$($s.running) waiting=$($s.waiting) stuck=$($s.stuck)"
+    Start-Sleep -Seconds 10
+}`,
+                javascript: `// Live events of your account (Server-Sent Events).
+// Frame types: hello, sync {parts}, job {job}, notice {kind, t, jobId},
+// chat_start, chat_delta {t}, chat_rewind {text}, chat_tool {tool}, chat_done {message}.
+const headers = { 'Authorization': 'Bearer your_bearer_token', 'Accept': 'text/event-stream' };
+
+const resp = await fetch('${baseUrl}/api/argus/events', { headers });
+const reader = resp.body.getReader();
+const decoder = new TextDecoder();
+let buffer = '';
+while (true) {
+  const { done, value } = await reader.read();
+  if (done) break;
+  buffer += decoder.decode(value, { stream: true });
+  const frames = buffer.split('\\n\\n');
+  buffer = frames.pop();
+  for (const frame of frames) {
+    if (!frame.startsWith('data: ')) continue;  // ": keepalive" comments
+    const event = JSON.parse(frame.slice(6));
+    if (event.type === 'job') console.log('task', event.job.status, event.job.title);
+    else if (event.type === 'notice') console.log(event.kind, event.t);
+    else if (event.type === 'sync') console.log('changed:', event.parts);  // read GET /api/argus again
+  }
+}`
             },
             '/api/models/hf-cache': {
                 curl: `# Bearer Token Authentication
@@ -4592,266 +4498,6 @@ await fetch('${baseUrl}/api/agent-workspaces/file?path=uploads/data.csv', {
   body: fileBytes  // Buffer / Blob / ArrayBuffer
 });`
             },
-            '/api/automations/:id/run': {
-                curl: `# Bearer Token Authentication
-# Run a workflow with live SSE frames (node start/finish, edges, final output).
-# Needs the "automation" permission. Use run-sync for a single JSON response.
-curl -k -N -X POST ${baseUrl}/api/automations/AUTOMATION_ID/run \\
-  -H "Authorization: Bearer your_bearer_token" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "input": { "text": "optional input for the trigger" } }'`,
-                python: `import requests, json
-
-# Bearer Token Authentication — live SSE frames
-response = requests.post(
-    '${baseUrl}/api/automations/AUTOMATION_ID/run',
-    headers={
-        'Authorization': 'Bearer your_bearer_token',
-        'Content-Type': 'application/json'
-    },
-    json={'input': {'text': 'optional input for the trigger'}},
-    stream=True,
-    verify=False
-)
-for line in response.iter_lines():
-    if line.startswith(b'data: '):
-        print(json.loads(line[6:]))`,
-                powershell: `# PowerShell buffers SSE — prefer run-sync for scripting:
-$headers = @{
-    "Authorization" = "Bearer your_bearer_token"
-}
-$body = @{ input = @{ text = "optional input for the trigger" } } | ConvertTo-Json -Depth 3
-Invoke-RestMethod -Uri "${baseUrl}/api/automations/AUTOMATION_ID/run-sync" -Method Post -Headers $headers -Body $body -ContentType "application/json"`,
-                javascript: `// Bearer Token Authentication — live SSE frames
-const headers = { 'Authorization': 'Bearer your_bearer_token', 'Content-Type': 'application/json' };
-
-const resp = await fetch('${baseUrl}/api/automations/AUTOMATION_ID/run', {
-  method: 'POST',
-  headers,
-  body: JSON.stringify({ input: { text: 'optional input for the trigger' } })
-});
-const reader = resp.body.getReader();
-const decoder = new TextDecoder();
-while (true) {
-  const { done, value } = await reader.read();
-  if (done) break;
-  console.log(decoder.decode(value));  // "data: {...}" SSE frames
-}`
-            },
-            '/api/automations/:id/edit': {
-                curl: `# Bearer Token Authentication
-# Edit a workflow with an LLM — returns { proposed, diff, summary, changelog, notes, noChange }.
-# The model returns a short list of changes that are applied to the stored workflow,
-# so untouched steps and saved credentials stay as they are.
-# Optional: "base": {name, nodes, edges} to edit an unsaved or previewed version,
-# "test": true to run it and let the model fix problems first.
-# Preview only: nothing is saved until you PUT the proposed graph back.
-curl -k -X POST ${baseUrl}/api/automations/AUTOMATION_ID/edit \\
-  -H "Authorization: Bearer your_bearer_token" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "prompt": "Also send the summary to Slack when new items are found" }'`,
-                python: `import requests
-
-# Bearer Token Authentication — preview only (save by PUTting the proposed graph)
-response = requests.post(
-    '${baseUrl}/api/automations/AUTOMATION_ID/edit',
-    headers={
-        'Authorization': 'Bearer your_bearer_token',
-        'Content-Type': 'application/json'
-    },
-    json={'prompt': 'Also send the summary to Slack when new items are found'},
-    verify=False
-)
-result = response.json()
-print(result['summary'])
-print(result['diff'])`,
-                powershell: `$headers = @{
-    "Authorization" = "Bearer your_bearer_token"
-}
-$body = @{ prompt = "Also send the summary to Slack when new items are found" } | ConvertTo-Json
-
-$resp = Invoke-RestMethod -Uri "${baseUrl}/api/automations/AUTOMATION_ID/edit" -Method Post -Headers $headers -Body $body -ContentType "application/json"
-$resp.summary
-$resp.diff | ConvertTo-Json -Depth 10`,
-                javascript: `// Bearer Token Authentication — preview only (save by PUTting the proposed graph)
-const headers = { 'Authorization': 'Bearer your_bearer_token', 'Content-Type': 'application/json' };
-
-const resp = await fetch('${baseUrl}/api/automations/AUTOMATION_ID/edit', {
-  method: 'POST',
-  headers,
-  body: JSON.stringify({ prompt: 'Also send the summary to Slack when new items are found' })
-}).then(r => r.json());
-console.log(resp.summary, resp.diff);`
-            },
-            '/api/automations/:id/test': {
-                curl: `# Bearer Token Authentication
-# Test-run a saved automation; the LLM repairs non-config failures.
-# Returns a structured testReport; a repair is saved unless you pass "apply": false.
-curl -k -X POST ${baseUrl}/api/automations/AUTOMATION_ID/test \\
-  -H "Authorization: Bearer your_bearer_token" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "apply": false }'`,
-                python: `import requests
-
-# Bearer Token Authentication
-response = requests.post(
-    '${baseUrl}/api/automations/AUTOMATION_ID/test',
-    headers={
-        'Authorization': 'Bearer your_bearer_token',
-        'Content-Type': 'application/json'
-    },
-    json={'apply': False},
-    verify=False
-)
-report = response.json().get('testReport', response.json())
-print(report)`,
-                powershell: `$headers = @{
-    "Authorization" = "Bearer your_bearer_token"
-}
-$body = @{ apply = $false } | ConvertTo-Json
-
-$resp = Invoke-RestMethod -Uri "${baseUrl}/api/automations/AUTOMATION_ID/test" -Method Post -Headers $headers -Body $body -ContentType "application/json"
-$resp | ConvertTo-Json -Depth 10`,
-                javascript: `// Bearer Token Authentication
-const headers = { 'Authorization': 'Bearer your_bearer_token', 'Content-Type': 'application/json' };
-
-const resp = await fetch('${baseUrl}/api/automations/AUTOMATION_ID/test', {
-  method: 'POST',
-  headers,
-  body: JSON.stringify({ apply: false })
-}).then(r => r.json());
-console.log(resp.testReport || resp);`
-            },
-            '/api/automations/:id/runs': {
-                curl: `# Bearer Token Authentication
-# Run history for one automation (newest first)
-curl -k ${baseUrl}/api/automations/AUTOMATION_ID/runs \\
-  -H "Authorization: Bearer your_bearer_token"
-
-# One run with per-node outputs
-curl -k ${baseUrl}/api/automations/runs/RUN_ID \\
-  -H "Authorization: Bearer your_bearer_token"`,
-                python: `import requests
-
-# Bearer Token Authentication
-headers = {'Authorization': 'Bearer your_bearer_token'}
-
-runs = requests.get('${baseUrl}/api/automations/AUTOMATION_ID/runs', headers=headers, verify=False).json()
-
-# One run with per-node outputs
-run = requests.get('${baseUrl}/api/automations/runs/RUN_ID', headers=headers, verify=False).json()
-print(run)`,
-                powershell: `$headers = @{
-    "Authorization" = "Bearer your_bearer_token"
-}
-$runs = Invoke-RestMethod -Uri "${baseUrl}/api/automations/AUTOMATION_ID/runs" -Headers $headers
-$runs | ConvertTo-Json -Depth 5
-
-# One run with per-node outputs
-Invoke-RestMethod -Uri "${baseUrl}/api/automations/runs/RUN_ID" -Headers $headers | ConvertTo-Json -Depth 10`,
-                javascript: `// Bearer Token Authentication
-const headers = { 'Authorization': 'Bearer your_bearer_token' };
-
-const runs = await fetch('${baseUrl}/api/automations/AUTOMATION_ID/runs', { headers }).then(r => r.json());
-
-// One run with per-node outputs
-const run = await fetch('${baseUrl}/api/automations/runs/RUN_ID', { headers }).then(r => r.json());
-console.log(run);`
-            },
-            '/api/automations/:id/webhook-token': {
-                curl: `# Bearer Token Authentication
-# Mint (or rotate) the public webhook token for an automation.
-# Send the returned token as X-Webhook-Token to POST ${baseUrl}/api/automations/webhook
-curl -k -X POST ${baseUrl}/api/automations/AUTOMATION_ID/webhook-token \\
-  -H "Authorization: Bearer your_bearer_token"`,
-                python: `import requests
-
-# Bearer Token Authentication
-response = requests.post(
-    '${baseUrl}/api/automations/AUTOMATION_ID/webhook-token',
-    headers={'Authorization': 'Bearer your_bearer_token'},
-    verify=False
-)
-print(response.json())  # { token, url, header, legacyUrl }`,
-                powershell: `$headers = @{
-    "Authorization" = "Bearer your_bearer_token"
-}
-Invoke-RestMethod -Uri "${baseUrl}/api/automations/AUTOMATION_ID/webhook-token" -Method Post -Headers $headers`,
-                javascript: `// Bearer Token Authentication
-const headers = { 'Authorization': 'Bearer your_bearer_token' };
-
-const resp = await fetch('${baseUrl}/api/automations/AUTOMATION_ID/webhook-token', {
-  method: 'POST',
-  headers
-}).then(r => r.json());
-console.log(resp);  // { token, url, header, legacyUrl }`
-            },
-            '/api/automations/webhook/:token': {
-                curl: `# Public endpoint — no auth header. The token (minted via
-# POST /api/automations/:id/webhook-token) gates access; the workflow
-# runs as its owner; the trigger input is { body, query, receivedAt }
-# (read fields as {{input.body.<field>}}). Needs an enabled workflow with a
-# trigger.webhook node. Returns 202. Senders that cannot set headers may use
-# POST /api/automations/webhook/WEBHOOK_TOKEN (the token then shows up in logs).
-curl -k -X POST ${baseUrl}/api/automations/webhook \\
-  -H "X-Webhook-Token: WEBHOOK_TOKEN" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "event": "deploy-finished", "status": "ok" }'`,
-                python: `import requests
-
-# Public endpoint — no auth header; the token gates access
-requests.post(
-    '${baseUrl}/api/automations/webhook',
-    headers={'X-Webhook-Token': 'WEBHOOK_TOKEN'},
-    json={'event': 'deploy-finished', 'status': 'ok'},
-    verify=False
-)  # 202 Accepted — runs in the background`,
-                powershell: `# Public endpoint — no auth header; the token gates access
-$body = @{ event = "deploy-finished"; status = "ok" } | ConvertTo-Json
-Invoke-RestMethod -Uri "${baseUrl}/api/automations/webhook" -Method Post -Headers @{ "X-Webhook-Token" = "WEBHOOK_TOKEN" } -Body $body -ContentType "application/json"`,
-                javascript: `// Public endpoint — no auth header; the token gates access
-await fetch('${baseUrl}/api/automations/webhook', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json', 'X-Webhook-Token': 'WEBHOOK_TOKEN' },
-  body: JSON.stringify({ event: 'deploy-finished', status: 'ok' })
-});  // 202 Accepted — runs in the background`
-            },
-            '/api/chips/build': {
-                curl: `# Bearer Token Authentication
-# Draft a custom node-setting chip from a plain-language prompt (LLM-assisted)
-curl -k -X POST ${baseUrl}/api/chips/build \\
-  -H "Authorization: Bearer your_bearer_token" \\
-  -H "Content-Type: application/json" \\
-  -d '{ "prompt": "A chip that limits results to the last 24 hours" }'`,
-                python: `import requests
-
-# Bearer Token Authentication
-response = requests.post(
-    '${baseUrl}/api/chips/build',
-    headers={
-        'Authorization': 'Bearer your_bearer_token',
-        'Content-Type': 'application/json'
-    },
-    json={'prompt': 'A chip that limits results to the last 24 hours'},
-    verify=False
-)
-print(response.json())`,
-                powershell: `$headers = @{
-    "Authorization" = "Bearer your_bearer_token"
-}
-$body = @{ prompt = "A chip that limits results to the last 24 hours" } | ConvertTo-Json
-
-Invoke-RestMethod -Uri "${baseUrl}/api/chips/build" -Method Post -Headers $headers -Body $body -ContentType "application/json"`,
-                javascript: `// Bearer Token Authentication
-const headers = { 'Authorization': 'Bearer your_bearer_token', 'Content-Type': 'application/json' };
-
-const chip = await fetch('${baseUrl}/api/chips/build', {
-  method: 'POST',
-  headers,
-  body: JSON.stringify({ prompt: 'A chip that limits results to the last 24 hours' })
-}).then(r => r.json());
-console.log(chip);`
-            }
         };
 
         // ── Generic snippet generator ───────────────────────────────────────
@@ -4887,25 +4533,38 @@ console.log(chip);`
             '/api/tasks/:id':                   { method: 'GET',    path: '/api/tasks/task_id' },
             '/api/tasks/:id/update':            { method: 'PUT',    path: '/api/tasks/task_id', body: { status: 'completed', result: 'Report sent' } },
             '/api/tasks/:id/delete':            { method: 'DELETE', path: '/api/tasks/task_id' },
-            // Automations
-            '/api/automations/:id':             { method: 'GET',    path: '/api/automations/workflow_id' },
-            '/api/automations/:id/update':      { method: 'PUT',    path: '/api/automations/workflow_id', body: { name: 'Renamed workflow' }, note: 'Fields you send replace the stored ones — sending nodes/edges replaces the whole graph' },
-            '/api/automations/:id/delete':      { method: 'DELETE', path: '/api/automations/workflow_id' },
-            '/api/automations/:id/enable':      { method: 'POST',   path: '/api/automations/workflow_id/enable', body: { enabled: true } },
-            '/api/automations/:id/archive':     { method: 'POST',   path: '/api/automations/workflow_id/archive', body: { archived: true } },
-            '/api/automations/events':          { method: 'GET',    path: '/api/automations/events', note: 'SSE stream of live run frames for the calling user' },
-            '/api/automations/runs/:runId':     { method: 'GET',    path: '/api/automations/runs/run_id', note: 'One run with per-node status, outputs and errors' },
-            '/api/automations/runs/:runId/stop':{ method: 'POST',   path: '/api/automations/runs/run_id/stop', note: 'Aborts a run that is still executing' },
-            '/api/automations/runs/:runId/artifacts/:name': { method: 'GET', path: '/api/automations/runs/run_id/artifacts/report.pdf', note: 'Raw bytes of a file the run produced' },
-            // Node types + chips (automation palette)
-            '/api/node-types/:id':              { method: 'GET',    path: '/api/node-types/type_id' },
-            '/api/node-types/:id/update':       { method: 'PUT',    path: '/api/node-types/type_id', body: { name: 'Renamed node' } },
-            '/api/node-types/:id/delete':       { method: 'DELETE', path: '/api/node-types/type_id' },
-            '/api/node-types/builtin':          { method: 'GET',    path: '/api/node-types/builtin', note: 'The built-in palette (triggers, gates, tools, delivery)' },
-            '/api/node-types/build':            { method: 'POST',   path: '/api/node-types/build', body: { prompt: 'A node that posts a message to Discord' } },
-            '/api/chips/:id/update':            { method: 'PUT',    path: '/api/chips/chip_id', body: { label: 'Last 24 hours' } },
-            '/api/chips/:id/delete':            { method: 'DELETE', path: '/api/chips/chip_id' },
-            '/api/chips/kinds':                 { method: 'GET',    path: '/api/chips/kinds', note: 'Node kinds a chip can target (values for appliesTo)' },
+            // Argus (background agent). No special permission; a key works on its own account's data.
+            '/api/argus':                        { method: 'GET',    path: '/api/argus', note: 'Everything in one read: me, summary, jobs (the tasks, newest first), rules, kinds, willAsk, access, schedules, log, prefs, models, chat, usage' },
+            '/api/argus/summary':                { method: 'GET',    path: '/api/argus/summary', note: 'Counts only: { approvals, running, waiting, stuck }. Cheap enough to poll' },
+            '/api/argus/jobs/:id':               { method: 'GET',    path: '/api/argus/jobs/job_id', note: 'The full task: goal, steps with result, tool calls and files, result (markdown), artifacts [{ name, size, url }], log, and persist { on, round, max, done } when persistent mode was used. 404 when it is gone' },
+            '/api/argus/jobs/:id/approve':       { method: 'POST',   path: '/api/argus/jobs/job_id/approve', note: 'Approves the step a task in status "you" is waiting on; the task goes on' },
+            '/api/argus/jobs/:id/decline':       { method: 'POST',   path: '/api/argus/jobs/job_id/decline', note: 'Declines the waiting step; the task becomes stuck ("You declined this step") until retry or skip' },
+            '/api/argus/jobs/:id/pause':         { method: 'POST',   path: '/api/argus/jobs/job_id/pause', note: 'Stops the running step and sets status "off"' },
+            '/api/argus/jobs/:id/resume':        { method: 'POST',   path: '/api/argus/jobs/job_id/resume', note: 'Continues a paused task, or starts one that was created with start: false' },
+            '/api/argus/jobs/:id/retry':         { method: 'POST',   path: '/api/argus/jobs/job_id/retry', note: 'Stuck task: runs the failed or declined step again. A persistent task that stopped after its rounds keeps going for another 8 rounds (Keep going)' },
+            '/api/argus/jobs/:id/skip':          { method: 'POST',   path: '/api/argus/jobs/job_id/skip', note: 'Stuck task: skips the failed or declined step and goes on with the next one. A persistent task that stopped after its rounds is finished as it stands (Accept as it is)' },
+            '/api/argus/jobs/:id/persist':       { method: 'POST',   path: '/api/argus/jobs/job_id/persist', body: { on: true }, note: 'Persistent mode on or off for a task that is not finished. On: after the last step Argus checks the real result with its tools, adds a fix step for what the check found and checks again, until a check passes; after 8 rounds (ARGUS_PERSIST_ROUNDS) the task stops as stuck. Returns { job } with persist: { on, round, max, done }' },
+            '/api/argus/jobs/:id/delete':        { method: 'DELETE', path: '/api/argus/jobs/job_id', note: 'Ends a running task or removes a finished one, with its files' },
+            '/api/argus/jobs/clear':             { method: 'DELETE', path: '/api/argus/jobs?done=1', note: 'Removes every finished task. Returns { removed: n }' },
+            '/api/argus/jobs/:id/steps':         { method: 'POST',   path: '/api/argus/jobs/job_id/steps', body: { text: 'Also list the license of each project' }, note: 'Adds a step at the end (the server works out its kind). A task has at most 10 steps' },
+            '/api/argus/jobs/:id/steps/:i':      { method: 'DELETE', path: '/api/argus/jobs/job_id/steps/2', note: 'Removes step 2 (counted from 0). Only steps that have not started' },
+            '/api/argus/jobs/:id/steps/:i/hold': { method: 'POST',   path: '/api/argus/jobs/job_id/steps/2/hold', body: { hold: true }, note: 'hold: true makes Argus ask before this one step, false removes the approval. Only steps that have not started' },
+            '/api/argus/rules':                  { method: 'PUT',    path: '/api/argus/rules', body: { look: 'do', draft: 'do', code: 'tell', act: 'ask', msg: 'ask' }, note: 'Permissions per kind of action: do (allow), tell (allow and notify), ask (ask first). Send only the kinds you change. Returns { rules, willAsk }' },
+            '/api/argus/access/:id':             { method: 'PUT',    path: '/api/argus/access/telegram', body: { mode: 'act', fields: { botToken: '123456:ABC-your-bot-token', chatId: '123456789' } }, note: 'Connections: chats (off, read), web (off, read, act), files (off, read, act), telegram and slack (off, act). slack takes fields.webhookUrl. Secrets are never returned' },
+            '/api/argus/access/:id/test':        { method: 'POST',   path: '/api/argus/access/telegram/test', note: 'telegram or slack: sends a test message. Returns { ok, message }' },
+            '/api/argus/schedules':              { method: 'POST',   path: '/api/argus/schedules', body: { text: 'Check the llama.cpp releases page and tell me what is new', time: '08:00', days: [1, 2, 3, 4, 5], every: 0, auto: false }, note: 'days: 0 = Sunday .. 6 = Saturday. every: minutes between runs (5 to 1440), 0 = once a day at time. auto: true runs without asking for approval. Returns { schedules }' },
+            '/api/argus/schedules/:id':          { method: 'PUT',    path: '/api/argus/schedules/schedule_id', body: { on: false }, note: 'Any of text, time, days, every, on, auto. on: false pauses the schedule' },
+            '/api/argus/schedules/:id/delete':   { method: 'DELETE', path: '/api/argus/schedules/schedule_id', note: 'Removes the schedule. Tasks it already ran keep their results' },
+            '/api/argus/schedules/:id/run':      { method: 'POST',   path: '/api/argus/schedules/schedule_id/run', note: 'Runs the schedule now. Returns { job }' },
+            '/api/argus/prefs':                  { method: 'PUT',    path: '/api/argus/prefs', body: { name: 'Sam', voice: 'brief', ping: 'done', quietFrom: '22:00', quietTo: '07:30', model: '', effort: '' }, note: 'voice: brief or warm. ping: ask (approvals only), done (also results), all (every step). model: a loaded model, empty = automatic. Send only what you change' },
+            '/api/argus/chat':                   { method: 'POST',   path: '/api/argus/chat', body: { text: 'Every weekday at 8, check the llama.cpp releases and send me what is new' }, note: 'Sends a task or a question to Argus (the box on the Tasks screen). Answers 202 at once; the reply, a plan or an answer, arrives on GET /api/argus/events and in chat.messages of GET /api/argus. 409 { busy: true } while a reply is being written. Optional: conversationId attaches a saved chat, persist: true asks for persistent mode' },
+            '/api/argus/chat/stop':              { method: 'POST',   path: '/api/argus/chat/stop', note: 'Stops the reply that is being written' },
+            '/api/argus/chat/clear':             { method: 'DELETE', path: '/api/argus/chat', note: 'Clears the exchange with Argus. Tasks and schedules stay' },
+            '/api/argus/plans/:msgId/start':     { method: 'POST',   path: '/api/argus/plans/message_id/start', note: 'Starts the plan in message message_id (the Start task button of a plan card). Optional body { persist: true } starts it in persistent mode, { persist: false } without; with no body the plan keeps its own setting. Returns { job, schedule? }' },
+            '/api/argus/plans/:msgId/discard':   { method: 'POST',   path: '/api/argus/plans/message_id/discard', note: 'Discards a plan that was not started' },
+            '/api/argus/send':                   { method: 'POST',   path: '/api/argus/send', body: { conversationId: 'conversation_id', text: 'Finish this comparison and write it up as a PDF' }, note: 'Hands a saved chat to Argus (the Send to Argus button). text = optional extra instruction, messageId = hand over the chat up to that message. Returns { job, argusSpec }' },
+            '/api/argus/chats':                  { method: 'GET',    path: '/api/argus/chats?q=report', note: 'Your saved chats whose title contains q (newest first, 40 at most), for attaching one to a task' },
+            '/api/argus/erase':                  { method: 'DELETE', path: '/api/argus', note: 'Erases ALL Argus data of this account: tasks, schedules, connections, log and the exchange with Argus. Cannot be undone' },
             // Memory, models, workspaces, settings
             '/api/memories/create':             { method: 'POST',   path: '/api/memories', body: { theme: 'research', notes: 'Cite primary sources and give publication dates.' }, note: 'Set your guidance for one theme (security, data-analysis, media, documents, automation, coding, research, general). Max 1500 chars' },
             '/api/memories/:id/get':            { method: 'GET',    path: '/api/memories/memory_id', note: 'One theme memory: playbook, proven approach, lessons, avoid list, stats, recent tasks' },
@@ -4926,7 +4585,7 @@ console.log(chip);`
             '/api/model-configs/:modelName':    { method: 'GET',    path: '/api/model-configs/model_name', note: 'Returns { modelName, config, exists } — settings sit under config (contextSize, nGpuLayers, …)' },
             '/api/model-configs/:modelName/update': { method: 'PUT', path: '/api/model-configs/model_name', body: { config: { contextSize: 8192, nGpuLayers: -1 } }, note: 'The body must be { config: {...} }; it REPLACES the stored config' },
             '/api/models/load-hf':              { method: 'POST',   path: '/api/models/load-hf', body: { repoId: 'Qwen/Qwen3-4B-Instruct-2507', maxModelLen: 32768, memFractionStatic: 0.88, gpuDevices: [0] }, note: 'Loads a Hugging Face repo — sglang by default; engine: "vllm" or "auto" (the engine router picks between sglang and vLLM). Settings are top-level fields: maxModelLen, memFractionStatic, tensorParallelSize, maxRunningRequests, chunkedPrefillSize, kvCacheDtype, schedulePolicy, cpuOffloadGb, gpuDevices, extraArgs' },
-            '/api/downloads/:downloadId':       { method: 'DELETE', path: '/api/downloads/download_id', note: 'downloadId (a UUID) comes from GET /api/downloads; only an active download can be cancelled' },
+            '/api/downloads/:downloadId':       { method: 'DELETE', path: '/api/downloads/download_id', note: 'downloadId (a UUID) comes from GET /api/downloads; only an active download can be canceled' },
             '/api/sglang/instances/:name/slots':{ method: 'GET',    path: '/api/sglang/instances/model_name/slots', note: 'Returns { max_sequences, note } — the configured concurrent-sequence limit. Needs the instances permission' },
             '/api/sglang/instances/:name/slots/clear': { method: 'POST', path: '/api/sglang/instances/model_name/slots/clear', note: 'sglang has no explicit KV-slot clearing: this only checks the instance answers (returns { message, note })' },
             '/api/system/reset':                { method: 'POST',   path: '/api/system/reset', body: { confirmation: 'RESET' }, note: 'DESTRUCTIVE: stops every instance AND deletes every downloaded model under /models. confirmation must be exactly "RESET"' },
@@ -4941,10 +4600,8 @@ console.log(chip);`
             // Conversations
             '/api/conversations/create':        { method: 'POST',   path: '/api/conversations', body: { title: 'Research notes' }, note: 'Conversations are stored per caller: an API key sees only the conversations created with that key' },
             '/api/conversations/:id/messages':  { method: 'POST',   path: '/api/conversations/conversation_id/messages', body: { messages: [{ role: 'user', content: 'Hello, how are you?' }, { role: 'assistant', content: 'Doing well — how can I help?' }] }, note: 'Saves (REPLACES) the full message list; returns { success, messageCount }' },
-            // Skills + automation palette
+            // Skills, OpenAI-compatible
             '/api/skills/:skillName/execute':   { method: 'POST',   path: '/api/skills/grep_code/execute', body: { pattern: 'TODO', directory: '/workspace' }, note: 'The body IS the skill\'s parameters (flat, not wrapped in "params"). Needs the agents permission' },
-            '/api/chips':                       { method: 'POST',   path: '/api/chips', body: { label: 'Temperature', appliesTo: ['model'], field: 'temperature', type: 'number', default: 0.7 }, note: 'Needs the automation permission. GET the same path to list your chips' },
-            '/api/node-types':                  { method: 'POST',   path: '/api/node-types', body: { name: 'My Connector', category: 'connector', baseType: 'tool', defaults: { tool: 'http_request' }, fields: ['args'] }, note: 'category: trigger | gate | connector. GET the same path to list node types' },
             '/v1/models':                       { method: 'GET',    path: '/v1/models', note: 'Every loaded model with context_window, max_concurrency and capacity { slots, busy, free }; with 2+ models an "auto" pool entry fans requests out over all of them' },
             '/v1/capacity':                     { method: 'GET',    path: '/v1/capacity', note: 'Parallel slots per loaded model: { total_slots, free_slots, pool_model: "auto", models: [{ id, slots, busy, free, context_window, tokens_per_second }] }' },
             '/v1/completions':                  { method: 'POST',   path: '/v1/completions', body: { model: 'auto', prompt: 'def fibonacci(n):', max_tokens: 128 }, note: 'OpenAI-compatible text completion (query scope); model accepts the same names as /v1/chat/completions' },
@@ -4962,7 +4619,6 @@ console.log(chip);`
             '/api/downloads/partial':           { method: 'GET',    path: '/api/downloads/partial', note: 'Models whose download was interrupted (a new pull of the same repo resumes it)' },
             '/api/models/:name/partial':        { method: 'DELETE', path: '/api/models/model_name/partial', note: 'Deletes an incomplete download; refused while it is downloading or loaded' },
             '/api/agent-workspaces/clear':      { method: 'DELETE', path: '/api/agent-workspaces', note: 'Deletes every workspace you may manage (admins: ALL users)' },
-            '/api/automations/:id/runs/delete': { method: 'DELETE', path: '/api/automations/workflow_id/runs', note: 'Clears the run history of one automation' },
             // omp two-model pair
             '/api/omp/pair':                     { method: 'GET',    path: '/api/omp/pair', note: 'Whether the two-model pair is configured/active for omp, with the reason when it is not' },
             '/api/omp/summarize': { method: 'POST',   path: '/api/omp/summarize', body: { conversation: '[User]: ...\n[Assistant]: ...', mode: 'history', background: false }, note: 'Summarizes an agent conversation on the fast pair model (thinking off). mode: history | turn_prefix; previousSummary makes it an incremental update; background: true returns 409 when no spare model is free' },
@@ -4977,7 +4633,7 @@ console.log(chip);`
             '/api/engines/:id/remove': { method: 'DELETE', path: '/api/engines/vllm?scope=old', note: 'Admin only. scope=old removes every image but the one in use; scope=all uninstalls the engine (refused while a model runs on it) and turns it off' },
             '/api/engines/upgrades': { method: 'GET',    path: '/api/engines/upgrades', note: 'Upgrade status of every engine: stage, progress, test verdict, rollback point, history' },
             '/api/engines/:id/releases': { method: 'GET',    path: '/api/engines/llamacpp/releases', note: 'The 12 most recent upstream releases with notes' },
-            '/api/engines/:id/upgrade': { method: 'POST',   path: '/api/engines/llamacpp/upgrade', body: { version: 'v1.1.2', force: false }, note: 'Admin only. Builds or downloads the version, tests it against the current one and installs it only if it passes (force: true installs anyway). Strata: unload: true unloads the loaded model and loads it again afterwards' },
+            '/api/engines/:id/upgrade': { method: 'POST',   path: '/api/engines/llamacpp/upgrade', body: { version: 'v1.1.2', force: false }, note: 'Admin only. Builds or downloads the version, tests it against the current one and installs it only if it passes (force: true installs anyway). Strata: unload: true unloads the loaded model and loads it again afterward' },
             '/api/engines/upgrade-all': { method: 'POST',   path: '/api/engines/upgrade-all', body: { force: true }, note: 'Admin only. Every installed engine that is on and has a newer release, one after the other' },
             '/api/engines/upgrade/cancel': { method: 'POST',   path: '/api/engines/upgrade/cancel', note: 'Admin only. Stops the running upgrade; the current version stays' },
             '/api/engines/:id/rollback': { method: 'POST',   path: '/api/engines/llamacpp/rollback', note: 'Admin only. Back to the version the last upgrade replaced' },

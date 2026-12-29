@@ -21,7 +21,7 @@ import { scrollToTop, usePhone } from './shared/phone';
 import useBackClose from './shared/useBackClose';
 
 // Memory tab — CORE MEMORY: one living memory per THEME of work (research,
-// coding, data analysis, documents, media, security analysis, automations).
+// coding, data analysis, documents, media, security analysis, scheduled work).
 // Every task the model completes flows into its theme's memory and refines
 // it: statistics, the proven approach, lessons and pitfalls, and a playbook the
 // model rewrites from the evidence over time. The tab shows each theme, lets

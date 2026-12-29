@@ -39,15 +39,20 @@ import { useKept } from './shared/useKept';
 
 const PERMISSIONS = [
     ['query', 'Query Models'], ['query_web', 'Query Web'], ['agents', 'Manage Agents'], ['skills', 'Manage Tools'],
-    ['automation', 'Automation'], ['models', 'Manage Models'], ['instances', 'Manage Instances'], ['admin', 'Admin Access'],
+    ['models', 'Manage Models'], ['instances', 'Manage Instances'], ['admin', 'Admin Access'],
 ];
+const KNOWN_PERMISSIONS = new Set(PERMISSIONS.map(([id]) => id));
+// A key may still carry a permission this version no longer offers (such as
+// `automation`). It is listed under its own name so it stays visible and can
+// be taken off; it is never offered for a key that does not have it.
+const optionsFor = (value) => [...PERMISSIONS, ...(value || []).filter((p) => !KNOWN_PERMISSIONS.has(p)).map((p) => [p, p])];
 
 // Desktop: a select field. Phones: every permission as a chip, all in view.
 const PermissionField = ({ value, onChange, isMobile }) => (isMobile ? (
     <div role="group" aria-label="Permissions">
         <div className="mlabel">Permissions</div>
         <div className="mchips">
-            {PERMISSIONS.map(([id, label]) => {
+            {optionsFor(value).map(([id, label]) => {
                 const on = value.includes(id);
                 return (
                     <button key={id} type="button" className="mchip" aria-pressed={on} onClick={() => onChange(on ? value.filter((p) => p !== id) : [...value, id])}>
@@ -61,7 +66,7 @@ const PermissionField = ({ value, onChange, isMobile }) => (isMobile ? (
     <FormControl fullWidth size="small">
         <InputLabel>Permissions</InputLabel>
         <Select multiple value={value} onChange={(e) => onChange(e.target.value)} label="Permissions">
-            {PERMISSIONS.map(([id, label]) => <MenuItem key={id} value={id}>{label}</MenuItem>)}
+            {optionsFor(value).map(([id, label]) => <MenuItem key={id} value={id}>{label}</MenuItem>)}
         </Select>
     </FormControl>
 ));

@@ -91,7 +91,7 @@ const DOC_SECTIONS = [
     { id: 'quick-start',     label: 'Quick Start'         },
     { id: 'api-builder',     label: 'API Code Builder'    },
     { id: 'omp-setup',       label: 'omp setup'           },
-    { id: 'automation',      label: 'Automation'          },
+    { id: 'argus',           label: 'Argus'               },
     { id: 'web-search',      label: 'Web Search & Fetch'  },
     { id: 'sandbox-skills',  label: 'Sandbox Skills'      },
     { id: 'config-flags',    label: 'Configuration Flags' },
@@ -108,9 +108,9 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
         // api-permissions was folded into api-endpoints — redirect any
         // stale-localStorage users so they don't land on a missing section.
         if (saved === 'api-permissions') return 'api-endpoints';
-        // n8n was removed in favor of the first-party Automation engine —
-        // redirect stale-localStorage users to the new section.
-        if (saved === 'n8n') return 'automation';
+        // n8n, then the automation engine, were replaced by Argus (the
+        // background agent): send stale-localStorage users to its section.
+        if (saved === 'n8n' || saved === 'automation') return 'argus';
         // Pi (pi.dev) was replaced by omp (omp.sh).
         if (saved === 'pi-setup') return 'omp-setup';
         // Guard against a removed section id lingering in localStorage (e.g.
@@ -343,7 +343,7 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                     <Box className="doc__card" sx={{ mt: 2, p: 1.75, bgcolor: 'rgba(56, 189, 248, 0.06)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
                         <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.82rem', mb: 0.5 }}>It remembers and gets faster ✨</Typography>
                         <Typography variant="body2" sx={{ fontSize: '0.78rem', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-                            As you work (web <em>or</em> omp), the assistant keeps one living <strong style={{ color: 'var(--text-primary)' }}>core memory</strong> per kind of work — research, coding, security analysis, data analysis, documents, media, automations. Each finished task updates that theme&apos;s stats, proven approach and lessons, and from the second task on the model rewrites the theme&apos;s playbook. The next task of the same kind starts from it, so repeat work needs fewer tool calls. A plain question or greeting recalls nothing. Browse, pause, add your own guidance to, or reset a theme in the <strong style={{ color: 'var(--text-primary)' }}>Memory</strong> tab; turn it off with the <strong style={{ color: 'var(--text-primary)' }}>Core memory</strong> switch in the chat app&apos;s Settings. omp shares the same memory.
+                            As you work (web <em>or</em> omp), the assistant keeps one living <strong style={{ color: 'var(--text-primary)' }}>core memory</strong> per kind of work — research, coding, security analysis, data analysis, documents, media, scheduled work. Each finished task updates that theme&apos;s stats, proven approach and lessons, and from the second task on the model rewrites the theme&apos;s playbook. The next task of the same kind starts from it, so repeat work needs fewer tool calls. A plain question or greeting recalls nothing. Browse, pause, add your own guidance to, or reset a theme in the <strong style={{ color: 'var(--text-primary)' }}>Memory</strong> tab; turn it off with the <strong style={{ color: 'var(--text-primary)' }}>Core memory</strong> switch in the chat app&apos;s Settings. omp shares the same memory.
                         </Typography>
                     </Box>
 
@@ -568,37 +568,40 @@ function DocsPanel({ showSnackbar, fetchModels, fetchInstances, baseUrl, copyToC
                                         <MenuItem value="/api/agent-workspaces/inventory">GET /api/agent-workspaces/inventory - Workspace File Inventory</MenuItem>
                                         <MenuItem value="/api/agent-workspaces/:owner/:bucket">DELETE /api/agent-workspaces/:owner/:bucket - Delete Workspace</MenuItem>
                                         <MenuItem value="/api/agent-workspaces/clear">DELETE /api/agent-workspaces - Clear All Workspaces</MenuItem>
-                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Automation & Chips')}</MenuItem>
-                                        <MenuItem value="/api/automations">GET/POST /api/automations - List / Create Automation</MenuItem>
-                                        <MenuItem value="/api/automations/:id">GET /api/automations/:id - Get Automation</MenuItem>
-                                        <MenuItem value="/api/automations/:id/update">PUT /api/automations/:id - Update Automation</MenuItem>
-                                        <MenuItem value="/api/automations/:id/delete">DELETE /api/automations/:id - Delete Automation</MenuItem>
-                                        <MenuItem value="/api/automations/:id/enable">POST /api/automations/:id/enable - Enable / Disable</MenuItem>
-                                        <MenuItem value="/api/automations/:id/archive">POST /api/automations/:id/archive - Archive / Unarchive</MenuItem>
-                                        <MenuItem value="/api/automations/:id/run">POST /api/automations/:id/run - Run (SSE live frames)</MenuItem>
-                                        <MenuItem value="/api/automations/:id/run-sync">POST /api/automations/:id/run-sync - Run (final JSON)</MenuItem>
-                                        <MenuItem value="/api/automations/build">POST /api/automations/build - Build from Prompt (LLM)</MenuItem>
-                                        <MenuItem value="/api/automations/:id/edit">POST /api/automations/:id/edit - Edit with LLM (preview + diff)</MenuItem>
-                                        <MenuItem value="/api/automations/:id/test">POST /api/automations/:id/test - Test-Run + Self-Repair</MenuItem>
-                                        <MenuItem value="/api/automations/:id/runs">GET /api/automations/:id/runs - Run History</MenuItem>
-                                        <MenuItem value="/api/automations/:id/runs/delete">DELETE /api/automations/:id/runs - Clear Run History</MenuItem>
-                                        <MenuItem value="/api/automations/:id/webhook-token">POST /api/automations/:id/webhook-token - Mint Webhook Token</MenuItem>
-                                        <MenuItem value="/api/automations/webhook/:token">POST /api/automations/webhook/:token - Public Webhook Trigger</MenuItem>
-                                        <MenuItem value="/api/automations/events">GET /api/automations/events - Live Run Frames (SSE)</MenuItem>
-                                        <MenuItem value="/api/automations/runs/:runId">GET /api/automations/runs/:runId - One Run + Node Outputs</MenuItem>
-                                        <MenuItem value="/api/automations/runs/:runId/stop">POST /api/automations/runs/:runId/stop - Stop a Live Run</MenuItem>
-                                        <MenuItem value="/api/automations/runs/:runId/artifacts/:name">GET /api/automations/runs/:runId/artifacts/:name - Download Run Artifact</MenuItem>
-                                        <MenuItem value="/api/node-types">GET/POST /api/node-types - List / Create Node Types</MenuItem>
-                                        <MenuItem value="/api/node-types/builtin">GET /api/node-types/builtin - Built-in Palette</MenuItem>
-                                        <MenuItem value="/api/node-types/:id">GET /api/node-types/:id - Get Node Type</MenuItem>
-                                        <MenuItem value="/api/node-types/:id/update">PUT /api/node-types/:id - Update Node Type</MenuItem>
-                                        <MenuItem value="/api/node-types/:id/delete">DELETE /api/node-types/:id - Delete Node Type</MenuItem>
-                                        <MenuItem value="/api/node-types/build">POST /api/node-types/build - LLM-Drafted Node Type</MenuItem>
-                                        <MenuItem value="/api/chips">GET/POST /api/chips - List / Create Chips</MenuItem>
-                                        <MenuItem value="/api/chips/kinds">GET /api/chips/kinds - Valid Chip Kinds</MenuItem>
-                                        <MenuItem value="/api/chips/:id/update">PUT /api/chips/:id - Update Chip</MenuItem>
-                                        <MenuItem value="/api/chips/:id/delete">DELETE /api/chips/:id - Delete Chip</MenuItem>
-                                        <MenuItem value="/api/chips/build">POST /api/chips/build - LLM-Drafted Chip</MenuItem>
+                                        <MenuItem disabled className="doc__group" sx={{ fontWeight: 600, opacity: 1 }}>{group('Argus (Background Agent)')}</MenuItem>
+                                        <MenuItem value="/api/argus">GET /api/argus - Snapshot (Tasks, Rules, Schedules, Log)</MenuItem>
+                                        <MenuItem value="/api/argus/summary">GET /api/argus/summary - Counts (Approvals, Running, Waiting, Stuck)</MenuItem>
+                                        <MenuItem value="/api/argus/events">GET /api/argus/events - Live Events (SSE)</MenuItem>
+                                        <MenuItem value="/api/argus/jobs">POST /api/argus/jobs - Create Task (and Follow It)</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id">GET /api/argus/jobs/:id - Get Task with Step Results</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/approve">POST /api/argus/jobs/:id/approve - Approve Waiting Step</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/decline">POST /api/argus/jobs/:id/decline - Decline Waiting Step</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/pause">POST /api/argus/jobs/:id/pause - Pause Task</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/resume">POST /api/argus/jobs/:id/resume - Resume / Start Task</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/retry">POST /api/argus/jobs/:id/retry - Retry Failed Step / Keep Going</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/skip">POST /api/argus/jobs/:id/skip - Skip Failed Step / Accept As It Is</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/persist">POST /api/argus/jobs/:id/persist - Persistent Mode On / Off</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/delete">DELETE /api/argus/jobs/:id - End / Remove Task</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/clear">DELETE /api/argus/jobs?done=1 - Clear Finished Tasks</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/steps">POST /api/argus/jobs/:id/steps - Add Step</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/steps/:i">DELETE /api/argus/jobs/:id/steps/:i - Remove Step</MenuItem>
+                                        <MenuItem value="/api/argus/jobs/:id/steps/:i/hold">POST /api/argus/jobs/:id/steps/:i/hold - Ask Before One Step</MenuItem>
+                                        <MenuItem value="/api/argus/rules">PUT /api/argus/rules - Set Permissions (do / tell / ask)</MenuItem>
+                                        <MenuItem value="/api/argus/access/:id">PUT /api/argus/access/:id - Set Connection</MenuItem>
+                                        <MenuItem value="/api/argus/access/:id/test">POST /api/argus/access/:id/test - Test Telegram / Slack</MenuItem>
+                                        <MenuItem value="/api/argus/schedules">POST /api/argus/schedules - Create Schedule</MenuItem>
+                                        <MenuItem value="/api/argus/schedules/:id">PUT /api/argus/schedules/:id - Update / Pause Schedule</MenuItem>
+                                        <MenuItem value="/api/argus/schedules/:id/delete">DELETE /api/argus/schedules/:id - Delete Schedule</MenuItem>
+                                        <MenuItem value="/api/argus/schedules/:id/run">POST /api/argus/schedules/:id/run - Run Schedule Now</MenuItem>
+                                        <MenuItem value="/api/argus/prefs">PUT /api/argus/prefs - Preferences</MenuItem>
+                                        <MenuItem value="/api/argus/chat">POST /api/argus/chat - Send a Task or Question to Argus</MenuItem>
+                                        <MenuItem value="/api/argus/chat/stop">POST /api/argus/chat/stop - Stop Reply</MenuItem>
+                                        <MenuItem value="/api/argus/chat/clear">DELETE /api/argus/chat - Clear the Exchange with Argus</MenuItem>
+                                        <MenuItem value="/api/argus/plans/:msgId/start">POST /api/argus/plans/:msgId/start - Start Plan</MenuItem>
+                                        <MenuItem value="/api/argus/plans/:msgId/discard">POST /api/argus/plans/:msgId/discard - Discard Plan</MenuItem>
+                                        <MenuItem value="/api/argus/send">POST /api/argus/send - Send a Chat to Argus</MenuItem>
+                                        <MenuItem value="/api/argus/chats">GET /api/argus/chats - Saved Chats Picker</MenuItem>
+                                        <MenuItem value="/api/argus/erase">DELETE /api/argus - Erase All Argus Data</MenuItem>
                                     </Select>
                                 </FormControl>
                             </Grid>
@@ -897,16 +900,16 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
 
             )}
 
-            {/* Automation */}
-            {activeDocSection === 'automation' && (
+            {/* Argus */}
+            {activeDocSection === 'argus' && (
 
             <Box className="doc" sx={docSectionSx}>
 
                 <Box className="doc__head" sx={docSectionHeaderSx}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                         <Box>
-                            <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Automation</Typography>
-                            <Typography variant="caption" sx={{ color: 'var(--text-secondary)' }}>First-party visual workflow engine — built into the chat app, no external service</Typography>
+                            <Typography sx={{ fontWeight: 600, fontSize: '0.95rem' }}>Argus (background agent)</Typography>
+                            <Typography variant="caption" sx={{ color: 'var(--text-secondary)' }}>Plans a task into steps, runs them with tools, and asks before the actions you want to approve</Typography>
                         </Box>
                     </Box>
                 </Box>
@@ -920,143 +923,174 @@ ${baseUrl}/api/omp/extension/README.md`}</span>
                             <Typography className="doc__title" sx={{ fontSize: '0.85rem', fontWeight: 600 }}>Built in — no separate service</Typography>
                         </Box>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                            Open <strong style={{ color: 'var(--text-primary)' }}>Automations</strong> (below <strong style={{ color: 'var(--text-primary)' }}>New chat</strong> in the chat sidebar) to drag-and-drop a workflow on a visual canvas. Workflows run <strong style={{ color: 'var(--text-primary)' }}>manually</strong>, on a <strong style={{ color: 'var(--text-primary)' }}>schedule</strong>, by inbound <strong style={{ color: 'var(--text-primary)' }}>webhook</strong>, on a system <strong style={{ color: 'var(--text-primary)' }}>event</strong>, or when a <strong style={{ color: 'var(--text-primary)' }}>Telegram / Slack</strong> message arrives. Everything runs in-process and reuses this server&apos;s auth, models, and skill catalog.
+                            Open <strong style={{ color: 'var(--text-primary)' }}>Argus</strong> from the sidebar of the chat app. On its <strong style={{ color: 'var(--text-primary)' }}>Tasks</strong> screen, describe a task in plain words in the box. Argus answers with a plan card of a few steps: <strong style={{ color: 'var(--text-primary)' }}>Start task</strong> runs it, <strong style={{ color: 'var(--text-primary)' }}>Discard</strong> drops it. Running and finished tasks are listed below the box. Argus runs each step as a full agent turn with the chat&apos;s tools (web, browser, files, code), and stops to ask where your <strong style={{ color: 'var(--text-primary)' }}>permissions</strong> say so. Tasks keep running after you close the page, can repeat on a <strong style={{ color: 'var(--text-primary)' }}>schedule</strong>, and can be handed over from a normal chat. An answer that is not a plan, and the result of a finished task, have a <strong style={{ color: 'var(--text-primary)' }}>Continue in chat</strong> button: it creates a new conversation that starts with that result. Argus replaced the automation engine; saved automations are carried over as paused schedules.
                         </Typography>
                     </Box>
 
-                    {/* Palette groups */}
+                    {/* Tasks, steps, approvals */}
                     <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Node palette</Typography>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Tasks, steps and approvals</Typography>
+                        <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 1 }}>
+                            A task is a goal plus 1 to 10 steps. Each step is one agent turn (25 minutes at most) in the task&apos;s own sandbox folder; its result, tool calls and files are kept on the task. Before a step that needs approval, the task stops with status <code>you</code> until you approve or decline it. You can add a step, remove one that has not started, or put an approval on a single step. The server runs two steps at the same time; further tasks wait their turn. The API calls a task a job: the routes are <code>/api/argus/jobs…</code> and the JSON fields are <code>job</code>, <code>jobs</code>, <code>jobId</code> and <code>lastJobId</code>.
+                        </Typography>
                         <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
                             <TableBody>
                                 <TableRow>
-                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 130, whiteSpace: 'nowrap', verticalAlign: 'top' }}>Triggers</TableCell>
-                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Manual / Run now, Schedule, Inbound Webhook, On Event, Loop</TableCell>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 70, whiteSpace: 'nowrap', verticalAlign: 'top' }}>plan</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Not started. Created with <code>start: false</code>; <code>resume</code> starts it.</TableCell>
                                 </TableRow>
                                 <TableRow>
-                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>Tools</TableCell>
-                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Model / LLM call, Web Search, Fetch URL, Crawl Pages, HTTP Request, Parse JSON, Parse RSS / Atom Feed, Render HTML, Export File, SQLite Query, Render Chart, Plot Chart (PNG), Fetch Time Series, Create PDF, HTML to PDF, Create File, Script Block (Python), Run Tool / Skill, Track Changes, Database: Store, Database: Query</TableCell>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>work</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>In progress. A step is running.</TableCell>
                                 </TableRow>
                                 <TableRow>
-                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>Connectors</TableCell>
-                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Telegram (on new message · send · get recent messages), Slack (on new message · send), Send File. Telegram and Slack auto-detect an upstream artifact and send it as a document.</TableCell>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>you</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Needs approval. The job object carries <code>approval</code> with the question and the facts; <code>approve</code> goes on, <code>decline</code> blocks the task.</TableCell>
                                 </TableRow>
                                 <TableRow>
-                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>Logic Gates</TableCell>
-                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>If / Else, Switch, Filter, Merge (branching — only these carry branch handles), plus the Delay / Wait and Set Variable utilities, which are not gates.</TableCell>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>wait</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Waiting for a free model or for another task to finish its step. Also set after a server restart; the step starts again by itself.</TableCell>
+                                </TableRow>
+                                <TableRow>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>stuck</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Blocked. A step failed or you declined it: <code>retry</code> runs it again, <code>skip</code> goes on with the next step. A persistent task that used up its rounds is also blocked: <code>retry</code> keeps going, <code>skip</code> accepts the work as it is.</TableCell>
+                                </TableRow>
+                                <TableRow>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>done</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Done. <code>result</code> holds the answer as markdown and <code>artifacts</code> the files with a download <code>url</code>.</TableCell>
+                                </TableRow>
+                                <TableRow>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>off</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Paused by you. <code>resume</code> continues where it stopped.</TableCell>
                                 </TableRow>
                             </TableBody>
                         </Table>
                     </Box>
 
-                    {/* Database nodes */}
+                    {/* Persistent mode */}
                     <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Database nodes — change tracking across runs</Typography>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Persistent mode</Typography>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 1 }}>
-                            <strong style={{ color: 'var(--text-primary)' }}>Database: Store</strong> keeps a persistent per-workflow SQLite collection. Set a <strong style={{ color: 'var(--text-primary)' }}>Unique key</strong> field — with optional <em>ignore words</em>, <em>normalize</em>, and a comma-separated fallback like <code>link,post_title</code> — and the node deduplicates against everything it has already seen, emitting only the newly-seen records as <code>.new</code>. That makes it trivial to diff a feed run-over-run and act only on what changed.
+                            A task in persistent mode does not end with the plan&apos;s last step. Argus adds a step &quot;Check the work against what was asked&quot; and tests the real result with its tools: it runs the script, builds the project, opens the page. When the check finds anything missing or broken, Argus adds a step &quot;Fix what the check found&quot; and checks again, round after round, until a check passes. It is meant for building things: a website, a game, a script.
                         </Typography>
-                        <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                            <strong style={{ color: 'var(--text-primary)' }}>Database: Query</strong> reads rows back — recent-first, or a raw <code>SELECT</code> a model can generate — to feed a model, a Telegram message, or a file.
-                        </Typography>
-                    </Box>
-
-                    {/* Wiring nodes together */}
-                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Wiring nodes together</Typography>
                         <Box component="ul" sx={{ m: 0, pl: 2.5, '& li': { fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 0.75 } }}>
-                            <li>Reference upstream data with <code>{'{{nodes.<id>.field}}'}</code> tags. The config panel lists clickable tags from every upstream step — with the expected fields shown before a run, so you can wire a flow without executing it first.</li>
-                            <li><strong style={{ color: 'var(--text-primary)' }}>Logic gates</strong> support text operators: <code>equals</code>, <code>contains</code>, <code>starts with</code> / <code>ends with</code>, <code>regex</code>, <code>&gt;</code>, <code>&lt;</code>, <code>is-empty</code>, and more. Leave the &quot;Value to check&quot; blank and it defaults to the previous node&apos;s output.</li>
-                            <li>Independent nodes at the same depth — model calls included — run <strong style={{ color: 'var(--text-primary)' }}>in parallel</strong> (up to 8 at once; Database: Store and Track Changes steps take turns). Fan out, then <code>Merge</code> back together.</li>
-                            <li>Node settings use <strong style={{ color: 'var(--text-primary)' }}>chips</strong>, not raw <code>{'{{}}'}</code> or dropdowns — pick a chip and it compiles to fields on the node; LLM-drafted custom chips come from <code>POST /api/chips/build</code>.</li>
-                            <li>Each node has a <strong style={{ color: 'var(--text-primary)' }}>power toggle</strong> to disable it from running without removing it from the graph.</li>
-                            <li>Author inline Python with a <strong style={{ color: 'var(--text-primary)' }}>Script Block</strong> node, and fetch JS-heavy or bot-protected pages with <strong style={{ color: 'var(--text-primary)' }}>Fetch URL</strong> — it cascades from a fast HTTP get to a stealth fetcher to a full browser on its own.</li>
-                            <li>A webhook run&apos;s input is <code>{'{ body, query, receivedAt }'}</code> — reference fields as <code>{'{{input.body.<field>}}'}</code>.</li>
-                            <li><strong style={{ color: 'var(--text-primary)' }}>Loop / Map</strong> runs a step over up to 50 items at 1–8 concurrency.</li>
-                            <li><strong style={{ color: 'var(--text-primary)' }}>Track Changes</strong> snapshots one source per key and reports a readable diff; volatile tokens (session ids, timestamps) are ignored, and a page with no usable content fails the step instead of being stored.</li>
-                            <li>A failed fetch — or a page that returned no real content — <strong style={{ color: 'var(--text-primary)' }}>fails its node</strong> instead of flowing downstream as data, so a monitor never alerts on an error page.</li>
-                            <li>Exception: a source that fails while feeding only <strong style={{ color: 'var(--text-primary)' }}>Merge</strong> steps is skipped and the run goes on with the other sources (the run&apos;s health check names it); if every source of a Merge fails, the run fails.</li>
-                            <li>Every run (scheduled ones included) gets a <strong style={{ color: 'var(--text-primary)' }}>health check</strong>: empty results are flagged, and delivery steps a gate skipped are reported as UNVERIFIED. Build / edit also runs a static validator that auto-repairs common wiring mistakes before saving.</li>
+                            <li><strong style={{ color: 'var(--text-primary)' }}>Limit</strong>: after 8 rounds (env <code>ARGUS_PERSIST_ROUNDS</code>) the task stops as blocked and says what is still open. <strong style={{ color: 'var(--text-primary)' }}>Keep going</strong> (the <code>retry</code> route) gives it another 8 rounds; <strong style={{ color: 'var(--text-primary)' }}>Accept as it is</strong> (the <code>skip</code> route) finishes the task as it stands.</li>
+                            <li><strong style={{ color: 'var(--text-primary)' }}>Switching it on</strong>: the <strong style={{ color: 'var(--text-primary)' }}>Persistent</strong> switch under the task box and on a plan card, the switch on a running task&apos;s page, or saying it in words (&quot;keep going until it works&quot;, &quot;until it is done&quot;).</li>
+                            <li><strong style={{ color: 'var(--text-primary)' }}>API</strong>: <code>persist: true</code> in the body of <code>POST /api/argus/chat</code> and <code>POST /api/argus/jobs</code>, <code>{'{ persist: true|false }'}</code> in the body of <code>POST /api/argus/plans/:msgId/start</code>, and <code>POST /api/argus/jobs/:id/persist</code> with <code>{'{ on: true|false }'}</code>, which returns <code>{'{ job }'}</code>.</li>
+                            <li><strong style={{ color: 'var(--text-primary)' }}>In the data</strong>: a job object carries <code>{'persist: { on, round, max, done }'}</code>. The steps Argus added carry <code>check: true</code> or <code>fix: true</code>; a fix step also has <code>detail</code>, the list of what the check found.</li>
                         </Box>
                     </Box>
 
-                    {/* Example flow */}
-                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
-                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Example — change-monitor flow</Typography>
-                        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 0.5, mb: 1 }}>
-                            <Chip label="Schedule" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                            <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
-                            <Chip label="HTTP Request (API)" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                            <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
-                            <Chip label="Parse JSON" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                            <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
-                            <Chip label="Database: Store (key)" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'rgba(34,197,94,0.15)', color: 'var(--success)', border: '1px solid rgba(34,197,94,0.25)' }} />
-                            <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
-                            <Chip label="If/Else (new is not empty)" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'rgba(251,191,36,0.15)', color: 'var(--warning)', border: '1px solid rgba(251,191,36,0.25)' }} />
-                            <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
-                            <Chip label="Model" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                            <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>→</Typography>
-                            <Chip label="Telegram" size="small" sx={{ height: 22, fontSize: '0.68rem', bgcolor: 'rgba(59,130,246,0.15)', color: 'var(--accent-secondary)', border: '1px solid rgba(59,130,246,0.25)' }} />
+                    {/* Permissions */}
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Permissions</Typography>
+                        <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 1 }}>
+                            Every step has a kind, and each kind has one rule: <code>do</code> (allow), <code>tell</code> (allow and notify) or <code>ask</code> (ask first). A step whose kind is set to <code>ask</code> waits for your approval. Inside a step, tools of a kind that still needs approval are not offered; if the task cannot be finished without one, Argus adds it as its own step and asks.
+                        </Typography>
+                        <Table size="small" className="doc__table" sx={{ ...compactTableSx, '& .MuiTableCell-root': { py: 0.5, px: 1, fontSize: '0.72rem' } }}>
+                            <TableBody>
+                                <TableRow>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', width: 70, whiteSpace: 'nowrap', verticalAlign: 'top' }}>look</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Look things up: search the web, read pages, files and your chats. Default <code>do</code>.</TableCell>
+                                </TableRow>
+                                <TableRow>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>draft</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Write files and reports: documents, charts and pictures in its own workspace. Default <code>do</code>.</TableCell>
+                                </TableRow>
+                                <TableRow>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>code</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Run code: scripts and builds inside the sandbox. Default <code>tell</code>.</TableCell>
+                                </TableRow>
+                                <TableRow>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>act</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Act on websites: fill in forms, click and download through a real browser. Default <code>ask</code>.</TableCell>
+                                </TableRow>
+                                <TableRow>
+                                    <TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', verticalAlign: 'top' }}>msg</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Send messages: messages, uploads and requests that change something outside this server. Default <code>ask</code>.</TableCell>
+                                </TableRow>
+                            </TableBody>
+                        </Table>
+                    </Box>
+
+                    {/* Connections, schedules, notifications, activity */}
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Connections, schedules and activity</Typography>
+                        <Box component="ul" sx={{ m: 0, pl: 2.5, '& li': { fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 0.75 } }}>
+                            <li><strong style={{ color: 'var(--text-primary)' }}>Connections</strong> set what Argus can reach at all: your saved chats (off / read only), the web (off / read only / read and act), files and code (off / files only / files and code), Telegram and Slack (off / on). A connection that is off wins over any permission.</li>
+                            <li><strong style={{ color: 'var(--text-primary)' }}>Telegram</strong> (bot token and chat ID) receives results and approval requests with Approve and Decline buttons. <strong style={{ color: 'var(--text-primary)' }}>Slack</strong> (incoming webhook) receives results and approval requests as text; you answer those in Argus. Both have a test button; the secrets are stored encrypted and never returned by the API.</li>
+                            <li><strong style={{ color: 'var(--text-primary)' }}>Schedules</strong> run a task at a time of day on chosen weekdays, or every N minutes (5 to 1440). A schedule can be switched off without deleting it, run by hand, and set to run without asking. Its runs share one folder, so a run can compare with the one before; a run that finds nothing new sends no message. The last 12 runs of a schedule are kept.</li>
+                            <li><strong style={{ color: 'var(--text-primary)' }}>Notifications</strong>: choose whether Argus messages you for approvals only, also for results, or for every step, and set quiet hours. Messages held back during quiet hours go out when they end.</li>
+                            <li>The <strong style={{ color: 'var(--text-primary)' }}>activity log</strong> lists what Argus did and who decided: you, automatic, or automatic with a notification.</li>
                         </Box>
+                    </Box>
+
+                    {/* From a chat */}
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--accent-muted)', borderRadius: 2, border: '1px solid var(--accent-muted)' }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Send this to Argus, from a chat</Typography>
                         <Typography sx={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                            Poll an API on a schedule, parse it, store records under a unique key so only newly-seen items pass, then summarize the changes with a model and push the result to Telegram.
+                            In a normal chat, write &quot;send this to Argus&quot; (or &quot;hand it to Argus&quot;, &quot;Argus, do …&quot;), or use <strong style={{ color: 'var(--text-primary)' }}>Send to Argus</strong> on a message. Argus reads the conversation, plans the task and starts it; the chat shows a live card with the steps, the status, Approve and Decline buttons, and a link that opens the task in Argus. A request with a time in it (&quot;every weekday at 8&quot;) becomes a schedule. The chat model can also hand work over on its own through the <code>send_to_argus</code> tool. Inside Argus the model has the tools <code>chats</code>, <code>plan_job</code>, <code>job_result</code>, <code>notify_user</code> and <code>add_step</code>.
                         </Typography>
                     </Box>
 
-                    {/* Run via API */}
+                    {/* Where data lives */}
+                    <Box className="doc__card" sx={{ mb: 2, p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Where the data lives</Typography>
+                        <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                            Per account, under <code>/models/.modelserver/argus/&lt;account&gt;/</code>: <code>state.json</code> holds the permissions, connections, schedules, preferences, the exchange with Argus and the activity log; <code>jobs/&lt;id&gt;.json</code> holds one task with every step&apos;s result. Files a task writes are in its own sandbox workspace folder, which is removed with the task; the runs of a schedule share one folder, removed with the schedule&apos;s last run. <code>DELETE /api/argus</code> erases everything Argus holds for the account.
+                        </Typography>
+                    </Box>
+
+                    {/* API */}
                     <Box className="doc__card" sx={{ p: 1.5, bgcolor: 'var(--bg-tertiary)', borderRadius: 2 }}>
-                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Run via the API</Typography>
+                        <Typography className="doc__title" sx={{ fontWeight: 600, fontSize: '0.85rem', mb: 1, color: 'var(--accent-primary)' }}>Use it from the API</Typography>
                         <Typography sx={{ fontSize: '0.8rem', color: 'var(--text-secondary)', mb: 1 }}>
-                            Workflows are scriptable too — trigger one and get the final JSON back synchronously, or manage them via CRUD (requires the <code>automation</code> permission):
+                            Authentication is the same as for the other <code>/api</code> routes: a session cookie, an API key + secret, or a Bearer key. There is no separate Argus permission; a key works on the data of the account that owns it. Errors come back as <code>{'{ error: "plain sentence" }'}</code>. The <strong style={{ color: 'var(--text-primary)' }}>API Code Builder</strong> has a runnable example for every route.
                         </Typography>
                         <Box className="doc__code" sx={{ bgcolor: 'rgba(0,0,0,0.4)', p: 1.5, borderRadius: 1, fontFamily: 'monospace', fontSize: '0.72rem', whiteSpace: 'pre-wrap' }}>
-                            <span>{`# Run a workflow
-POST ${baseUrl}/api/automations/:id/run        # SSE live frames (node spinners, edges)
-POST ${baseUrl}/api/automations/:id/run-sync   # final JSON only (no streaming)
+                            <span>{`# State
+GET    ${baseUrl}/api/argus                      # everything: jobs, rules, access, schedules, log, prefs, chat, usage
+GET    ${baseUrl}/api/argus/summary              # { approvals, running, waiting, stuck }
+GET    ${baseUrl}/api/argus/events               # SSE: sync, job, notice, chat_* frames
 
-# CRUD
-GET    ${baseUrl}/api/automations          # list
-POST   ${baseUrl}/api/automations          # create  { name, nodes, edges }
-GET    ${baseUrl}/api/automations/:id      # fetch
-PUT    ${baseUrl}/api/automations/:id      # update
-DELETE ${baseUrl}/api/automations/:id      # delete
+# Tasks (the API calls a task a job)
+POST   ${baseUrl}/api/argus/jobs                 # { goal, conversationId?, plan?: { title, steps: [{ t, k }] }, start?, persist? } -> { job }
+GET    ${baseUrl}/api/argus/jobs/:id             # the full task with step results and files
+POST   ${baseUrl}/api/argus/jobs/:id/approve     # also: decline, pause, resume, retry, skip
+POST   ${baseUrl}/api/argus/jobs/:id/persist     # { on }  persistent mode on or off -> { job }
+DELETE ${baseUrl}/api/argus/jobs/:id             # end a running task / remove a finished one
+DELETE ${baseUrl}/api/argus/jobs?done=1          # clear finished tasks -> { removed }
+POST   ${baseUrl}/api/argus/jobs/:id/steps       # { text }  add a step
+DELETE ${baseUrl}/api/argus/jobs/:id/steps/:i    # remove a step that has not started
+POST   ${baseUrl}/api/argus/jobs/:id/steps/:i/hold  # { hold }  ask (or stop asking) before one step
 
-# Build / edit / test with an LLM
-POST   ${baseUrl}/api/automations/build       # { prompt, test? }  draft a workflow from a prompt
-POST   ${baseUrl}/api/automations/:id/edit    # { prompt, base?, test? }  -> { proposed, diff, changelog, notes, noChange } (preview, does not save)
-POST   ${baseUrl}/api/automations/:id/test    # test-run + self-repair; saves the repaired graph unless { apply: false }
+# Permissions and connections
+PUT    ${baseUrl}/api/argus/rules                # { look?, draft?, code?, act?, msg? }  each do | tell | ask
+PUT    ${baseUrl}/api/argus/access/:id           # id: chats | web | files | telegram | slack   { mode?, fields? }
+POST   ${baseUrl}/api/argus/access/:id/test      # telegram, slack -> { ok, message }
 
-# Lifecycle
-POST   ${baseUrl}/api/automations/:id/enable  # { enabled } enable/disable
-POST   ${baseUrl}/api/automations/:id/archive # archive/unarchive
+# Schedules
+POST   ${baseUrl}/api/argus/schedules            # { text, time: "HH:MM", days?: [0..6], every?: minutes, auto? }
+PUT    ${baseUrl}/api/argus/schedules/:id        # { text?, time?, days?, every?, on?, auto? }
+DELETE ${baseUrl}/api/argus/schedules/:id
+POST   ${baseUrl}/api/argus/schedules/:id/run    # run it now -> { job }
 
-# Run history
-GET    ${baseUrl}/api/automations/:id/runs    # list past runs (DELETE clears)
-GET    ${baseUrl}/api/automations/runs/:runId # one run, with per-node outputs
-POST   ${baseUrl}/api/automations/runs/:runId/stop  # abort a live run
-GET    ${baseUrl}/api/automations/runs/:runId/artifacts/:name  # download a file the run produced
-GET    ${baseUrl}/api/automations/events      # per-user SSE stream of live run frames
+# Preferences
+PUT    ${baseUrl}/api/argus/prefs                # { name?, voice?, ping?, quietFrom?, quietTo?, model?, effort?, skin? }
 
-# Public webhook trigger (unauthenticated, token-gated, runs as the owner)
-POST   ${baseUrl}/api/automations/:id/webhook-token  # mint/rotate the token (authed)
-POST   ${baseUrl}/api/automations/webhook        # token in X-Webhook-Token header
-POST   ${baseUrl}/api/automations/webhook/:token # fallback for senders without custom headers
+# The Tasks screen
+POST   ${baseUrl}/api/argus/chat                 # { text, conversationId?, persist? }  send a task or a question -> 202; the reply (a plan or an answer) arrives over SSE (409 while one runs)
+POST   ${baseUrl}/api/argus/chat/stop            # stop the reply
+DELETE ${baseUrl}/api/argus/chat                 # clear the exchange with Argus
+POST   ${baseUrl}/api/argus/plans/:msgId/start   # { persist? }  start a plan -> { job, schedule? }
+POST   ${baseUrl}/api/argus/plans/:msgId/discard # discard a plan
 
-# Chips — custom node-setting building blocks (require auth)
-GET    ${baseUrl}/api/chips                 # list
-POST   ${baseUrl}/api/chips                 # create
-PUT    ${baseUrl}/api/chips/:id             # update
-DELETE ${baseUrl}/api/chips/:id             # delete
-GET    ${baseUrl}/api/chips/kinds           # valid chip kinds
-POST   ${baseUrl}/api/chips/build           # LLM-drafted chip from a prompt
+# From a normal chat
+POST   ${baseUrl}/api/argus/send                 # { conversationId, text?, messageId? } -> { job, argusSpec }
+GET    ${baseUrl}/api/argus/chats?q=             # saved chats to attach to a task
 
-# Node-types — custom palette building blocks (require auth)
-GET    ${baseUrl}/api/node-types            # list
-POST   ${baseUrl}/api/node-types            # create
-GET    ${baseUrl}/api/node-types/:id        # fetch
-PUT    ${baseUrl}/api/node-types/:id        # update
-DELETE ${baseUrl}/api/node-types/:id        # delete
-POST   ${baseUrl}/api/node-types/build      # LLM-drafted node type from a prompt
-GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
+# Everything
+DELETE ${baseUrl}/api/argus                      # erase all Argus data of this account`}</span>
                         </Box>
                     </Box>
 
@@ -1093,7 +1127,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                             The chat model invokes a single <code>web</code> tool as an OpenAI-style function call when a query warrants it — pass a <code>query</code> to search, a <code>url</code> / <code>urls</code> (up to 3) to read pages, or both (<code>read: N</code> auto-fetches the top N search results inline). A <code>mode</code> argument (<code>auto</code> / <code>search</code> / <code>read</code> / <code>stealth</code> / <code>browser</code> / <code>interact</code> / <code>crawl</code>) and a <code>want</code> argument (<code>text</code> / <code>images</code> / <code>links</code>) pick the engine; <code>auto</code> escalates only as far as a page requires. Each call streams in as a chip showing the arguments and result. There is no globe / link button to enable; the model decides per turn.
                         </Typography>
                         <Typography sx={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                            The legacy <code>web_search</code> / <code>fetch_url</code> / <code>scrapling_fetch</code> / <code>playwright_fetch</code> / <code>playwright_interact</code> / <code>crawl_pages</code> tools still exist as the internal engines <code>web</code> routes to (and automations can still call them by name) — they are just no longer offered to the chat model as separate tools.
+                            The legacy <code>web_search</code> / <code>fetch_url</code> / <code>scrapling_fetch</code> / <code>playwright_fetch</code> / <code>playwright_interact</code> / <code>crawl_pages</code> tools still exist as the internal engines <code>web</code> routes to — they are just no longer offered to the chat model as separate tools.
                         </Typography>
                     </Box>
 
@@ -1254,7 +1288,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>fetch_timeseries</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Pulls a price/quote time series from Yahoo Finance (no key) for charting and analysis.</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>dns_lookup / virustotal_lookup</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>DNS record resolution and VirusTotal reputation lookup for security / OSINT questions.</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>extract_archive</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Extract any archive or compressed file — zip, 7z, rar, cab / msi, every tar variant, gz / bz2 / xz / zst / lz4 / …, deb / rpm, iso / dmg / wim, self-extracting exe — detected from the file bytes; multi-volume sets and a <code>password</code> are supported. Output lands in the conversation workspace for <code>read_file</code> / <code>grep_code</code> / <code>scan_source_files</code>.</TableCell></TableRow>
-                                        <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>build_automation</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Builds a real saved workflow in the Automation engine from a plain-English ask ("check this site every morning and Telegram me a summary") — the same builder <code>POST /api/automations/build</code> uses. Requires the <code>automation</code> permission.</TableCell></TableRow>
+                                        <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>send_to_argus</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Hands the work of this chat to Argus, the background agent: it plans a task (or a schedule, for &quot;check this site every morning and message me a summary&quot;) and the chat shows a live card with the steps and Approve / Decline buttons. Writing &quot;send this to Argus&quot; does the same.</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>search_string</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Search a string or regex in fetched text or a file and return only the matching lines with context — far cheaper than re-reading a page body after <code>web</code> / <code>fetch_url</code>.</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>query_document</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Semantic search over a large uploaded document (TF-IDF ranked chunks with line ranges to cite). Use before reading a big file end to end.</TableCell></TableRow>
                                         <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)', whiteSpace: 'nowrap' }}>read_document_chunk</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Read one or more chunks of an indexed document by index — the follow-up to <code>query_document</code>, or to walk a document linearly.</TableCell></TableRow>
@@ -1326,7 +1360,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                 </TableRow>
                                 <TableRow>
                                     <TableCell sx={{ fontFamily: 'monospace', color: 'var(--success)', whiteSpace: 'nowrap' }}>create_pdf</TableCell>
-                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Render a PDF from a strict markdown subset (headings, GFM tables, bullet/numbered lists). Params: <code>filename</code>, optional <code>title</code>, and <strong>either</strong> <code>content</code> (markdown body inline) <strong>or</strong> <code>contentFile</code> (path to a <code>/workspace</code> markdown file — use this for long documents to bypass the tool-arg token cap). Artifacts are staged to <code>/workspace/artifacts/</code> automatically and surface as a download chip — do not call <code>make_downloadable</code> afterwards.</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}>Render a PDF from a strict markdown subset (headings, GFM tables, bullet/numbered lists). Params: <code>filename</code>, optional <code>title</code>, and <strong>either</strong> <code>content</code> (markdown body inline) <strong>or</strong> <code>contentFile</code> (path to a <code>/workspace</code> markdown file — use this for long documents to bypass the tool-arg token cap). Artifacts are staged to <code>/workspace/artifacts/</code> automatically and surface as a download chip — do not call <code>make_downloadable</code> afterward.</TableCell>
                                 </TableRow>
                                 <TableRow>
                                     <TableCell sx={{ fontFamily: 'monospace', color: 'var(--success)', whiteSpace: 'nowrap' }}>create_docx</TableCell>
@@ -1374,7 +1408,7 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                 </TableRow>
                                 <TableRow>
                                     <TableCell sx={{ fontFamily: 'monospace', color: 'var(--success)', whiteSpace: 'nowrap' }}>data</TableCell>
-                                    <TableCell sx={{ color: 'var(--text-secondary)' }}><code>csv_describe</code>, <code>spreadsheet_query</code> (DuckDB SQL over workspace CSV / XLSX), <code>workspace_db</code> (the automation engine&apos;s per-workflow SQLite) and <code>track_changes</code> (snapshot + diff for monitors).</TableCell>
+                                    <TableCell sx={{ color: 'var(--text-secondary)' }}><code>csv_describe</code>, <code>spreadsheet_query</code> (DuckDB SQL over workspace CSV / XLSX), <code>workspace_db</code> (a SQLite collection in the workspace that de-duplicates records by key) and <code>track_changes</code> (snapshot + diff for monitors).</TableCell>
                                 </TableRow>
                                 <TableRow>
                                     <TableCell sx={{ fontFamily: 'monospace', color: 'var(--success)', whiteSpace: 'nowrap' }}>timeoutSeconds</TableCell>
@@ -1581,7 +1615,6 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                             { label: 'models',    desc: 'List, download, load/unload, configs',      style: accentScope  },
                             { label: 'instances', desc: 'List, stop, slots, clear KV cache',         style: successScope },
                             { label: 'agents',    desc: 'Agents, tools, tasks, file ops',            style: accentScope  },
-                            { label: 'automation', desc: 'Workflow automations + node-types',        style: accentScope  },
                             { label: 'admin',     desc: 'API keys, backend, system, apps',           style: errorScope   },
                         ];
                         return (
@@ -1770,37 +1803,34 @@ GET    ${baseUrl}/api/node-types/builtin    # built-in palette`}</span>
                                 <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/agent-workspaces/file</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Download / upload a file in the caller&apos;s agent workspace (omp host⇆workspace bridge; API-key callers only)</TableCell></TableRow>
                                 <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/agent-workspaces/inventory</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>File inventory of the caller&apos;s agent workspace (the omp extension injects this into its system prompt so sandbox state survives compaction)</TableCell></TableRow>
 
-                                {/* Automation Permission */}
+                                {/* Argus (any signed-in user or key; no separate permission) */}
                                 <TableRow>
                                     <TableCell colSpan={3} sx={{ bgcolor: 'var(--accent-muted)', py: 0.75 }}>
                                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                            <Chip label="automation" size="small" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
-                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Workflow Automation</Typography>
+                                            <Chip label="Argus" size="small" className="doc__tag" sx={{ height: 18, fontSize: '0.65rem', bgcolor: 'var(--accent-muted)', color: 'var(--accent-primary)', border: '1px solid var(--accent-muted)', fontWeight: 600 }} />
+                                            <Typography className="doc__title" sx={{ fontSize: '0.7rem', fontWeight: 600 }}>Argus background agent (any session or key, no separate permission)</Typography>
                                         </Box>
                                     </TableCell>
                                 </TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>List/create workflow automations</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/PUT/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Manage automation</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id/run</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Run with live SSE frames (node spinners, edges)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id/run-sync</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Run and return the final JSON only</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/build</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Draft a workflow from a prompt (LLM; <code>test: true</code> test-runs + self-repairs)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id/edit</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Edit with an LLM — returns proposed graph + diff (preview, does not save)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id/test</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Test-run + self-repair a saved automation (saves the repaired graph unless <code>apply: false</code>)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id/enable</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Enable / disable (body <code>{`{ enabled }`}</code>)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id/archive</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Archive / unarchive</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id/runs</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>List / clear run history</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/runs/:runId</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>One run with per-node outputs (<code>POST …/stop</code> aborts a live run)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/runs/:runId/stop</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Abort a live run</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/runs/:runId/artifacts/:name</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Download a file a run produced (PDF, CSV, chart, …)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/:id/webhook-token</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Mint / rotate the public webhook token</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/webhook/:token</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Public webhook trigger (unauthenticated, token-gated, runs as the owner). <code>POST /api/automations/webhook</code> with an <code>X-Webhook-Token</code> header keeps the token out of logs</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/automations/events</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Per-user SSE stream of live run frames (drives the editor animation)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/node-types</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>List/create custom palette node types (<code>/builtin</code> lists the built-in palette)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/node-types/:id</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/PUT/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Manage node type</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/node-types/build</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>LLM-drafted node type from a prompt</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/chips</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>List/create custom node-setting chips (<code>/kinds</code> lists valid kinds)</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/chips/:id</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>PUT/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Update/delete chip</TableCell></TableRow>
-                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/chips/build</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>LLM-drafted chip from a prompt</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Snapshot of the account: tasks (<code>jobs</code>), permissions, connections, schedules, log, preferences, the exchange with Argus, usage / DEL erases all Argus data of the account</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/summary</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Counts: approvals, running, waiting, stuck</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/events</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Per-account SSE stream: <code>sync</code>, <code>job</code>, <code>notice</code> and <code>chat_*</code> frames</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/jobs</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Create a task from a goal (optional <code>conversationId</code>, <code>plan</code>, <code>start</code>, <code>persist</code>) / <code>DELETE ?done=1</code> clears finished tasks</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/jobs/:id</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>The full task with step results and files / end a running task or remove a finished one</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/jobs/:id/approve</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Approve the waiting step. Same shape: <code>/decline</code>, <code>/pause</code>, <code>/resume</code>, <code>/retry</code>, <code>/skip</code></TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/jobs/:id/persist</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Persistent mode on or off for a task that is not finished (body <code>{`{ on }`}</code>). On a persistent task that stopped after its rounds, <code>/retry</code> keeps going and <code>/skip</code> accepts the work as it is</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/jobs/:id/steps</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Add a step (body <code>{`{ text }`}</code>)</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/jobs/:id/steps/:i</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>DELETE</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Remove a step that has not started</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/jobs/:id/steps/:i/hold</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Add or remove an approval on one step (body <code>{`{ hold }`}</code>)</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/rules</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>PUT</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Permissions per kind (<code>look</code>, <code>draft</code>, <code>code</code>, <code>act</code>, <code>msg</code>): <code>do</code>, <code>tell</code> or <code>ask</code></TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/access/:id</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>PUT</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Connections <code>chats</code>, <code>web</code>, <code>files</code>, <code>telegram</code>, <code>slack</code> (body <code>{`{ mode?, fields? }`}</code>); <code>POST …/test</code> sends a test message</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/schedules</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Create a schedule (body <code>{`{ text, time, days?, every?, auto? }`}</code>)</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/schedules/:id</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>PUT/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Change, pause (<code>on: false</code>) or delete a schedule; <code>POST …/run</code> runs it now</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/prefs</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>PUT</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Name, tone, notifications, quiet hours, model and effort</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/chat</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST/DEL</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Send a task or a question to Argus (body <code>{`{ text, conversationId?, persist? }`}</code>; 202, the reply arrives over the event stream; 409 while one is being written) / DEL clears the exchange with Argus. <code>POST …/stop</code> stops the reply</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/plans/:msgId/start</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Start a plan (optional body <code>{`{ persist }`}</code>); <code>…/discard</code> discards it</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/send</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>POST</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Hand a saved chat to Argus (body <code>{`{ conversationId, text?, messageId? }`}</code>)</TableCell></TableRow>
+                                <TableRow><TableCell sx={{ fontFamily: 'monospace', color: 'var(--accent-primary)' }}>/api/argus/chats</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>GET</TableCell><TableCell sx={{ color: 'var(--text-secondary)' }}>Saved chats, filtered by <code>?q=</code>, to attach to a task</TableCell></TableRow>
 
                                 {/* Admin Permission */}
                                 <TableRow>
