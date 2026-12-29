@@ -4198,6 +4198,15 @@ async function renderLocalPage(opts = {}) {
         lease.context = context;
         await installRequestPolicy(context);   // ads/trackers blocked, everything else untouched
         await confineFileRequests(context, tmpFile || rootDir || path.dirname(path.resolve(target)));
+        // A WebGL canvas is empty again as soon as its frame is on screen, so the
+        // check below read every working three.js page as blank. Keeping the
+        // drawn frame makes it readable.
+        await context.addInitScript(() => {
+            const get = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function (kind, attrs) {
+                return /^(?:experimental-)?webgl2?$/.test(kind) ? get.call(this, kind, { ...attrs, preserveDrawingBuffer: true }) : get.apply(this, arguments);
+            };
+        });
         page = await context.newPage();
         page.on('console', (m) => {
             if (consoleMsgs.length >= 200) return;
@@ -4249,9 +4258,8 @@ async function renderLocalPage(opts = {}) {
 
         // DOM + canvas inspection. Canvas "blank" = every sampled pixel equals
         // the first one (uniform) — a black canvas and an all-white canvas are
-        // both blank; a rendered scene is not. WebGL canvases are sampled via
-        // toDataURL into a 2d copy (works when preserveDrawingBuffer is on;
-        // otherwise reported as unsampled, never as blank).
+        // both blank; a rendered scene is not. WebGL canvases are sampled
+        // through a 2d copy (their drawing is kept, see the init script above).
         const dom = await page.evaluate(() => {
             const out = {};
             out.title = document.title || '';

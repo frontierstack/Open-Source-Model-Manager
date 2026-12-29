@@ -984,6 +984,7 @@ const RESOLVABLE_READ_PATH_ARGS = {
     inspect_msi: ['path'],
     // Reads the source, writes only its build output.
     compile_code: ['path'],
+    build_web_app: ['path'],
     chart_plot: ['path'],
     ocr_image: ['imagePath'],
     transcribe_audio: ['path'],

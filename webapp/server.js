@@ -24947,6 +24947,8 @@ const chatStreamHandlerInner = async (req, res) => {
                     // ("it doesn't display", "test it") is about — make sure the
                     // browser tester is on the table.
                     if (ws.files.some(f => /\.html?$/i.test(String(f.rel || '')))) preflightForcedTools.add('preview_html');
+                    // Source of a page built earlier: changing it means building it again.
+                    if ([...ws.files, ...ws.dirs].some(f => /^web(?:\/|$)/.test(String(f.rel || f || '')))) for (const t of ['build_web_app', 'search_replace_file', 'preview_html']) preflightForcedTools.add(t);
                     logChatActivity(`Workspace pre-flight: surfaced ${ws.repos.length} repo(s) + ${ws.files.length + ws.dirs.length} path(s) persisting from earlier turns`);
                     console.log(`[Chat Stream] Workspace pre-flight: ${ws.repos.length} repo(s) + ${ws.files.length} file(s) + ${ws.dirs.length} dir(s) surfaced for conv ${String(conversationId).slice(0, 12)}…${ws.truncated ? ' (truncated)' : ''}`);
                 }
@@ -30065,10 +30067,10 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // from blind churn on a document — the former deserves
                             // the longer leash that append_to_file/replace_lines get.
                             let execPath = null;
-                            if (/^(run_python|run_node|compile_code)$/.test(call.function.name)) {
+                            if (/^(run_python|run_node|compile_code|build_web_app)$/.test(call.function.name)) {
                                 try {
                                     const a = JSON.parse(call.function.arguments || '{}');
-                                    execPath = call.function.name === 'compile_code' ? [].concat(a.path || [], a.files || []) : a.codeFile || null;
+                                    execPath = call.function.name === 'compile_code' || call.function.name === 'build_web_app' ? [].concat(a.path || [], a.files || []) : a.codeFile || null;
                                 } catch (_) { /* */ }
                             }
                             const errorSig = loopGuard.errorSignature(resultMsg.content);
@@ -30658,7 +30660,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         failureReminders += 1;
                         const names = [...new Set(roundFailedCalls)].slice(0, 3).join(', ');
                         console.log(`[Chat Stream] Failed-call reminder ${failureReminders}/${FAILURE_REMINDER_MAX}: ${names}`);
-                        failureReminder = { role: 'system', content: names === 'compile_code' ? '[The build failed. Correct the lines it names (replace_lines), then compile again. If what is missing cannot be had here, build without that part or say so in your answer.]' : `[${names} failed. Read its error and any hint, then change the route: a different tool, source or argument — never the same call again. If this part cannot be done, continue with the rest and say so in your answer.]` };
+                        failureReminder = { role: 'system', content: names === 'build_web_app' ? '[The build failed. Correct the lines it names in the source, then build again. A wrong import: code_libraries shows the right one.]' : names === 'compile_code' ? '[The build failed. Correct the lines it names (replace_lines), then compile again. If what is missing cannot be had here, build without that part or say so in your answer.]' : `[${names} failed. Read its error and any hint, then change the route: a different tool, source or argument — never the same call again. If this part cannot be done, continue with the rest and say so in your answer.]` };
                     }
                     // ── Hand the turn to the strong model when the fast one
                     // keeps failing ──────────────────────────────────────────
@@ -34820,6 +34822,7 @@ const NETWORK_SANDBOX_DEFAULTS = {
     run_python:      { allowlist: ['*'], note: 'general code execution; pip + requests + yt-dlp' },
     run_node:        { allowlist: ['*'], note: 'general code execution; npm install + fetch' },
     compile_code:    { allowlist: ['*'], note: 'compilers; Go modules, crates and NuGet packages a project needs' },
+    build_web_app:   { allowlist: ['*'], note: 'npm packages, fonts and CDN files a page asks for that are not installed' },
     run_npm:         {
         allowlist: ['*'],
         legacyAllowlists: [
@@ -40257,7 +40260,7 @@ app.use((req, res) => {
 
             const isBabelNoise = (t) => /in-browser Babel transformer/i.test(t);
             const consoleErrors = r.console.filter(m => m.type === 'error').slice(0, 20);
-            const consoleWarnings = r.console.filter(m => m.type === 'warning' && !isBabelNoise(m.text));
+            const consoleWarnings = r.console.filter(m => m.type === 'warning' && !isBabelNoise(m.text) && !/GL Driver Message/.test(m.text));
             const scriptFailures = r.failedRequests.filter(f => f.resourceType === 'script');
             const dom = r.dom || {};
             const canvases = Array.isArray(dom.canvases) ? dom.canvases : [];
@@ -40348,7 +40351,9 @@ app.use((req, res) => {
                 ...(imageSpec ? { imageSpec } : {}),
                 hint: verdict === 'ok'
                     ? 'The page renders. If the user still reports a problem, ask what they see and reproduce it with `actions`.'
-                    : 'Fix the code (replace_lines / create_file), then call preview_html again to confirm before re-delivering with make_downloadable.',
+                    : scriptFailures.some(f => /^https?:/.test(f.url))
+                        ? 'A library did not load from its CDN. Do not try other CDN addresses: call build_web_app with this path, it puts the library into the page. Then call preview_html again.'
+                        : 'Fix the code (search_replace_file / replace_lines; a page made by build_web_app: its source, then build again), then call preview_html again to confirm before re-delivering.',
             };
         },
     });

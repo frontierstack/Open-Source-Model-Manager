@@ -178,6 +178,13 @@ const INTENT_RULES = [
     // decided there was no compiler. "Compile a list / report" is not this.
     [/\b(gcc|g\+\+|clang|mingw|nasm|makefile|cmake|cargo|rustc|javac|cross[- ]?compil\w*)\b|\b(?:re)?compil(?:e|es|ed|ing)\b(?!\s+(?:(?:me|us|a|an|the|all|your|these|those|this|that|my|of|into|in|together|complete|full|short|detailed|new)\s+)*(?:list|report|summary|table|overview|comparison|data|results?|findings|information|info|notes|sources|document|spreadsheet|statistics|stats|ranking|playlist|collection|guide|timeline)\b)|\b(?:re)?build\b[^.\n]{0,40}(?:\bfrom (?:the )?sources?\b|\b(?:binary|executable|exe|dll|shared library|debian package)\b)|\b(?:in|into|to) (?:an? )?(?:\.?exe|executable|native binary)\b/i,
         ['compile_code', 'create_file', 'replace_lines', 'make_downloadable']],
+    // Making a page, an app or a game. The tool that brings the libraries and the
+    // one that shows how to import them ride with the file tools and the browser
+    // check; without them the model wrote CDN tags and its own copies of libraries.
+    [/\b(?:build|make|create|write|design|code|develop|generate|craft|prototype|mock ?up|redesign|give me|want|need)\b[^.\n]{0,90}\b(?:web ?(?:site|page|app)s?|landing ?pages?|home ?pages?|(?:html|single|one|sign-?up|login|pricing|product|contact|about)[- ]pages?|front-?ends?|user interfaces?|ui|apps?|(?:mini |browser |arcade |video |puzzle |platform |3d )?games?|dashboards?|portfolios?|visuali[sz]ers?|visuali[sz]ations?|simulat(?:ion|or)s?|animations?|animated|interactive|3-?d (?:scene|model|globe|world|viewer|animation)s?|calculators?|configurators?|kanban|to-?do (?:list|app)|carousels?|sliders?|hero sections?|components?|widgets?|synth(?:esi[sz]er)?s?|drum machines?|editors?|playgrounds?|clones?|shaders?|particles?|parallax|storefronts?|web ?shops?)\b|\b(?:three\.?js|threejs|react(?:\.?js)?|vue(?:\.?js)?|svelte|tailwind(?:css)?|gsap|framer[- ]motion|d3(?:\.?js)?|p5(?:\.?js)?|phaser|pixi(?:\.?js)?|babylon(?:\.?js)?|webgl|react[- ]three|r3f|shadcn|bootstrap|alpine\.?js|tone\.?js|matter\.?js|chart\.?js|leaflet|canvas (?:game|animation)|glsl)\b/i,
+        ['build_web_app', 'code_libraries', 'create_file', 'append_to_file', 'search_replace_file', 'preview_html']],
+    // Python for the same: web frameworks, charts, terminal apps.
+    [/\b(?:flask|fastapi|django|streamlit|gradio|nicegui|plotly|bokeh|altair|seaborn|textual|jinja2?)\b|\bpython\b[^.\n]{0,40}\b(?:web ?app|gui|dashboard|api|terminal app|tui)\b/i, ['code_libraries', 'run_python', 'create_file', 'make_downloadable']],
     // Windows Installer triage: one call reads every table, decodes custom
     // actions and carves their payloads — the alternative was the model
     // guessing pymsi's API across a dozen run_python scripts.

@@ -1257,7 +1257,7 @@ function makeErrorStreakTracker(opts = {}) {
 
 // Tools whose answer depends on files in the workspace: the same call after an
 // edit is a new test, not a repeat.
-const RUNS_FILES_RE = /^(run_python|run_node|run_npm|run_bash|compile_code|preview_html|gdb_batch)$/;
+const RUNS_FILES_RE = /^(run_python|run_node|run_npm|run_bash|compile_code|build_web_app|preview_html|gdb_batch)$/;
 
 /** Whether `ran` (a script, or the sources and folders of a build) covers the
  *  file `target`; both may be written with or without /workspace/. */
