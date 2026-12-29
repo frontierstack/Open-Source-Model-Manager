@@ -16,7 +16,10 @@ import ImageBlock from './ImageBlock';
 import VideoBlock from './VideoBlock';
 import ReplyFiles from './ReplyFiles';
 import { LiveAppCards } from './LiveApp';
-import { MessageFiles, QuestionText, questionLength, FoldedAnswer, FoldButton, MessageActions } from './MessageParts';
+import { ArgusCards } from './ArgusCard';
+import { MessageFiles, QuestionText, questionLength, FoldedAnswer, FoldButton, MessageActions, ArgusButton } from './MessageParts';
+import { useToast } from '../Toast';
+import { sendMessageToArgus } from '../../utils/argusSend';
 import { useChatStore } from '../../stores/useChatStore';
 import { splitNarration, totalToolMs } from '../../utils/narrationSegments';
 import { modelDisplayName } from '../../utils/modelDisplayName';
@@ -115,6 +118,7 @@ const TOOL_VERBS = {
     ask_assistant: 'Handing work to the other model',
     await_assistant: 'Waiting on the other model',
     escalate: 'Handing the task to the stronger model',
+    send_to_argus: 'Sending to Argus',
 };
 function verbFor(t) {
     const name = (t && (t.label || t.name)) || '';
@@ -1034,8 +1038,12 @@ export default React.memo(function ChatMessage({
     steered,
     // The saved copy of a reply that was just streamed: it is on screen already.
     noFade,
+    // A saved message of the open chat: it can be handed to Argus.
+    canHandOff,
 }) {
     const rootRef = useRef(null);
+    const toast = useToast();
+    const sendToAgent = canHandOff && id ? () => sendMessageToArgus(id, toast) : undefined;
     // Phones show when a question was asked after a tap on it.
     const [timed, setTimed] = useState(false);
     const [reasoningExpanded, setReasoningExpanded] = useState(false);
@@ -1212,6 +1220,7 @@ export default React.memo(function ChatMessage({
             {parallel && <span className="msg-with">in parallel</span>}
             {timed && sentAt && <span className="msg-date">{DAY.format(sentAt)}</span>}
             {timeStr && <span className="msg-time" title={timeTitle}>{timeStr}</span>}
+            {isUser && sendToAgent && <ArgusButton onSend={sendToAgent} label={false} className="msg-argus-ask" />}
             {canFold && <FoldButton folded={bodyCollapsed} onToggle={toggleFold} className="msg-collapse-btn" />}
         </div>
     );
@@ -1363,6 +1372,7 @@ export default React.memo(function ChatMessage({
                         </div>
                     )}
                     <LiveAppCards calls={calls} />
+                    <ArgusCards calls={calls} />
                     {/* A picture the text already shows is not previewed again. */}
                     {calls.length > 0 && <ReplyFiles toolCalls={calls} skipPreviewUrls={embeddedPictures(displayContent)} onOpen={onOpenArtifacts} />}
 
@@ -1435,6 +1445,7 @@ export default React.memo(function ChatMessage({
                     folded={bodyCollapsed}
                     onToggleFold={canFold ? toggleFold : undefined}
                     onContinue={cutOff && onContinue ? () => onContinue(id, content) : undefined}
+                    onSendToArgus={sendToAgent}
                     isLoading={isLoading}
                     time={timeStr}
                     timeTitle={timeTitle}

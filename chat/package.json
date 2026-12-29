@@ -4,7 +4,6 @@
   "description": "Standalone AI chat interface",
   "main": "server.js",
   "dependencies": {
-    "@xyflow/react": "^12.10.2",
     "express": "^4.18.2",
     "express-session": "^1.17.3",
     "hls.js": "^1.6.16",

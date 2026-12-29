@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { devtools, persist } from 'zustand/middleware';
 import { layoutId } from '../utils/chatLayouts';
 import { styleSettings } from '../utils/answerStyles';
+import { useArgus } from '../utils/argus';
 
 // Storage key constants
 const STORAGE_KEYS = {
@@ -192,8 +193,8 @@ export const useChatStore = create(
         // the user to re-click a sidebar item. Falls back to null if no
         // prior selection exists.
         activeConversationId: loadFromStorage(STORAGE_KEYS.ACTIVE_CONVERSATION, null),
-        // Top-level view switch: 'chat' (default) or 'automation' (the
-        // full-screen workflow editor). Not persisted — always start in chat.
+        // Top-level view switch: 'chat' (default) or 'argus' (the agent's own
+        // full-screen view). Not persisted — always start in chat.
         view: 'chat',
         messages: [],
 
@@ -407,8 +408,13 @@ export const useChatStore = create(
             }));
         },
 
-        // Switch the top-level view ('chat' | 'automation').
-        setView: (view) => set({ view }),
+        // Switch the top-level view ('chat' | 'argus').
+        setView: (view) => set({ view: view === 'argus' ? 'argus' : 'chat' }),
+        // Open Argus, on one of its screens or on a job.
+        openArgus: ({ screen, jobId } = {}) => {
+            useArgus.getState().go(jobId ? 'job' : (screen || 'overview'), jobId || null);
+            set({ view: 'argus' });
+        },
 
         // Create a new conversation and set it as active
         createNewConversation: (conversation) => {

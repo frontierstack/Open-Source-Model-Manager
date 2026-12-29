@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import MessageContent from './MessageContent';
 import { isAttachmentPreviewable } from '../../utils/attachments';
+import { ArgusMark } from '../argus/bits';
 
 /**
  * The parts of a message around its text (ChatMessage.jsx): attached files, the
@@ -135,8 +136,34 @@ const duration = (ms) => {
     return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
 };
 
+/** Hands a message to Argus, the agent that works in the background. */
+export function ArgusButton({ onSend, className = '', label = true }) {
+    const [state, setState] = useState('');
+    const send = () => {
+        if (state === 'sending') return;
+        setState('sending');
+        Promise.resolve(onSend()).then((r) => {
+            setState(r ? 'sent' : '');
+            if (r) setTimeout(() => setState(''), 2500);
+        });
+    };
+    return (
+        <button
+            type="button"
+            onClick={send}
+            disabled={state === 'sending'}
+            className={`msg-argus ui-chip-btn ${state === 'sent' ? 'is-active' : ''} ${className}`}
+            title="Send to Argus: it works on this in the background"
+            aria-label="Send to Argus"
+        >
+            {state === 'sent' ? <Check strokeWidth={2.25} /> : <ArgusMark size={14} bare />}
+            {label && <span>{state === 'sending' ? 'Sending' : state === 'sent' ? 'Sent to Argus' : 'Send to Argus'}</span>}
+        </button>
+    );
+}
+
 /** The row under an answer: copy, fold, continue, and when and how long. */
-export function MessageActions({ text, folded, onToggleFold, onContinue, isLoading, time, timeTitle, responseTime, tokenCount }) {
+export function MessageActions({ text, folded, onToggleFold, onContinue, onSendToArgus, isLoading, time, timeTitle, responseTime, tokenCount }) {
     const [copied, setCopied] = useState(false);
     const copy = async () => {
         try {
@@ -160,6 +187,7 @@ export function MessageActions({ text, folded, onToggleFold, onContinue, isLoadi
                 <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
             {onToggleFold && <FoldButton folded={folded} onToggle={onToggleFold} />}
+            {onSendToArgus && <ArgusButton onSend={onSendToArgus} />}
             {onContinue && (
                 <button
                     type="button"

@@ -52,6 +52,12 @@ function ToastItem({ toast, onDismiss }) {
             {/* Content */}
             <div className="flex-1 min-w-0">
                 <p className="toast-msg">{toast.message}</p>
+                {/* One thing to do about it, e.g. "View" */}
+                {toast.action && (
+                    <button type="button" className="toast-action" onClick={(e) => { e.stopPropagation(); toast.action.onClick(); handleDismiss(); }}>
+                        {toast.action.label}
+                    </button>
+                )}
             </div>
 
             {/* Close button */}
@@ -75,7 +81,7 @@ function ToastItem({ toast, onDismiss }) {
  * Computers and tablets (phones: styles/dialogs.css alone): below the toolbar,
  * at the right edge of the chat column, and only as many as fit above the chat
  * box. That column moves with the sidebar and the Artifacts panel, so it is
- * measured while notices are shown. Without a toolbar (automations), or with a
+ * measured while notices are shown. Without a toolbar (the Argus view), or with a
  * dialog open whose buttons would be up there too, they stay at the bottom right.
  */
 function place(stack) {
@@ -147,9 +153,10 @@ function ToastContainer({ toasts, onDismiss }) {
 export function ToastProvider({ children }) {
     const [toasts, setToasts] = useState([]);
 
-    const addToast = useCallback((message, severity = 'info', duration = 3000) => {
+    // `action` = { label, onClick }: a notice with one button stays twice as long.
+    const addToast = useCallback((message, severity = 'info', duration, action = null) => {
         const id = `toast-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        const newToast = { id, message, severity, duration };
+        const newToast = { id, message, severity, duration: duration || (action ? 7000 : 3000), action: action && typeof action.onClick === 'function' ? action : null };
 
         setToasts((prev) => [...prev, newToast]);
 
@@ -166,7 +173,7 @@ export function ToastProvider({ children }) {
 
     // Convenience methods - memoized object with stable references
     const toast = React.useMemo(() => ({
-        show: (message, severity, duration) => addToast(message, severity, duration),
+        show: (message, severity, duration, action) => addToast(message, severity, duration, action),
         success: (message, duration) => addToast(message, 'success', duration),
         error: (message, duration) => addToast(message, 'error', duration),
         warning: (message, duration) => addToast(message, 'warning', duration),
@@ -196,8 +203,8 @@ export function useToast() {
 // Returns a function that matches the old showSnackbar(message, severity) signature
 export function useShowSnackbar() {
     const toast = useToast();
-    return useCallback((message, severity = 'info') => {
-        toast.show(message, severity);
+    return useCallback((message, severity = 'info', action = null) => {
+        toast.show(message, severity, undefined, action);
     }, [toast]);
 }
 

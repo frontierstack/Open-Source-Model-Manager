@@ -133,6 +133,7 @@ function StreamingMessage({ onOpenArtifacts }) {
             // and, once the result is in, each agent's compact outcome.
             agents: Array.isArray(tc.agents) && tc.agents.length ? tc.agents : undefined,
             liveApp: tc.liveApp || (r && typeof r === 'object' && r.liveApp) || undefined,
+            argusSpec: tc.argusSpec || (r && typeof r === 'object' && r.argusSpec) || undefined,
             browserAgent: tc.browserAgent || (r && typeof r === 'object' && r.browserAgent) || undefined,
             agentResults: (tc.name === 'delegate' && r && typeof r === 'object' && Array.isArray(r.results))
                 ? r.results.slice(0, 8).map(x => ({
@@ -442,6 +443,7 @@ const ChatMessages = React.memo(function ChatMessages({
                     isLoading={(message.needsContinuation || message.isPartial) ? isLoading : false}
                     onOpenArtifacts={onOpenArtifacts}
                     steered={!!message.steered}
+                    canHandOff
                     noFade={!!message.steered || streamedRef.current.has(message.id)}
                 />
             ))}

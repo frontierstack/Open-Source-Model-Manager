@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Folder, FolderOpen, FolderPlus, MoreHorizontal, Plus, Search, Settings, Star, Trash2, Workflow, X } from 'lucide-react';
+import { Folder, FolderOpen, FolderPlus, MoreHorizontal, Plus, Search, Settings, Star, Trash2, X } from 'lucide-react';
 import { AccountSheet, ChatSheet, FolderSheet } from './NavSheets';
+import { ArgusNavRow } from './ArgusNav';
 import { useConfirm } from '../ConfirmDialog';
 import { useChatStore } from '../../stores/useChatStore';
 import { useOverlay } from '../../utils/overlay';
@@ -9,7 +10,7 @@ import { AGES, chatTitle, groupChats, inOrder } from '../../utils/chatList';
 
 /**
  * Phones: the chat list as a drawer. Search on top, then one scrolling list
- * (new chat, automations, new folder, favorites, folders, the rest by age),
+ * (new chat, Argus, new folder, favorites, folders, the rest by age),
  * account and settings at the bottom. Closed by the X, a tap beside it, a
  * swipe to the left, Escape and the back button.
  */
@@ -31,7 +32,7 @@ export default function ChatDrawer({
     const user = useChatStore(s => s.user);
     const folders = useChatStore(s => s.folders);
     const folderOf = useChatStore(s => s.conversationFolderMap);
-    const setView = useChatStore(s => s.setView);
+    const openArgus = useChatStore(s => s.openArgus);
     const confirm = useConfirm();
 
     const [query, setQuery] = useState('');
@@ -133,10 +134,7 @@ export default function ChatDrawer({
                                             <Plus strokeWidth={2.25} />
                                             <span>New chat</span>
                                         </button>
-                                        <button type="button" onClick={leaveTo(() => setView('automation'))} className="ctl sb-link">
-                                            <Workflow strokeWidth={1.75} />
-                                            <span>Automations</span>
-                                        </button>
+                                        <ArgusNavRow className="ctl sb-link" onOpen={leaveTo(() => openArgus())} />
                                         <div className="sb-line">
                                             <button type="button" onClick={() => setSheet({ kind: 'newFolder' })} className="ctl sb-link">
                                                 <FolderPlus strokeWidth={1.75} />

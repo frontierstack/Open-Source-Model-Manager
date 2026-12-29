@@ -9,15 +9,14 @@ import {
     Star,
     PanelLeftClose,
     ChevronDown,
-    ChevronRight,
     Folder,
     FolderOpen,
     FolderPlus,
     FolderInput,
-    Workflow,
     MoreHorizontal,
 } from 'lucide-react';
 import ChatDrawer from './ChatDrawer';
+import { ArgusNavRow } from './ArgusNav';
 import { ChatSheet, FolderSheet } from './NavSheets';
 import { useConfirm } from '../ConfirmDialog';
 import { useChatStore } from '../../stores/useChatStore';
@@ -81,7 +80,7 @@ function Sidebar({
     const renameFolder = useChatStore(s => s.renameFolder);
     const deleteFolder = useChatStore(s => s.deleteFolder);
     const setConversationFolder = useChatStore(s => s.setConversationFolder);
-    const setView = useChatStore(s => s.setView);
+    const openArgus = useChatStore(s => s.openArgus);
 
     // Close menus on outside click
     useEffect(() => {
@@ -780,18 +779,9 @@ function Sidebar({
                 </button>
             </div>
 
-            {/* Automations — navigates to the full-screen workflow editor */}
+            {/* Argus — the agent that works in the background, in its own view */}
             <div style={navRow}>
-                <button
-                    type="button"
-                    onClick={() => setView('automation')}
-                    className="ctl ctl-secondary ctl-row"
-                    title="Build & manage automations"
-                >
-                    <Workflow strokeWidth={1.9} />
-                    <span>Automations</span>
-                    <ChevronRight style={{ width: 14, height: 14, marginLeft: 'auto', opacity: 0.55 }} strokeWidth={2} />
-                </button>
+                <ArgusNavRow className="ctl ctl-secondary ctl-row" onOpen={() => openArgus()} chevron />
             </div>
 
             {/* New folder — one-click: creates + opens rename inline.

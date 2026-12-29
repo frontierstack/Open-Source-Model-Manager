@@ -361,6 +361,8 @@ function buildNativeChipEntries(streamingToolCalls) {
             agentResults: agentResultsOf(tc.name, tc.result),
             // browser_agent: the live browser panel (steps + screenshots).
             liveApp: tc.liveApp || (tc.result && typeof tc.result === 'object' && tc.result.liveApp) || undefined,
+            // send_to_argus: the job handed over, drawn as a live card in the reply.
+            argusSpec: tc.argusSpec || (tc.result && typeof tc.result === 'object' && tc.result.argusSpec) || undefined,
             browserAgent: tc.browserAgent || (tc.result && typeof tc.result === 'object' && tc.result.browserAgent) || undefined,
         });
     }

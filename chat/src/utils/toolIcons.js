@@ -3,7 +3,7 @@
 import {
     Globe, FileText, FileEdit, Code2, Hammer, Terminal, Search, FolderOpen, FolderSearch, GitBranch, BarChart3,
     Image as ImageIcon, Camera, Film, Download, Archive, ListOrdered, ArrowLeftRight, BookOpen, Bug, ScanText,
-    Mic, Users, Workflow, Shield, Wrench, Database, FileSpreadsheet, Link as LinkIcon, Mail, Package, Binary, Lightbulb, MousePointerClick, Server,
+    Mic, Users, Bot, Shield, Wrench, Database, FileSpreadsheet, Link as LinkIcon, Mail, Package, Binary, Lightbulb, MousePointerClick, Server,
 } from 'lucide-react';
 
 const RULES = [
@@ -39,7 +39,7 @@ const RULES = [
     [/^load_skill$/, BookOpen],
     [/^(delegate|message_teammate|share_finding|team_board)$/, Users],
     [/^browser_agent$/, MousePointerClick],
-    [/^build_automation$/, Workflow],
+    [/^send_to_argus$/, Bot],
     [/^(npm_|pip_)/, Package],
     [/^(url|link)/, LinkIcon],
 ];

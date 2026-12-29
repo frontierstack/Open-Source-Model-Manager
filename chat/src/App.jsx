@@ -8,9 +8,10 @@ import { ToastProvider, useShowSnackbar } from './components/Toast';
 import { ConfirmProvider } from './components/ConfirmDialog';
 import { loadGoogleFont } from './fontLoader';
 import { hydrateFromServer as hydratePreferencesFromServer, watchAndSync as watchPreferenceSync } from './serverPreferencesSync';
+import { onNotice, startArgus, stopArgus, useArgus } from './utils/argus';
 
-const AutomationView = lazyPart(
-    () => import(/* webpackChunkName: "automations" */ './components/automation/AutomationView'),
+const ArgusView = lazyPart(
+    () => import(/* webpackChunkName: "argus" */ './components/argus/ArgusView'),
     <div className="flex-1 flex items-center justify-center" aria-busy="true"><Loader2 className="w-6 h-6 animate-spin" style={{ color: 'var(--ink-4)' }} /></div>,
 );
 
@@ -73,6 +74,7 @@ function AppContent() {
         if (user) {
             loadModels();
             loadSystemPrompts();
+            startArgus();
             hydratePreferencesFromServer();
             watchPreferenceSync();
         }
@@ -132,8 +134,26 @@ function AppContent() {
         } catch (error) {
             console.error('Logout failed:', error);
         }
+        stopArgus();
+        useChatStore.getState().setView('chat');
         setUser(null);
     };
+
+    // What Argus has to say reaches the person wherever they are in the app:
+    // "needs your approval", "finished", "blocked", each with a way to it.
+    useEffect(() => onNotice((n) => {
+        const kind = n.kind === 'approval' ? 'warning' : n.kind === 'stuck' ? 'error' : n.kind === 'done' ? 'success' : 'info';
+        const st = useChatStore.getState();
+        const onJob = st.view === 'argus' && n.jobId && useArgus.getState().screen === 'job' && useArgus.getState().jobId === n.jobId;
+        // Looking at the job itself: the page already shows it. Inside Argus a
+        // step's progress is on screen too; only what needs the person (an
+        // approval, a block) or a finished job elsewhere is worth a notice.
+        if (onJob) return;
+        if (st.view === 'argus' && n.kind === 'info') return;
+        showSnackbar(n.t || 'Argus has news.', kind, n.jobId && !onJob
+            ? { label: n.kind === 'approval' ? 'Review' : 'View', onClick: () => useChatStore.getState().openArgus({ jobId: n.jobId }) }
+            : null);
+    }), [showSnackbar]);
 
     const loadModels = async () => {
         try {
@@ -254,11 +274,11 @@ function AppContent() {
         );
     }
 
-    // Main interface — chat, or the full-screen automation editor.
+    // Main interface — chat, or Argus in its own full-screen view.
     return (
         <div className="app-shell flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-primary)' }}>
-            {view === 'automation' ? (
-                <AutomationView showSnackbar={showSnackbar} models={models} />
+            {view === 'argus' ? (
+                <ArgusView showSnackbar={showSnackbar} />
             ) : (
                 <ChatContainer
                     models={models}

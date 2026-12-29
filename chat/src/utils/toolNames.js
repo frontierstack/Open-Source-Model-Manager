@@ -36,6 +36,7 @@ const NAMES = {
     await_assistant: 'Wait for results',
     escalate: 'Stronger model',
     message_teammate: 'Message agent',
+    send_to_argus: 'Send to Argus',
 };
 const CAPS = new Set(['pdf', 'csv', 'xlsx', 'docx', 'html', 'sql', 'url', 'dns', 'json', 'xml', 'ocr', 'msi', 'vsix', 'rss', 'upx', 'gdb', 'http', 'ip', 'api', 'db']);
 

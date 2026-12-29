@@ -80,6 +80,7 @@ const VERBS = {
     ask_assistant:     ['Handing work to the other model', 'Handed work to the other model'],
     await_assistant:   ['Waiting on the other model', 'Waited on the other model'],
     escalate:          ['Handing the task to the stronger model', 'Handed the task to the stronger model'],
+    send_to_argus:     ['Sending to Argus',        'Sent to Argus'],
 };
 
 function humanize(name) {

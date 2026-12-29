@@ -1,7 +1,6 @@
 /* Files over the chat: artifacts, the preview of a sent file, the picture
    viewer. A computer shows them in a side panel (ArtifactsPanel) or a dialog
-   (FilePreviewModal); a phone gives a file the whole screen (PhonePage, which
-   the automation editor uses too).
+   (FilePreviewModal); a phone gives a file the whole screen (PhonePage).
    `--fs` next to a font-size: inside .dlg and .artifacts-panel the size comes
    from it (index.css, "Type-scale guard"). */
 
@@ -149,22 +148,9 @@
     .page-foot { display: flex; gap: 8px; flex-shrink: 0; padding: 10px var(--gutter) calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule); }
     .page-foot > * { flex: 1; }
     html.kb-open .page-foot { padding-bottom: 10px; } /* the keyboard covers the home bar */
-    .page-search { flex: 1; min-width: 0; height: var(--ctl-h-lg); padding: 0 14px; border: 1px solid var(--rule); border-radius: 12px; background: var(--bg-2); color: var(--ink); font: inherit; font-size: 16px; outline: none; }
-    .page-search:focus { border-color: var(--accent); }
-    .page-search::placeholder { color: var(--ink-3); }
     .page-body :is(button, a, summary):focus-visible, .page-seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-    /* ---- Rows of a list: files, automations, steps, runs ---- */
-    .page-rows { margin: 0; padding: 8px; list-style: none; }
-    .page-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 8px; border: 0; border-radius: 12px; background: transparent; color: var(--ink); font: inherit; text-align: left; }
-    .page-row:active { background: var(--ctl-active); }
-    .page-row[aria-current] { background: var(--accent-soft); }
-    .page-row > svg { flex-shrink: 0; width: 19px; height: 19px; margin-right: 6px; color: var(--accent); }
-    .page-row-text { flex: 1; min-width: 0; line-height: 1.3; }
-    .page-row :is(.file-name, b) { font-size: 15px; font-weight: 500; }
-    .page-row b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .page-row small { display: block; margin-top: 1px; color: var(--ink-3); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .page-row-end { flex-shrink: 0; color: var(--ink-3); font-size: 13px; font-variant-numeric: tabular-nums; }
+    /* ---- Rows of a list of files ---- */
     .page-tile { display: grid; place-items: center; flex-shrink: 0; width: 36px; height: 36px; border-radius: 10px; background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink-2); }
     .page-tile svg { width: 19px; height: 19px; }
     .file-versions-item { min-height: 56px; }
@@ -286,7 +272,6 @@
     .page-tools { max-width: calc(var(--app-w, 100vw) * .6); margin: 0; padding: 0; }
     .page-foot { padding: 6px calc(var(--gutter) + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)); justify-content: flex-end; }
     .page-foot > * { flex: 0 1 160px; }
-    .page-search { width: 240px; height: 32px; }
     .page-seg { height: 32px; }
     .page-seg button { flex: 1 0 auto; padding: 0 12px; }
     .file-version { height: 32px; }

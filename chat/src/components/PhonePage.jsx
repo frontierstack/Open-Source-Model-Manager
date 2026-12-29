@@ -38,7 +38,7 @@ export function Segments({ label, value, options, onChange }) {
  * phone: a 48px bar with the name, `actions` and the close button, `tools`
  * (tabs, a search field) below it, `sub` for a row that belongs to the content
  * but does not scroll, the content, and `foot` for the buttons that finish it. On its side the tools move up into the bar. Used for files
- * (artifacts, sent files) and for the pages of the automation editor.
+ * (artifacts, sent files).
  */
 export default function PhonePage({ name, meta, lead, label, className = '', tools, actions, sub, foot, closeLabel = 'Close', closeDisabled, onClose, children }) {
     const ref = useRef(null);

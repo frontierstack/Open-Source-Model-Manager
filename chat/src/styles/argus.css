@@ -1,0 +1,169 @@
+/* Argus, wherever it shows outside its own view: the row in the sidebar and the
+   card in a chat. The view itself is components/argus/argus.css (loaded with it).
+
+   Colors come from the person's theme and never tint the page: surfaces are the
+   theme's own, the brand is its accent. Amber is kept for approvals only.
+   `--fs` next to a font-size: inside .msg-root the size comes from it
+   (index.css, "Type-scale guard"). */
+
+.argus {
+    --ag-bg: var(--bg-primary);
+    --ag-mist: var(--bg-secondary);
+    --ag-paper: var(--bg-elevated, var(--bg-secondary));
+    --ag-ink: var(--text-primary);
+    --ag-ink2: var(--text-secondary);
+    --ag-ink3: var(--text-tertiary);
+    --ag-line: var(--border-primary);
+    --ag-edge: color-mix(in srgb, var(--text-primary) 24%, transparent);
+    --ag-brand: var(--accent-primary);
+    --ag-tint: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+    --ag-btn: var(--accent-primary);
+    --ag-btnink: var(--accent-ink, #fff);
+    --ag-amber: #f0b04a;
+    --ag-amb: #f5c06a;
+    --ag-ambbg: #372b16;
+    --ag-ambline: #6a5021;
+    --ag-red: var(--error, #ef4444);
+    --ag-redbg: color-mix(in srgb, var(--error, #ef4444) 13%, transparent);
+    --ag-mark: var(--ag-brand);
+    --ag-mark-ink: var(--ag-btnink);
+    --ag-amber-mark: #f0a92e;
+}
+body:is(.theme-light, .theme-research) .argus {
+    --ag-amber: #d98a0b;
+    --ag-amb: #8a5000;
+    --ag-ambbg: #fdf3e0;
+    --ag-ambline: #efd09b;
+    --ag-red: #a3301f;
+    --ag-redbg: #fbe9e5;
+}
+/* "Argus teal": its own brand color, on the same neutral surfaces. */
+.argus[data-skin="argus"] {
+    --ag-brand: #8fd0c9;
+    --ag-tint: color-mix(in srgb, #8fd0c9 15%, transparent);
+    --ag-btn: #8fd0c9;
+    --ag-btnink: #0b2324;
+    --ag-mark: #0f4c4e;
+    --ag-mark-ink: #fff;
+}
+body:is(.theme-light, .theme-research) .argus[data-skin="argus"] {
+    --ag-brand: #0f4c4e;
+    --ag-tint: #e0edea;
+    --ag-btn: #0f4c4e;
+    --ag-btnink: #fff;
+}
+
+.ag-mark { flex: none; display: block; }
+
+/* ---- A job's state: icon and words ---- */
+.ag-st { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; --fs: 13px; font-weight: 500; line-height: 1.3; white-space: nowrap; color: var(--ag-ink); }
+.ag-st > span { font-size: inherit; }
+.ag-sicon { flex: none; color: var(--ag-ink2); }
+.ag-sicon.is-work, .ag-sicon.is-done { color: var(--ag-brand); }
+.ag-sicon.is-you { color: var(--ag-amber); }
+.ag-st.is-you { color: var(--ag-amb); }
+.ag-st.is-stuck, .ag-sicon.is-stuck { color: var(--ag-red); }
+.ag-sicon.is-work { animation: ag-turn 2.4s linear infinite; }
+@keyframes ag-turn { to { transform: rotate(360deg); } }
+
+/* ---- The bar of a job's steps ---- */
+.ag-run { display: flex; gap: 4px; height: 6px; min-width: 0; }
+.ag-run i { flex: 1; min-width: 4px; border-radius: 99px; background: color-mix(in srgb, var(--ag-ink) 11%, transparent); transition: background-color .25s; }
+.ag-run i.is-ask { background: none; box-shadow: inset 0 0 0 1.5px var(--ag-amber); }
+.ag-run i.is-done { background: var(--ag-brand); }
+/* The step being worked on: half done, and moving. */
+.ag-run i.is-now { background: linear-gradient(90deg, var(--ag-brand) 0 40%, color-mix(in srgb, var(--ag-brand) 35%, transparent) 60%, var(--ag-brand) 100%); background-size: 200% 100%; animation: ag-flow 1.8s linear infinite; }
+@keyframes ag-flow { to { background-position: -200% 0; } }
+.ag-run i.is-you { background: var(--ag-amber); }
+.ag-run i.is-stuck { background: var(--ag-red); }
+
+.ag-tag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; --fs: 12px; font-weight: 500; line-height: 1.45; background: var(--ag-mist); color: var(--ag-ink2); white-space: nowrap; }
+.ag-tag.is-ask { background: var(--ag-ambbg); color: var(--ag-amb); }
+.ag-tag.is-you { background: var(--ag-tint); color: var(--ag-ink); }
+
+/* ---- Buttons ---- */
+.ag-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 7px 15px;
+    border: 0; border-radius: 9px; background: var(--ag-btn); color: var(--ag-btnink);
+    font: inherit; font-size: 13.5px; --fs: 13.5px; font-weight: 600; line-height: 1.3; text-align: center; text-decoration: none; cursor: pointer;
+    transition: filter .12s, background-color .12s, box-shadow .12s;
+}
+.ag-btn svg { width: 15px; height: 15px; flex: none; }
+.ag-btn:hover { filter: brightness(1.12); }
+.ag-btn:disabled { opacity: .55; cursor: default; filter: none; }
+.ag-btn.is-alt { background: var(--ag-paper); color: var(--ag-ink); box-shadow: inset 0 0 0 1px var(--ag-edge); }
+.ag-btn.is-alt:hover { background: var(--ag-mist); filter: none; }
+.ag-btn.is-link { background: none; color: var(--ag-ink); padding-inline: 8px; font-weight: 500; }
+.ag-btn.is-link:hover { text-decoration: underline; text-underline-offset: 4px; filter: none; }
+.ag-btn.is-danger { color: var(--ag-red); }
+.ag-btn.is-wide { width: 100%; }
+.argus :is(button, a, input, select, textarea, summary):focus-visible { outline: 2px solid var(--ag-brand); outline-offset: 2px; border-radius: 6px; }
+
+.ag-soft { color: var(--ag-ink2); }
+
+/* ---- The row in the sidebar and the drawer ---- */
+.ag-navmark { display: inline-flex; flex: none; }
+.ag-navcount {
+    margin-left: auto; min-width: 22px; padding: 0 6px; border: 1px solid var(--ag-ambline); border-radius: 6px;
+    background: var(--ag-ambbg); color: var(--ag-amb); font-size: 12px; font-weight: 600; line-height: 18px; text-align: center;
+}
+.ag-navdot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--ag-brand); animation: ag-pulse 1.6s ease-in-out infinite; }
+@keyframes ag-pulse { 50% { opacity: .35; transform: scale(.8); } }
+
+/* ---- The card in a chat ---- */
+.ag-card-chat {
+    display: flex; flex-direction: column; width: 100%; max-width: 560px; margin: 10px 0 6px; overflow: hidden;
+    border: 1px solid var(--ag-line); border-radius: 14px; background: var(--ag-paper); color: var(--ag-ink);
+}
+.ag-card-chat.is-you { border-color: var(--ag-ambline); }
+.ag-cc-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px 10px; }
+.ag-cc-head > div { flex: 1; min-width: 0; }
+.ag-cc-by { display: block; font-size: 11.5px; --fs: 11.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ag-ink2); line-height: 1.3; }
+.ag-cc-title { display: block; font-size: 15px; --fs: 15px; font-weight: 600; line-height: 1.35; letter-spacing: -.005em; overflow-wrap: anywhere; }
+.ag-cc-body { display: grid; gap: 10px; padding: 0 14px 12px; }
+.ag-cc-when { display: flex; align-items: center; gap: 7px; font-size: 13px; --fs: 13px; color: var(--ag-ink2); }
+.ag-cc-when svg { width: 15px; height: 15px; flex: none; }
+.ag-cc-steps { margin: 0; padding: 0; list-style: none; display: grid; }
+.ag-cc-steps li { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 9px; align-items: center; padding: 6px 0; border-top: 1px solid var(--ag-line); font-size: 13.5px; --fs: 13.5px; line-height: 1.4; }
+.ag-cc-steps li:first-child { border-top: 0; }
+.ag-cc-steps li.is-todo > span:nth-child(2) { color: var(--ag-ink2); }
+.ag-cc-n { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: var(--ag-mist); color: var(--ag-ink2); font-size: 11px; --fs: 11px; font-weight: 600; }
+.ag-cc-ask { padding: 11px 12px; border: 1px solid var(--ag-ambline); border-radius: 9px; background: var(--ag-ambbg); display: grid; gap: 9px; }
+.ag-cc-ask b { font-size: 14px; --fs: 14px; font-weight: 600; line-height: 1.4; color: var(--ag-ink); }
+.ag-cc-facts { margin: 0; display: grid; }
+.ag-cc-facts div { display: flex; justify-content: space-between; gap: 14px; padding: 4px 0; font-size: 13px; --fs: 13px; }
+.ag-cc-facts dt { color: var(--ag-ink2); }
+.ag-cc-facts dd { margin: 0; font-weight: 500; text-align: end; }
+.ag-cc-note { margin: 0; font-size: 13.5px; --fs: 13.5px; line-height: 1.5; color: var(--ag-ink2); overflow-wrap: anywhere; }
+.ag-cc-note.is-bad { color: var(--ag-red); }
+.ag-cc-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--ag-line); background: color-mix(in srgb, var(--ag-mist) 55%, transparent); }
+.ag-cc-foot .ag-st { margin-right: auto; }
+.ag-cc-foot .ag-btn { min-height: 32px; padding: 5px 12px; font-size: 13px; --fs: 13px; }
+
+@screen phone {
+    .ag-btn { min-height: 44px; font-size: 15px; --fs: 15px; }
+    .ag-cc-foot .ag-btn { min-height: 40px; font-size: 14px; --fs: 14px; }
+    .ag-cc-foot .ag-st { width: 100%; margin-right: 0; }
+    .ag-cc-foot .ag-btn:not(.is-link) { flex: 1 1 0; }
+    .ag-card-chat { max-width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .ag-sicon.is-work, .ag-navdot, .ag-run i.is-now { animation: none; }
+    .ag-run i, .ag-btn { transition: none; }
+}
+
+/* ---- In a normal chat: the action on a message, the button in a notice ---- */
+.msg-argus .ag-mark { width: 14px; height: 14px; }
+.msg-argus-ask { opacity: 0; transition: opacity .12s; }
+.msg-root:is(:hover, :focus-within) .msg-argus-ask, .msg-argus-ask:is(:focus-visible, .is-active) { opacity: 1; }
+@media (hover: none) { .msg-argus-ask { opacity: 1; } }
+.ag-navrow .ag-navmark + span { flex: 1; min-width: 0; text-align: left; }
+.toast-item .toast-action {
+    margin-top: 6px; padding: 4px 10px; border: 1px solid var(--rule); border-radius: 7px; background: transparent; color: var(--accent);
+    font-size: 12.5px; --fs: 12.5px; font-weight: 600; line-height: 1.4; cursor: pointer;
+}
+.toast-item .toast-action:hover { background: color-mix(in oklab, var(--accent) 12%, transparent); }
+@screen phone {
+    .message-actions-row .msg-argus > span { display: none; }
+    .toast-item .toast-action { min-height: 36px; padding: 6px 14px; font-size: 14px; --fs: 14px; }
+}

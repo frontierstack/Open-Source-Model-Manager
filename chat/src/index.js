@@ -14,6 +14,7 @@ import './styles/settings.css';
 import './styles/panels.css';
 import './styles/files.css';
 import './styles/dialogs.css';
+import './styles/argus.css';
 import App from './App';
 
 const container = document.getElementById('root');
