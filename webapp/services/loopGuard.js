@@ -193,10 +193,12 @@ function makeProgressLedger(opts = {}) {
          * Record an EXECUTED call. Returns { progress, kind } where kind is
          * 'progress' | 'failed' | 'empty' | 'repeated'.
          */
-        record({ toolName, resultHash, failed, empty }) {
+        record({ toolName, resultHash, failed, empty, edit }) {
             totalCalls++;
             const name = toolName || 'tool';
-            const hash = String(resultHash || '');
+            // `edit`: what a successful edit changed. Its receipt is the same every
+            // time ("Replaced 1 occurrences"), so eight edits read as going in circles.
+            const hash = String(resultHash || '') + (edit && resultHash ? '|' + edit : '');
             const seen = hash ? seenResults.has(hash) : false;
             if (hash) seenResults.add(hash);
             if (failed) { bump('failed', name, seen ? WEIGHT_REPEAT : WEIGHT_FRESH); return { progress: false, kind: 'failed' }; }
@@ -1131,10 +1133,21 @@ const DUP_TOOL_RULES = [
 ];
 // Returns { tool, reason } for the first dedicated tool a run_python/run_node
 // program duplicates, or null. Conservative by design (see comment above).
+// A script that calls localhost without having started anything there: a live app
+// runs in a container of its own, so it finds nothing (or the sandbox proxy).
+function callsLocalhost(code) {
+    const s = String(code || '');
+    return /https?:\/\/(?:localhost|127\.0\.0\.1):\d{2,5}/.test(s) && /\b(?:requests|urllib|urlopen|httpx|aiohttp|fetch|axios|curl|http\.(?:get|request)|websockets?)\b/.test(s)
+        && !/\bPopen\b|\bspawn\(|\.listen\(|serve_forever|app\.run\(|uvicorn|TestServer|createServer/.test(s);
+}
+
 function codeDuplicatesTool(code) {
     const s = String(code || '');
     if (s.length < 12) return null;
+    // The source of an app, written to its folder: no report, whatever markup it holds.
+    const appSource = /\/workspace\/web\//.test(s);
     for (const [re, tool, reason] of DUP_TOOL_RULES) {
+        if (appSource && tool === 'create_report') continue;
         if (re.test(s)) return { tool, reason };
     }
     return null;
@@ -1257,7 +1270,7 @@ function makeErrorStreakTracker(opts = {}) {
 
 // Tools whose answer depends on files in the workspace: the same call after an
 // edit is a new test, not a repeat.
-const RUNS_FILES_RE = /^(run_python|run_node|run_npm|run_bash|compile_code|build_web_app|preview_html|gdb_batch)$/;
+const RUNS_FILES_RE = /^(run_python|run_node|run_npm|run_bash|compile_code|build_web_app|run_app|preview_html|gdb_batch)$/;
 
 /** Whether `ran` (a script, or the sources and folders of a build) covers the
  *  file `target`; both may be written with or without /workspace/. */
@@ -1291,6 +1304,7 @@ module.exports = {
     codeNeedsBrowser,
     commandInstallsBrowser,
     codeDuplicatesTool,
+    callsLocalhost,
     errorSignature,
     makeErrorStreakTracker,
     normalizeNarration,
