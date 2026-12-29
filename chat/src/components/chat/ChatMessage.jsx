@@ -102,6 +102,8 @@ const TOOL_VERBS = {
     gdb_batch: 'Running the debugger',
     send_file: 'Sending file',
     compile_code: 'Compiling',
+    build_web_app: 'Building the page',
+    code_libraries: 'Looking up libraries',
     run_python: 'Running script',
     run_node: 'Running script',
     make_downloadable: 'Preparing download',

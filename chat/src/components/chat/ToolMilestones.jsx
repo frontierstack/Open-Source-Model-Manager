@@ -66,6 +66,8 @@ const VERBS = {
     unzip_file:        ['Extracting zip',          'Extracted'],
     send_file:         ['Sending file',            'Sent file'],
     compile_code:      ['Compiling',               'Compiled'],
+    build_web_app:     ['Building the page',       'Built the page'],
+    code_libraries:    ['Looking up libraries',    'Looked up libraries'],
     run_python:        ['Running Python',          'Ran Python'],
     run_node:          ['Running Node',            'Ran Node'],
     run_bash:          ['Running bash',            'Ran bash'],

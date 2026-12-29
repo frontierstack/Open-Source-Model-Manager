@@ -23,7 +23,7 @@ export function originOf(call, name) {
     return {
         tool, host, fetched: fetched && !/^(browser-agent-|screenshot)/i.test(name), sure: named,
         // Handed to the user: on request, or a program that was built for them.
-        delivered: tool === 'make_downloadable' || tool === 'compile_code',
+        delivered: tool === 'make_downloadable' || tool === 'compile_code' || tool === 'build_web_app',
         source: lastPart(args.sourcePath),
         purpose: typeof call.purpose === 'string' ? call.purpose.trim() : '',
     };
