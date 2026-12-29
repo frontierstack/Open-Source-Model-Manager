@@ -9,7 +9,7 @@
  * carry the catalog at all and today can't call tools.
  *
  * WHAT IT DOES NOT TOUCH (the no-regression contract): the tool REGISTRY and
- * name-based dispatch (chatTools.toolRegistry / executeToolCall / the automation
+ * name-based dispatch (chatTools.toolRegistry / executeToolCall / the Argus
  * engine / /v1 passthrough / load_skill) are unchanged — a tool the model names
  * still dispatches whether or not it was advertised. This module only decides
  * which tool SCHEMAS ride in the request `tools` array for a chat turn.
@@ -101,11 +101,12 @@ const CORE_DIFFUSION = ['web', 'base64_decode', 'run_python', 'read_file', 'load
 // for known-critical intents regardless of embeddings. GENERIC capability
 // triggers only (no topics/domains). A rule fires if its regex hits the query.
 const INTENT_RULES = [
-    // Recurring / triggered work -> the automation engine. Without this the model
-    // never sees build_automation and falls back to "write a cron job yourself".
-    // Kept ahead of the web rule: "every morning fetch the latest news" matches
-    // both, and the automation is the thing the user actually asked for.
-    [/\b(automat\w*|schedule[ds]?|scheduling|recurring|cron|workflow|every (morning|day|night|hour|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d+\s*(min|hour|day))|each (morning|day|week)|daily|hourly|weekly|notify me when|alert me when|let me know when|monitor (this|the|a) (page|site|url)|keep an eye on)\b/i, ['build_automation']],
+    // Recurring / watched / background work -> Argus, the background agent.
+    // Without this the model never sees send_to_argus and falls back to "write a
+    // cron job yourself". Kept ahead of the web rule: "every morning fetch the
+    // latest news" matches both, and the schedule is what was asked for.
+    [/\b(argus|automat\w*|background (job|task|agent)|in the background|schedule[ds]?|scheduling|recurring|cron|workflow|every (morning|day|night|hour|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d+\s*(min|hour|day))|each (morning|day|week)|daily|hourly|weekly|notify me when|alert me when|let me know when|monitor (this|the|a) (page|site|url)|keep an eye on)\b/i, ['send_to_argus']],
+    [/\b(send|hand|pass|give|forward|delegate|assign)\b[^.\n]{0,30}\bto (the |my )?agent\b/i, ['send_to_argus']],
     // Multi-part / parallel work -> worker agents (delegate is core, but naming
     // it here pins it through the per-conversation selection cache too).
     [/\b(in parallel|simultaneously|concurrently|at the same time|side by side|(two|three|four|multiple|several|parallel|separate|different|\d+) (agents?|workers?|researchers?|assistants?|sub-?agents?|sub-?tasks?)|\bdelegate\b|\b(compare|comparison|contrast|versus|vs\.?)\b|\b(each|all|every one) of (these|those|the following|them)\b|\bboth\b[^.\n]{0,40}\b(sites?|urls?|pages?|files?|repos?|companies|products?|options?|topics?|papers?|articles?)\b)/i, ['delegate']],

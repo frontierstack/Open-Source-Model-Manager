@@ -132,9 +132,9 @@ const THEMES = [
         attachments: ['pdf', 'document', 'email'],
     },
     {
-        key: 'automation', label: 'Automations',
-        description: 'Building scheduled or event-driven workflows (monitors, digests, alerts).',
-        tools: ['build_automation'],
+        key: 'automation', label: 'Scheduled work',
+        description: 'Handing recurring or watched work to Argus, the background agent (monitors, digests, alerts).',
+        tools: ['send_to_argus'],
         text: /\b(automat(e|ion|ions)|every (morning|day|hour|week|night|monday|weekday)|schedule[ds]?|recurring|cron|alert me|notify me|remind me|monitor (a|the|this|my) |digest|when(ever)? .{0,30}(changes|updates|posts))\b/i,
         textWeight: 2,
         attachments: [],

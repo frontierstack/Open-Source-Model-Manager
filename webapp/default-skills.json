@@ -1992,7 +1992,7 @@
   },
   {
     "name": "chart_plot",
-    "description": "Draw a chart as a PNG image file, for a PDF or an automation. In the chat use render_chart. Bar, horizontal bar, stacked, line, area, combo bar+line, scatter, pie, donut via matplotlib.",
+    "description": "Draw a chart as a PNG image file, for a PDF or a report. In the chat use render_chart. Bar, horizontal bar, stacked, line, area, combo bar+line, scatter, pie, donut via matplotlib.",
     "type": "tool",
     "parameters": {
       "type": "string?",

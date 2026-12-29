@@ -26,17 +26,17 @@ function buildInstant() {
     return `Today is ${todayText()}. The user's instructions — their system prompt and their messages — come first. Answer directly and briefly, in the user's language; start with the answer itself.`;
 }
 
-const GATED = ['web', 'run_python', 'create_tool', 'create_report', 'make_downloadable', 'create_file', 'render_chart', 'count_entries', 'preview_html', 'build_web_app', 'run_app', 'build_automation', 'delegate', 'find_tools'];
+const GATED = ['web', 'run_python', 'create_tool', 'create_report', 'make_downloadable', 'create_file', 'render_chart', 'count_entries', 'preview_html', 'build_web_app', 'run_app', 'send_to_argus', 'delegate', 'find_tools'];
 
 /**
  * @param {object} o
  * @param {Set<string>|null} o.tools        tools offered this turn; null = all
  * @param {boolean} o.delegate              parallel workers offered
- * @param {boolean} o.automation            build_automation exists for this account
+ * @param {boolean} o.argus                 send_to_argus is offered (a normal chat, not an Argus turn)
  * @param {number}  o.maxTimeoutSeconds
  */
-function build({ tools = null, delegate = true, automation = true, maxTimeoutSeconds = 1800 } = {}) {
-    const has = n => (n === 'delegate' ? delegate && (!tools || tools.has(n)) : n === 'build_automation' ? automation : !tools || tools.has(n));
+function build({ tools = null, delegate = true, argus = true, maxTimeoutSeconds = 1800 } = {}) {
+    const has = n => (n === 'delegate' ? delegate && (!tools || tools.has(n)) : n === 'send_to_argus' ? argus : !tools || tools.has(n));
     const key = `${new Date().toISOString().slice(0, 10)}|${maxTimeoutSeconds}|${GATED.map(n => (has(n) ? 1 : 0)).join('')}`;
     const hit = cache.get(key);
     if (hit) return hit;
@@ -111,7 +111,7 @@ function build({ tools = null, delegate = true, automation = true, maxTimeoutSec
         'Scripts do not run inside a PDF: calculate every number first and write the value.',
     ]);
     section('RECURRING WORK', [
-        has('build_automation') && 'For anything repeated or triggered ("every morning", "tell me when", "monitor this page") use build_automation, this server\'s own automation engine. Never suggest cron, a script or a GitHub Action.',
+        has('send_to_argus') && 'Anything repeated or watched ("every morning", "tell me when", "monitor this page"), or "send this to Argus / the agent": call send_to_argus, this server\'s background agent. Never suggest cron or a script.',
     ]);
     if (has('delegate')) section('PARALLEL WORKERS (delegate)', [
         'A request with 2 or more INDEPENDENT parts that each need several searches, pages or files: call delegate ONCE with every part as a self-contained brief (goal, where to look, what to return), then answer from the reports without redoing the work. The user does not have to ask for it.',
