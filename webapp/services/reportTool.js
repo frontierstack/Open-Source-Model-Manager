@@ -43,7 +43,26 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
         }
         return null;
     }
-    async function write(file, data) { await fs.writeFile(file, data); await fs.chmod(file, 0o666).catch(() => {}); }
+    // Written beside the file and renamed in: a reader never sees half a file.
+    async function write(file, data) {
+        const tmp = `${file}.${process.pid}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.tmp`;
+        try { await fs.writeFile(tmp, data); await fs.chmod(tmp, 0o666).catch(() => {}); await fs.rename(tmp, file); }
+        catch (e) { await fs.unlink(tmp).catch(() => {}); await fs.writeFile(file, data); await fs.chmod(file, 0o666).catch(() => {}); }
+    }
+    // One call at a time per workspace. Calls of one model answer run side by
+    // side, and two fill_template calls read the same saved progress, each
+    // wrote its own part and the later write dropped the other's; a read in
+    // the middle of a write found no report at all and started a new one
+    // (seen live: a report at 14 of 19 parts fell back to 1).
+    const fillQueues = new Map();
+    function inTurn(key, fn) {
+        const prev = fillQueues.get(key) || Promise.resolve();
+        const run = prev.catch(() => {}).then(fn);
+        const tail = run.catch(() => {});
+        fillQueues.set(key, tail);
+        tail.then(() => { if (fillQueues.get(key) === tail) fillQueues.delete(key); });
+        return run;
+    }
 
     // Workspace pictures named in the text become part of the page.
     async function loadImages(root, text) {
@@ -371,10 +390,12 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
         for (const n of (await fs.readdir(dir).catch(() => [])).filter(x => x.endsWith('.fill.json'))) {
             try { const st = JSON.parse(await fs.readFile(path.join(dir, n), 'utf8')); if (!hash || st.hash === hash) out.push(st); } catch (_) { /* unreadable */ }
         }
-        return out.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+        // Newest first; among reports still being filled, the one furthest along.
+        const doneOf = (st) => Object.values(st.parts || {}).filter(v => v && v.ok).length + (st.omitted || []).length;
+        return out.sort((a, b) => (a.delivered || b.delivered ? 0 : doneOf(b) - doneOf(a)) || String(b.at || '').localeCompare(String(a.at || '')));
     }
     // What the model sent, as [{ id, html }] — it varies the shape.
-    function sentParts(args) {
+    function sentParts(args, ids) {
         const out = [];
         const push = (id, html) => { if (typeof html === 'string' && html.trim()) out.push({ id: String(id || '').trim(), html }); };
         let parts = args.parts ?? args.sections ?? args.filled;
@@ -382,6 +403,11 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
         if (Array.isArray(parts)) for (const x of parts) { if (isObj(x)) push(x.id || x.part || x.name || x.section, x.html ?? x.content ?? x.code ?? x.body); else if (typeof x === 'string') push('', x); }
         else if (isObj(parts)) for (const [k, v] of Object.entries(parts)) push(k, isObj(v) ? (v.html ?? v.content ?? v.code) : v);
         if (!out.length && (args.html || args.content)) push(args.part || args.id || args.section || '', args.html || args.content);
+        // Parts written beside `parts` instead of inside it ({"parts": {"s1": …},
+        // "s2": "<section …"}): a key that is a part id and holds markup.
+        if (ids) for (const [k, v] of Object.entries(args)) {
+            if (typeof v === 'string' && ids.has(k) && /^\s*</.test(v) && !out.some(o => o.id === k)) push(k, v);
+        }
         return out;
     }
     function resolvePart(split, id, html) {
@@ -472,12 +498,16 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
             };
         },
         async execute(args = {}, ctx) {
+            const key = await workspaceOf(ctx).catch(() => 'none');
+            return inTurn(String(key), () => fill._fill(args, ctx));
+        },
+        async _fill(args = {}, ctx) {
             const T = ctx && ctx._promptTemplate;
             if (!T || T.mode !== 'parts') return { success: false, error: 'no HTML template is attached to these instructions — use create_report' };
             const split = splitOf(T);
             const root = await workspaceOf(ctx);
             const hash = hashOf(T);
-            const sent = sentParts(args);
+            const sent = sentParts(args, new Set(split.parts.map(p => p.id)));
             const edits = (Array.isArray(args.edits) ? args.edits : asArray(args.edits)).filter(isObj).slice(0, 30);
             const omit = asList(args.omit ?? args.skip);
             const show = asList(args.show);
@@ -489,7 +519,12 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
             // one already delivered.
             const all = await listFills(root, hash);
             const want = args.filename ? RB.fileBase(args.filename) : (ctx._fillBase || '');
-            let state = (want && all.find(s => s.base === want)) || (!args.new && all.find(s => !s.delivered)) || (!args.new && acting && all[0]) || null;
+            // `new` starts another report once one is finished. While one is
+            // still being filled it would throw the accepted parts away, so
+            // the report in progress is kept and the result says so.
+            const filling = all.find(s => !s.delivered && Object.values(s.parts || {}).some(v => v && v.ok));
+            const keptInstead = !!(args.new && filling);
+            let state = (keptInstead && filling) || (want && all.find(s => s.base === want)) || (!args.new && all.find(s => !s.delivered)) || (!args.new && acting && all[0]) || null;
             if (!state) {
                 let base = RB.fileBase(args.filename, plainText(args.title) || split.title || T.name || 'report');
                 for (let n = 2; all.some(s => s.base === base); n++) base = `${base.replace(/-\d+$/, '')}-${n}`;
@@ -600,6 +635,7 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
             const haveNotSent = remaining.filter(id => !next[id] && !rejected[id] && ctx._fillShown.has(`${state.base}:${id}`));
             if (haveNotSent.length) lines.push(`Still to send (you already have their HTML above): ${haveNotSent.join(', ')}.`);
             if (unseen.length && !Object.keys(next).length) lines.push(`Not handed out yet: ${unseen.join(', ')} — call fill_template again (or show) for their HTML.`);
+            if (keptInstead) lines.push(`"new" was not applied: the report "${state.base}" is still being filled and its accepted parts are kept. Go on with the remaining parts.`);
             if (state.delivered && !changed) lines.push(`The report "${state.base}" is already delivered. Send changed parts or edits to update it, or new:true to start another report from the template.`);
             // A call that brought at least one part in is progress, not a
             // failed call: the parts it returned are listed with what to fix.

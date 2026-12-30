@@ -441,6 +441,63 @@ function buildShardJobs({ path, shards, ask, lines }) {
     }));
 }
 
+// "Go find X in this" — the request is a search, not a review.
+const SEARCH_INTENT_RE = /\b(find|locate|search|look (?:through|into|up|at)|dig (?:into|through)|track down|trace|hunt|figure out|work out|investigate|identify|spot|pinpoint|where (?:is|are|was|were|does|did|do)|when (?:did|does|was|were|is)|which (?:line|lines|part|entry|entries|request|user|host|file)|what (?:caused|happened|went wrong|changed|is causing|broke)|why (?:did|does|is|was|are|were)|root cause|first (?:time|occurrence|error|failure))\b/i;
+function wantsSearch(text) { return SEARCH_INTENT_RE.test(String(text || '')); }
+
+// A file too long to read in line ranges: n contiguous parts, each searched.
+function searchParts({ lines, n }) {
+    const k = Math.max(2, Math.min(n | 0, Math.floor((lines || 0) / 200)));
+    if (!lines || k < 2) return [];
+    const size = Math.ceil(lines / k);
+    const out = [];
+    for (let i = 0; i < k; i++) { const start = i * size + 1; if (start > lines) break; out.push({ start, end: Math.min(lines, (i + 1) * size) }); }
+    return out;
+}
+// One part as its own file: every line keeps its number in the ORIGINAL file
+// in front ("8437| …"), so a hit found in the part is cited correctly without
+// arithmetic, and a search of the part never returns a teammate's lines.
+function numberedPart(allLines, start, end) {
+    const out = [];
+    for (let i = start; i <= end && i <= allLines.length; i++) out.push(`${i}| ${allLines[i - 1]}`);
+    return out.join('\n') + '\n';
+}
+function buildSearchJobs({ path, parts, ask, lines }) {
+    const base = String(path).split('/').pop();
+    return parts.map((p, i) => ({
+        name: `${base} lines ${p.start}-${p.end}`,
+        effort: 'low',
+        task: `Search lines ${p.start}-${p.end} of ${path} (${lines} lines in all; teammates search the other parts at the same time) for what the user asked: ${String(ask || '').replace(/\s+/g, ' ').trim().slice(0, 400)}. `
+            + `Your part is saved as its own file: ${p.file} — every line starts with its line number in the original file and "| ". It is too long to read whole: `
+            + `run grep_code on YOUR PART FILE (directory = that file) with several patterns that fit the request — the names and words in it, errors and failures, changes of state — then read_file a few lines around the hits that matter. `
+            + `The MOMENT you find something that answers the request, or a lead the others should follow in their parts (an id, a name, a time, a value that changed), post it with share_finding (important=true for the cause or the first occurrence) — do not wait for your report. `
+            + `Check TEAM FINDINGS at each step: when a teammate posts a lead, search your part for it. `
+            + `Report: the exact lines that answer the request (with the original line numbers in front of them), what they show, and what you checked and ruled out. If your part holds nothing relevant, say so in one line.`,
+    }));
+}
+
+// The lead keeps getting the same result from one tool: a teammate with a
+// clean context takes the sub-problem and solves it another way.
+function buildFreshEyesJob({ tool, steps = [], goal = '', why = '' }) {
+    const clip = (t, n) => { const x = String(t || '').replace(/\s+\n/g, '\n').trim(); return x.length > n ? `${x.slice(0, n)} …` : x; };
+    const tried = steps.map((st, i) => `${i + 1}. ${st.purpose || `${st.tool}(${st.target || ''})`}`).join('\n');
+    const last = steps[steps.length - 1] || {};
+    const targets = [...new Set(steps.map(st => st.target).filter(t => t && /^\/workspace\//.test(t)))];
+    const what = clip((steps.find(st => st.purpose) || {}).purpose || `${tool} step`, 60).replace(/\.$/, '');
+    return {
+        name: `Fresh look: ${what}`,
+        effort: 'low',
+        task: [
+            `A teammate is stuck on ONE step of a larger task and needs a second pair of eyes. Solve that step yourself, independently, with a DIFFERENT approach — do not repeat what was tried.`,
+            goal ? `\nThe overall task (context only — do not do all of it): ${clip(goal, 500)}` : '',
+            `\nWhat the teammate tried with ${tool}${why ? ` (${why})` : ''}:\n${tried || '(not recorded)'}`,
+            last.head ? `\nWhat every attempt returned:\n${clip(last.head, 700)}` : '',
+            targets.length ? `\nFiles involved: ${targets.join(', ')}` : '',
+            `\nStart by reading the real input yourself (read_file / grep_code on the files above) instead of trusting the teammate's reading of it: the usual cause is a wrong assumption about the input, the algorithm or its state between items. Test your result. The moment it works, post the key result with share_finding (important=true). Report: the result itself (exact values), the working code or method in full, and the one thing the earlier attempts got wrong.`,
+        ].filter(Boolean).join('\n'),
+    };
+}
+
 // Model prompt: split one page / repo / document by PART or ANGLE.
 function buildSplitTask({ ask, target, lanes, context = '', instructions = '' }) {
     return [
@@ -484,4 +541,5 @@ module.exports = {
     sameName, findTeammate,
     createBoard, cacheKey, cacheKind, isMutating, targetOf, summarizeResult, stableStringify,
     renderForAgent, renderForLead, renderGoals, wantsSplit, fileShards, buildShardJobs, buildSplitTask,
+    wantsSearch, searchParts, numberedPart, buildSearchJobs, buildFreshEyesJob,
 };

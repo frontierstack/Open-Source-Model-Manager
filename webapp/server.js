@@ -1533,6 +1533,7 @@ function capToolResultForModel(content, capChars, toolName) {
 // the tail and trigram diversity stays high inside any 4k window). See the
 // module header for the full signal list.
 const loopGuard = require('./services/loopGuard');
+const argsSpill = require('./services/argsSpill');
 const { REASONING_LOOP_MAX_RETRIES, makeReasoningLoopDetector, makeContentLoopDetector, makeToolArgsLoopDetector } = loopGuard;
 
 // Textual `<tool_call>` extractor. Some chat templates (notably Qwen3 +
@@ -23456,6 +23457,56 @@ const chatStreamHandlerInner = async (req, res) => {
         };
         const artifactBucket = () => (toolCtx && toolCtx.workspaceBucket)
             || (conversationId ? 'conv-' + String(conversationId).replace(/[^A-Za-z0-9_-]/g, '_') : null);
+        // ── A second pair of eyes ─────────────────────────────────────────
+        // The lead keeps getting the same result from one tool (seven decoder
+        // scripts with identical output, live): while it is told to change
+        // approach, a free teammate takes that one step with a clean context
+        // and solves it another way. The result reaches the lead like any
+        // job report, and on the team board the moment it is found.
+        let freshEyesCount = 0;
+        const freshEyesTools = new Set();
+        const callFreshEyes = (toolName, why) => {
+            try {
+                if (process.env.SWARM_FRESH_EYES === '0' || req.delegate || req.sidecar) return false;
+                if (!toolCtx || !toolCtx._assistantJobs || !toolCtx.assistantModel) return false;
+                if (handoff.toolsForbidden || (handoff.engaged && !handoff.legwork) || (modelRoles && modelRoles.mode === 'off')) return false;
+                if (freshEyesCount >= FRESH_EYES_MAX || freshEyesTools.has(toolName)) return false;
+                if (turnEnded || assistantDraining || assistantRevising || streamAbortController.signal.aborted) return false;
+                const jobs = toolCtx._assistantJobs;
+                if (jobs.size >= (toolCtx.assistantMaxJobs || ASSISTANT_MAX_JOBS)) return false;
+                const steps = leadStepLog.filter(st => st.tool === toolName && !st.running).slice(-4);
+                if (steps.length < 2) return false;
+                const assistant = toolCtx.assistantModel;
+                const item = swarmBoard.buildFreshEyesJob({ tool: toolName, steps, why, goal: (toolCtx._handoffGoal && toolCtx._handoffGoal.userText) || leadHandoff.cleanAsk(latestUserText) });
+                freshEyesCount += 1;
+                freshEyesTools.add(toolName);
+                const chip = openHandoffChip({
+                    type: 'native_tool_call', label: 'ask_assistant', model: targetModel,
+                    purpose: `Asking a teammate for a fresh look: ${item.name.replace(/^Fresh look: /, '')}`,
+                    query: item.name.slice(0, 60),
+                    args: { requests: [{ name: item.name, task: item.task }], freshEyes: true },
+                    contentOffset: Math.max(0, Math.min(lastToolContentOffset, fullResponse.length)),
+                    _startedAt: Date.now(),
+                });
+                const view = Object.create(toolCtx);
+                view._assistantChipId = chip.toolCallId;
+                const started = startAssistantJobs(view, [item], assistant, { origin: 'fresh' });
+                if (!started.length) { closeHandoffChip(chip, { purpose: 'No teammate was free for a fresh look', result: { jobs: [] } }); return false; }
+                console.log(`[Swarm] fresh eyes: ${toolName} ${why} — a teammate takes the step: "${item.name}"`);
+                logChatActivity(`Team: ${toolName} kept giving the same result — a teammate is taking a fresh look ("${item.name}")`);
+                pendingJobsNote = {
+                    role: 'system',
+                    content: `[A teammate is now taking a fresh, independent look at the step you are stuck on ("${item.name.replace(/^Fresh look: /, '')}"). Do NOT try it again yourself: go on with the other parts of the task. Its result is delivered to you when it lands, and appears under TEAM FINDINGS as soon as it is found.]`,
+                };
+                const promises = started.map(d => (jobs.get(d.id) || {}).promise).filter(Boolean);
+                Promise.allSettled(promises).then(() => {
+                    const rows = started.map(d => jobs.get(d.id)).filter(Boolean).map(j => ({ id: j.id, name: j.name, model: j.model || assistant, status: j.status, calls: j.calls || 0, ...(typeof j.seconds === 'number' ? { seconds: j.seconds } : {}), ...(j.error ? { error: j.error } : {}) }));
+                    chip.assistantJobs = rows;
+                    closeHandoffChip(chip, { purpose: `A teammate took a fresh look${rows[0] && rows[0].status === 'done' ? '' : ' (not finished)'}`, result: { model: assistant, requestedBy: targetModel, jobs: rows } });
+                }).catch(() => {});
+                return true;
+            } catch (e) { console.warn('[Swarm] fresh eyes skipped:', e.message); return false; }
+        };
         const scheduleArtifactLegwork = async (reason, { minFiles = 1 } = {}) => {
             try {
                 if (!artifactTurnActive() || artifactInFlight || artifactBatches >= HANDOFF_ARTIFACT_BATCHES) return false;
@@ -23613,9 +23664,17 @@ const chatStreamHandlerInner = async (req, res) => {
         // angle (one short no-tools call). Reads are shared on the team board,
         // so every agent may open the same page without a second fetch.
         let swarmSplit = null;
+        // What the user wrote, without the attached file's own text (a log is
+        // full of "error" and "check").
+        const splitAsk = leadHandoff.cleanAsk(latestUserText);
+        const splitSearch = swarmBoard.wantsSearch(splitAsk);
+        // Swarm profile: a big file handed over this turn is team work
+        // whatever the verb.
+        const splitAnyBigFile = !!(modelRoles && modelRoles.mode === 'always') && Array.isArray(req.body && req.body.attachments) && req.body.attachments.length > 0;
+        const splitWanted = swarmBoard.wantsSplit(splitAsk) || splitSearch;
         if (handoff.engaged && swarmBoard.wantsSplit(latestUserText)) console.log(`[Swarm] split check: legwork=${handoff.legwork} singleRead=${!!handoff.singleRead} rolesLegwork=${modelRoles && modelRoles.legwork} tools=${!handoff.toolsForbidden} jobs=${!!toolCtx._assistantJobs}`);
         if (handoff.engaged && (handoff.legwork || handoff.singleRead) && !(modelRoles && modelRoles.legwork === false) && !handoff.toolsForbidden && toolCtx._assistantJobs
-            && process.env.SWARM_SPLIT !== '0' && swarmBoard.wantsSplit(latestUserText)) {
+            && process.env.SWARM_SPLIT !== '0' && (splitWanted || splitAnyBigFile)) {
             try {
                 // The lead has nothing to integrate until the parts are in, so its
                 // own copy takes a part too (see _lendLane).
@@ -23628,12 +23687,12 @@ const chatStreamHandlerInner = async (req, res) => {
                     const dir = bucket ? sandboxRunner.workspaceBucketDir(req.userId, bucket) : null;
                     if (dir) {
                         const inv = await sandboxRunner.listWorkspaceFiles(req.userId, bucket, { maxFiles: 400, maxDepth: 6 });
-                        const files = (inv.files || []).filter(f => f.size && f.size > 2000 && f.size < SWARM_SPLIT_MAX_BYTES && !/\.(png|jpe?g|gif|webp|pdf|zip|gz|tgz|7z|rar|exe|dll|bin|so|pcapng?|evtx|msi|xlsx?|docx?)$/i.test(f.rel));
+                        const files = (inv.files || []).filter(f => f.size && f.size > 2000 && f.size < SWARM_SEARCH_MAX_BYTES && !/\.(png|jpe?g|gif|webp|pdf|zip|gz|tgz|7z|rar|exe|dll|bin|so|pcapng?|evtx|msi|xlsx?|docx?)$/i.test(f.rel));
                         const askLow = latestUserText.toLowerCase();
                         let named = files.filter(f => askLow.includes(`/workspace/${f.rel}`.toLowerCase()) || (path.basename(f.rel).length >= 5 && askLow.includes(path.basename(f.rel).toLowerCase())));
                         if (!named.length) {
                             const ups = files.filter(f => f.rel.startsWith('uploads/'));
-                            if (ups.length === 1 && /\b(this|the|attached|uploaded)\s+(file|code|script|source|log|document)\b/i.test(latestUserText)) named = ups;
+                            if (ups.length === 1 && (splitAnyBigFile || /\b(this|the|attached|uploaded)\s+(file|code|script|source|log|logs|document|dump|output|trace|capture|export|data)\b/i.test(splitAsk))) named = ups;
                         }
                         if (named.length === 1) {
                             const full = path.join(dir, named[0].rel);
@@ -23647,8 +23706,34 @@ const chatStreamHandlerInner = async (req, res) => {
                                 // At most ~700 lines per agent (with light thinking; a 663-line share with thinking off came
                                 // back with approximate line numbers and invented
                                 // items. Parts past the free lanes queue.
-                                const shards = swarmBoard.fileShards({ path: `/workspace/${named[0].rel}`, lines, lanes: Math.max(lanes, Math.ceil(lines / SWARM_SPLIT_SHARD_LINES)), minLines: SWARM_SPLIT_MIN_LINES, maxShards: SWARM_SPLIT_MAX });
-                                if (shards.length >= 2) {
+                                const shards = (splitWanted && buf.length < SWARM_SPLIT_MAX_BYTES) ? swarmBoard.fileShards({ path: `/workspace/${named[0].rel}`, lines, lanes: Math.max(lanes, Math.ceil(lines / SWARM_SPLIT_SHARD_LINES)), minLines: SWARM_SPLIT_MIN_LINES, maxShards: SWARM_SPLIT_MAX }) : [];
+                                // Too long to READ in ranges (or a search rather
+                                // than a review): each agent SEARCHES one part,
+                                // saved as its own file with the original line
+                                // numbers in front, and posts what it finds at
+                                // once; the lead works on the whole file meanwhile.
+                                const perShard = shards.length ? lines / shards.length : Infinity;
+                                const searchMode = lines >= SWARM_SEARCH_MIN_LINES && (splitSearch || perShard > SWARM_SPLIT_SHARD_LINES * 1.3 || !splitWanted);
+                                if (searchMode) {
+                                    const parts = swarmBoard.searchParts({ lines, n: Math.min(SWARM_SPLIT_MAX, Math.max(2, lanes)) });
+                                    if (parts.length >= 2) {
+                                        const all = buf.toString('utf8').split('\n');
+                                        const partsDir = path.join(dir, 'parts');
+                                        await fs.mkdir(partsDir, { recursive: true });
+                                        await fs.chmod(partsDir, 0o777).catch(() => {});
+                                        const stem = path.basename(named[0].rel).replace(/[^\w.-]+/g, '_').slice(0, 60);
+                                        for (let i = 0; i < parts.length; i++) {
+                                            const name = `${stem}.part${i + 1}of${parts.length}.txt`;
+                                            const full2 = path.join(partsDir, name);
+                                            await fs.writeFile(full2, swarmBoard.numberedPart(all, parts[i].start, parts[i].end));
+                                            await fs.chmod(full2, 0o666).catch(() => {});
+                                            parts[i].file = `/workspace/parts/${name}`;
+                                        }
+                                        const jobs = swarmBoard.buildSearchJobs({ path: `/workspace/${named[0].rel}`, parts, ask: splitAsk, lines });
+                                        swarmSplit = { kind: 'file-search', target: `/workspace/${named[0].rel}`, lines, items: jobs,
+                                            leadNote: `[SYSTEM: SWARM — ${jobs.length} agents are searching ${named[0].rel} (${lines} lines) right now, one part each (${parts.map(p => `lines ${p.start}-${p.end}`).join(', ')}), and post what they find under TEAM FINDINGS while they work. Work WITH them, at the same time: run your own searches over the WHOLE file (grep_code on /workspace/${named[0].rel}) for the big picture, follow up at once on what a teammate posts, and tell the team what you find with share_finding so they can check their parts for it. Do not read long ranges yourself. Answer as soon as the request is answered with exact lines — you do not have to wait for agents that are still searching parts that no longer matter.]` };
+                                    }
+                                } else if (shards.length >= 2) {
                                     const jobs = swarmBoard.buildShardJobs({ path: `/workspace/${named[0].rel}`, shards, ask, lines });
                                     swarmSplit = { kind: 'file', target: `/workspace/${named[0].rel}`, lines, items: jobs,
                                         leadNote: `[SYSTEM: SWARM — your agents are reviewing ${named[0].rel} (${lines} lines) in parallel, one part each: ${jobs.map(j => j.task.match(/lines \d+-\d+/)[0]).join(', ')}. Do NOT read the whole file yourself. Their findings reach you as they work, with exact line numbers taken from read_file: use them as they stand and re-check only a finding that looks doubtful (one targeted read). Then write ONE combined answer.]` };
@@ -24339,7 +24424,7 @@ const chatStreamHandlerInner = async (req, res) => {
         // Absolute per-turn CALL cap. MAX_TOOL_ITERATIONS bounds ROUNDS, not
         // calls — a round of 6 parallel calls × 50 rounds is 300 executions.
         // Backstop only; every guard above should fire long before it.
-        const MAX_TOOL_CALLS_PER_TURN = parseInt(process.env.MAX_TOOL_CALLS_PER_TURN || '150', 10);
+        const MAX_TOOL_CALLS_PER_TURN = parseInt(process.env.MAX_TOOL_CALLS_PER_TURN || '400', 10);
         let toolCallCapHit = false;
         // Monotonic sequence for toolCallHistory entries. The redundancy
         // backstop WINDOWS on it after a checkpoint instead of clearing the
@@ -24548,6 +24633,10 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // this round's tool calls are DISCARDED (never dispatched), the
             // round aborts with 'tool_args_loop' and the outer loop nudges.
             const roundArgsDetector = makeToolArgsLoopDetector();
+            // Text that follows a tool call and continues its JSON (the model
+            // closed the call too early) is held back and put into the call's
+            // arguments at the end of the answer — see services/argsSpill.js.
+            const argsSpillCatcher = argsSpill.makeCatcher();
             let loopSentinel = 'reasoning_loop';
             const roundAbortController = new AbortController();
             let loopDetectedThisRound = false;
@@ -25007,6 +25096,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                             // those blocks removed so the UI never sees the raw
                                             // XML. Buffer state inside the extractor handles
                                             // tags split across SSE chunks.
+                                            if (rawContent && accumulatedToolCalls.length && !textualToolCallExtractor.pending()) rawContent = argsSpillCatcher.take(rawContent);
                                             const { passthrough, blocks } = textualToolCallExtractor(rawContent);
                                             const content = passthrough;
                                             {
@@ -25294,6 +25384,18 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // back to handle a split open tag, and discards any
                         // unclosed <tool_call> block (model abandoned the call).
                         const drained = textualToolCallExtractor.flush();
+                        {
+                            // Text held while it was unclear whether it continued a call.
+                            const heldText = argsSpillCatcher.flush();
+                            if (heldText) drained.passthrough = (drained.passthrough || '') + heldText;
+                            const spill = argsSpillCatcher.spilled();
+                            const lastCall = accumulatedToolCalls[accumulatedToolCalls.length - 1];
+                            if (spill && lastCall && lastCall.function) {
+                                const merged = argsSpill.merge(lastCall.function.arguments, spill);
+                                if (merged) lastCall.function.arguments = merged.arguments;
+                                console.log(`[Chat Stream] ${spill.length} chars of ${lastCall.function.name || 'tool'} arguments arrived as reply text (the call's JSON closed early) — kept out of the reply${merged ? ` and put back into the call: ${merged.added.join(', ')}` : '; nothing in it could be used'}`);
+                            }
+                        }
                         {
                             const rDrained = reasoningToolCallExtractor.flush();
                             const rTail = stripToolCallFragments(rDrained.passthrough || '');
@@ -25631,10 +25733,26 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
             // A delegated turn can carry a tighter cap than the global one: a
             // hand-off FIRST PASS is supposed to produce a brief in a couple of
             // rounds, not work the task (the lead is waiting on it).
-            const roundCap = Math.min(
+            let roundCap = Math.min(
                 chatTools.MAX_TOOL_ITERATIONS,
                 (req.delegate && Number(req.delegate.maxRounds) > 0) ? Math.trunc(Number(req.delegate.maxRounds)) : chatTools.MAX_TOOL_ITERATIONS
             );
+            // The round limit is there to end a turn that is going nowhere. A
+            // turn whose recent calls still bring something new (a report
+            // filled part by part, a long build) gets more rounds, up to a
+            // hard ceiling; the loop guards keep watching it all the way.
+            const ROUND_CAP_HARD = Math.max(chatTools.MAX_TOOL_ITERATIONS, parseInt(process.env.MAX_TOOL_ITERATIONS_HARD || '200', 10) || 200);
+            const ROUND_CAP_STEP = Math.max(5, parseInt(process.env.MAX_TOOL_ITERATIONS_STEP || '25', 10) || 25);
+            const ROUND_CAP_STALE = Math.max(1, parseInt(process.env.MAX_TOOL_ITERATIONS_STALE_CALLS || '4', 10) || 4);
+            const moreRounds = () => {
+                if (req.delegate || roundCap >= ROUND_CAP_HARD) return false;
+                if (loopNudgeExhausted || toolCallCapHit || !accumulatedToolCalls.length) return false;
+                if (progressLedger.staleCalls >= ROUND_CAP_STALE) return false;
+                const from = roundCap;
+                roundCap = Math.min(ROUND_CAP_HARD, roundCap + ROUND_CAP_STEP);
+                console.log(`[Chat Stream] Round limit ${from} reached while the work is still moving (${progressLedger.progressCalls} of ${progressLedger.totalCalls} calls brought something new) — continuing up to ${roundCap}`);
+                return true;
+            };
             // Deliver any assistant job that finished since the last round, as
             // a system message in the same slot the loop guards use. This is
             // what makes ask_assistant non-blocking: the lead never waits, the
@@ -25943,7 +26061,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 ];
             };
 
-            while (toolCallRound <= roundCap) {
+            while (toolCallRound <= roundCap || moreRounds()) {
                 // A message that arrived during the last step. While the lead
                 // merges late results into its answer, only an urgent one.
                 const revising = holdClientContent || !!pendingRevision || revisionNoTools;
@@ -26532,6 +26650,13 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         break;
                     }
 
+                    // Arguments that do not parse are repaired HERE, once, so the
+                    // chip, the purpose line and the model's own history show
+                    // what the tool receives (they showed "{}" before).
+                    for (const c of finalizedCalls) {
+                        const fixed = c && c.function ? argsSpill.repaired(c.function.arguments) : null;
+                        if (fixed) c.function.arguments = fixed;
+                    }
                     const toolNames = finalizedCalls.map(c => c?.function?.name || c?.name).filter(Boolean).join(', ');
                     logChatActivity(`→ ${finalizedCalls.length} tool${finalizedCalls.length === 1 ? '' : 's'}${toolNames ? `: ${toolNames}` : ''} (round ${toolCallRound + 1})`);
 
@@ -27148,6 +27273,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 previous_call_count: historySnapshot.filter(h => h.toolName === effName).length,
                             };
                             console.warn(`[Chat Stream] Loop detected for ${effName} (stalled-outcome ×${stalledStreak}, distinct args, identical output); short-circuited with nudge`);
+                            if (callFreshEyes(effName, `${stalledStreak}+ different attempts, identical output`)) nudge.message += ' A teammate is now taking a fresh look at this step — leave it to them and continue with the rest of the task.';
                         } else if (rereadPath) {
                             nudge = {
                                 error: 'loop_detected',
@@ -28996,7 +29122,15 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // finished) are stopped, only what the plan or the lead
                         // asked for before it is waited for.
                         const delivered = !!toolCtx._deliveredFiles;
-                        const drop = (j) => assistantQueue.isPending(j) && (delivered || j.origin !== 'board') && ((delivered && (j.origin === 'board' || j.origin === 'rally')) || j.origin === 'followup' || (j.origin === 'rally' && !swarmTurn) || j.status === 'queued');
+                        // A search split across the team: once the lead has
+                        // written an answer from its own searches and the
+                        // team's findings, agents still combing parts that no
+                        // longer matter are stopped (measured: 32 s of waiting
+                        // for a part after the answer was complete).
+                        const searchAnswered = !!(swarmSplit && swarmSplit.kind === 'file-search') && leadStepLog.length >= 2 && fullResponse.slice(roundStart).trim().length >= 300;
+                        const partNames = searchAnswered ? new Set(swarmSplit.items.map(i => i.name)) : null;
+                        const drop = (j) => assistantQueue.isPending(j) && ((partNames && partNames.has(j.name)) || ((delivered || j.origin !== 'board') && ((delivered && (j.origin === 'board' || j.origin === 'rally')) || j.origin === 'followup' || (j.origin === 'rally' && !swarmTurn) || j.status === 'queued')));
+                        if (searchAnswered) console.log('[Swarm] the search is answered — agents still combing other parts are stopped');
                         const unrequested = [...toolCtx._assistantJobs.values()].filter(drop);
                         if (q && unrequested.length) {
                             q.cancelPending('the answer was already written', drop);
@@ -30367,6 +30501,9 @@ const HANDOFF_AUTO_JOBS = Math.max(0, parseInt(process.env.HANDOFF_AUTO_JOBS || 
 const SWARM_SPLIT_MAX = Math.max(2, parseInt(process.env.SWARM_SPLIT_MAX || '6', 10) || 6);
 const SWARM_SPLIT_SHARD_LINES = Math.max(120, parseInt(process.env.SWARM_SPLIT_SHARD_LINES || '700', 10) || 700);
 const SWARM_SPLIT_MIN_LINES = Math.max(60, parseInt(process.env.SWARM_SPLIT_MIN_LINES || '250', 10) || 250);
+const FRESH_EYES_MAX = Math.max(0, parseInt(process.env.SWARM_FRESH_EYES_MAX || '2', 10) || 0);
+const SWARM_SEARCH_MIN_LINES = Math.max(400, parseInt(process.env.SWARM_SEARCH_MIN_LINES || '1500', 10) || 1500);
+const SWARM_SEARCH_MAX_BYTES = Math.max(1000000, parseInt(process.env.SWARM_SEARCH_MAX_BYTES || String(64 * 1024 * 1024), 10) || 64 * 1024 * 1024);
 const SWARM_SPLIT_MAX_BYTES = Math.max(100000, parseInt(process.env.SWARM_SPLIT_MAX_BYTES || String(8 * 1024 * 1024), 10) || 8 * 1024 * 1024);
 const COLLAB_AUTO_JOBS = Math.max(1, parseInt(process.env.COLLAB_AUTO_JOBS || '6', 10) || 6);
 const COLLAB_FOLLOWUP_MAX = Math.max(0, parseInt(process.env.COLLAB_FOLLOWUP_MAX || '2', 10) || 2);
@@ -30519,6 +30656,8 @@ function assistantProgressFrame(jobs, model, toolCallId) {
 // different jobs for free; the close ones get a one-line verdict from the
 // assistant model (the slot this job is about to use is free). Fails open.
 async function screenDuplicateJob(jobs, job, model, ctx = null) {
+    // A fresh look repeats the lead's step on purpose.
+    if (job && job.origin === 'fresh') return null;
     try {
         const others = [...jobs.values()].filter(j => j !== job && j.batch !== job.batch && !j.duplicateOf
             && (j.status === 'running' || j.status === 'done'));
