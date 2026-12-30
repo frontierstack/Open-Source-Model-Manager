@@ -10640,6 +10640,13 @@ const argus = require('./services/argus').create({
     axios,
     encrypt: require('./utils/encryption').encrypt,
     decrypt: require('./utils/encryption').decrypt,
+    // A page built from a design template is rendered by the server's own browser; the PDF skill is the way round it.
+    playwright: { renderDocument: (o) => { if (!playwrightEnabled) throw new Error('no browser available'); return playwrightService.renderDocument(o); } },
+    runSkill: async (name, params, ctx) => {
+        const skill = (await loadSkills()).find(k => k.name === name && !k.userId);
+        if (!skill) return { success: false, error: `${name} is not installed` };
+        return executePythonSkill(skill, params, { userId: ctx?.userId ?? null, conversationId: null, workspaceBucket: ctx?.workspaceBucket || null });
+    },
 });
 argus.registerRoutes(app, { requireAuth });
 
@@ -27905,6 +27912,20 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // call never ran and has no outcome.
                         const refusalKind = guardNudge ? 'nudge' : ((resultMsg && resultMsg._refusal) || null);
 
+                        // An Argus step is one turn of several: what it read is
+                        // kept as a file for the steps after it, and the result
+                        // says where (services/argus keepReads).
+                        const argusKeeps = !refusalKind && resultMsg && typeof resultMsg.content === 'string' ? argus.resultHookFor(req) : null;
+                        if (argusKeeps) {
+                            try {
+                                const add = await argusKeeps(call.function.name, call.function.arguments, resultMsg.content);
+                                if (add && typeof add === 'object') {
+                                    const whole = JSON.parse(resultMsg.content);
+                                    if (whole && typeof whole === 'object' && !Array.isArray(whole)) resultMsg.content = JSON.stringify({ ...whole, ...add });
+                                }
+                            } catch (_) { /* the result goes on as it is */ }
+                        }
+
                         // Skill `systemPrompt` injection.
                         const callName = call.function.name;
                         if (!chatTools.toolRegistry.has(callName) && !injectedSkillPrompts.has(callName)) {
@@ -40754,6 +40775,11 @@ app.use((req, res) => {
         build(ctx) {
             if (ctx && (ctx.delegateDepth || 0) >= DELEGATE_MAX_DEPTH) return null;
             if (!checkPermission(ctx && ctx.apiKeyData, 'query')) return null;
+            // An Argus step is background work on ONE free copy: fanning out
+            // would take the copy the person is chatting on. (Its first live
+            // run handed 45 page reads to workers, who typed every page into
+            // a file — the step makes its reads side by side itself.)
+            if (ctx && ctx._req && ctx._req.argus) return null;
             // A turn with a two-model partner fans out through ask_assistant,
             // which does not block and is round-capped. Offered both, a lead
             // once called delegate and sat blocked 348 s on one uncapped worker.

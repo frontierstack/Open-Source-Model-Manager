@@ -4094,7 +4094,7 @@ async function confineFileRequests(context, root) {
  * Also reports script errors and how much text the page shows, so the caller
  * can tell a blank page from a good one.
  */
-async function renderDocument({ filePath, pdf = false, clips = null, waitMs = 600, timeout = 20000, pdfOptions = {} } = {}) {
+async function renderDocument({ filePath, pdf = false, clips = null, waitMs = 600, timeout = 20000, pdfOptions = {}, fontWaitMs = 8000 } = {}) {
     if (!filePath) throw new Error('renderDocument: filePath required');
     const fileUrl = 'file://' + require('path').resolve(filePath);
     let poolEntry = null, context = null;
@@ -4111,6 +4111,14 @@ async function renderDocument({ filePath, pdf = false, clips = null, waitMs = 60
         page.on('pageerror', (e) => { if (pageErrors.length < 10) pageErrors.push(String((e && e.message) || e).slice(0, 300)); });
         await page.goto(fileUrl, { waitUntil: 'load', timeout }).catch((e) => { pageErrors.push(`load: ${String(e.message).split('\n')[0].slice(0, 200)}`); });
         await page.waitForTimeout(waitMs);
+        // Web fonts arrive after "load": a page printed before they are in is
+        // set in the fallback face (a serif template came out in Liberation
+        // Serif). Wait for the ones the page is still fetching, not forever.
+        await page.evaluate((ms) => {
+            const f = document.fonts;
+            if (!f || f.status !== 'loading') return null;
+            return Promise.race([f.ready.then(() => null), new Promise((r) => setTimeout(r, ms))]);
+        }, Math.max(0, Math.min(fontWaitMs, 15000))).catch(() => {});
         const text = await page.evaluate(() => (document.body ? document.body.innerText.trim() : '')).catch(() => '');
         const out = { pageErrors, textLength: text.length, text: text.slice(0, 6000) };
         if (clips) {

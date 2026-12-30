@@ -18,6 +18,8 @@ const fsp = require('fs').promises;
 const crypto = require('crypto');
 const core = require('./argusCore');
 const storeLib = require('./argusStore');
+const automations = require('./automationImport');
+const pageTemplate = require('../pageTemplate');
 
 const num = (v, d) => { const n = parseInt(v, 10); return Number.isFinite(n) && n > 0 ? n : d; };
 const MAX_PARALLEL = num(process.env.ARGUS_MAX_PARALLEL, 2);
@@ -28,12 +30,22 @@ const TICK_MS = num(process.env.ARGUS_TICK_MS, 20 * 1000);
 const RESULT_CHARS = 60000;
 // Persistent mode: how many check-and-fix rounds before Argus stops and asks.
 const PERSIST_ROUNDS = num(process.env.ARGUS_PERSIST_ROUNDS, 8);
+// Carried-over automations: 2 = their steps are read (sources, instructions,
+// design template), not only their one-line description; 3 = details nobody
+// has changed are written again when the way they are written got better
+// (count it up whenever automationImport's wording changes).
+const IMPORT_VERSION = 4;
+const MAX_TEMPLATE_CHARS = 600 * 1024;
+// Pages a step read are kept as files for the steps after it.
+const KEEP_READS = process.env.ARGUS_KEEP_READS !== '0';
+const SEEN_MAX = num(process.env.ARGUS_SEEN_MAX, 20000);
 const TRANSIENT_RE = /no running models|not running|ECONNREFUSED|ECONNRESET|socket hang up|EAI_AGAIN|HTTP 50[234]|model .* is loading|no free model slot/i;
 
 function create(deps) {
     const {
         dataDir, chatStreamHandler, requestModelCompletion, loadConversationsIndex, loadConversationMessages, saveConversationMessages,
         chatCapacity, sandbox, axios, encrypt, decrypt, accountActive, turnStreamingJobs, memAccountId, cleanAsk, repairJson, logActivity,
+        playwright = null, runSkill = null,
     } = deps;
     const log = deps.log || console;
     const store = storeLib.create({ dataDir, encrypt, decrypt, log });
@@ -80,6 +92,7 @@ function create(deps) {
             id: job.id, title: job.title, short: job.short, status: job.status, at: job.at,
             steps: job.steps.map((s, i) => stepLite(job, s, i, rules)),
             why: job.why || '', source: job.source || { type: 'argus' },
+            ...(job.source && job.source.type === 'schedule' && acct.state.schedules.some(x => x.id === job.source.scheduleId) ? { scheduleOn: true } : {}),
             ...(job.wait ? { wait: job.wait } : {}), ...(job.stuck ? { stuck: job.stuck } : {}), ...(job.was ? { was: job.was } : {}),
             ...(job.status === 'you' ? { approval: core.approvalFor(job, rules) } : {}),
             ...(job.resultNote ? { resultPreview: core.clip(job.resultNote, 240) } : {}),
@@ -101,6 +114,7 @@ function create(deps) {
         }));
         return {
             ...lite, goal: job.goal, ...(job.context ? { context: core.clip(job.context, 6000) } : {}),
+            ...(job.brief ? { brief: job.brief } : {}), ...(Array.isArray(job.replies) && job.replies.length ? { replies: job.replies.slice(-6) } : {}),
             ...(job.result ? { result: job.result } : {}), artifacts: job.artifacts || [],
             log: acct.state.log.filter(l => l.j === job.id).slice(0, 40),
         };
@@ -144,6 +158,9 @@ function create(deps) {
         id: s.id, text: s.text, time: s.time, days: s.days, every: s.every || 0, on: !!s.on, auto: !!s.auto,
         ...(s.lastRunAt ? { lastRunAt: s.lastRunAt } : {}), ...(s.lastJobId ? { lastJobId: s.lastJobId } : {}), nextAt: core.nextRun(s) || undefined,
         ...(s.from ? { from: s.from } : {}),
+        ...(s.details ? { details: s.details } : {}),
+        ...(s.template && s.template.code ? { template: { name: s.template.name || 'template.html', chars: s.template.code.length } } : {}),
+        ...(s.output && s.output.name ? { output: s.output } : {}),
     });
     function chatView(acct) {
         const run = chatRuns.get(acct.uid);
@@ -305,10 +322,13 @@ function create(deps) {
         if (st.access.slack !== 'off' && st.slack.webhookUrl) on.push('Slack');
         return on.length ? `Connected for telling the user: ${on.join(' and ')}.` : 'No phone notification is connected; results are shown in the Argus tab.';
     }
-    async function makePlan(acct, request, context = '') {
+    async function makePlan(acct, request, context = '', { details = '', design = false, scheduled = false } = {}) {
         const st = acct.state;
         const text = String(request || '').trim();
-        const prompt = core.planPrompt({ request: core.clip(text, 4000), context: core.clip(context, 5000), name: st.name || st.username || 'the user', notes: st.notes, connections: connectionsLine(st) });
+        const prompt = core.planPrompt({
+            request: core.clip(text, 4000), context: core.clip(context, 5000), details: core.clip(details, 7000), design, scheduled,
+            name: st.name || st.username || 'the user', notes: st.notes, connections: connectionsLine(st),
+        });
         let plan = null;
         for (let i = 0; i < 2 && !plan; i++) {
             try {
@@ -320,7 +340,9 @@ function create(deps) {
             } catch (e) { log.warn(`[Argus] plan attempt ${i + 1} failed: ${e.message}`); if (/no running models/i.test(e.message)) break; }
         }
         if (!plan) plan = core.fallbackPlan(text);
-        if (!plan.schedule && /\b(every|each|daily|hourly|weekly|nightly)\b/i.test(text)) plan.schedule = core.scheduleFromText(text);
+        // A schedule's result reaches the user by itself: no step for it.
+        if (scheduled) { plan.schedule = null; plan.steps = core.withoutDelivery(plan.steps); }
+        else if (!plan.schedule && /\b(every|each|daily|hourly|weekly|nightly)\b/i.test(text)) plan.schedule = core.scheduleFromText(text);
         return plan;
     }
 
@@ -343,11 +365,14 @@ function create(deps) {
         return e;
     }
 
-    function newJob(acct, { goal, plan, context = '', source = { type: 'argus' }, why = '', bucket = null, auto = false, persist = false }) {
+    function newJob(acct, { goal, plan, context = '', source = { type: 'argus' }, why = '', bucket = null, auto = false, persist = false, brief = '', asMessage = false, tools = null }) {
         const id = store.newId(6);
         const job = {
             id, title: plan.title, short: plan.short || core.shortTitle(plan.title), goal: String(goal || plan.title),
             context: context ? core.clip(context, 9000) : '',
+            ...(brief ? { brief: core.cleanDetails(brief) } : {}),
+            ...(asMessage ? { asMessage: true } : {}),
+            ...(Array.isArray(tools) && tools.length ? { tools: tools.slice(0, 12) } : {}),
             status: 'plan', at: 0,
             steps: plan.steps.slice(0, core.MAX_JOB_STEPS).map(s => ({ t: s.t, k: s.k, ...(s.ask ? { ask: s.ask } : {}), status: 'todo', ...(auto ? { hold: false } : {}) })),
             source, why, bucket: bucket || `argus-${id}`, ownBucket: !bucket,
@@ -421,6 +446,311 @@ function create(deps) {
         }
     }
 
+    // ── what a schedule gives its runs ────────────────────────────────────
+    const scheduleOf = (acct, job) => (job && job.source && job.source.type === 'schedule'
+        ? acct.state.schedules.find(x => x.id === job.source.scheduleId) || null : null);
+    const designCache = new Map();        // hash of a template -> what it is made of
+    /** A schedule's design template, read once; null when it has none (or it is not a page). */
+    function designOf(s) {
+        const code = s && s.template && typeof s.template.code === 'string' ? s.template.code : '';
+        if (!code) return null;
+        const key = crypto.createHash('sha1').update(code).digest('hex');
+        let hit = designCache.get(key);
+        if (hit === undefined) {
+            let info = null;
+            try { info = pageTemplate.inspect(code); } catch (e) { log.warn(`[Argus] design template unreadable: ${e.message}`); }
+            hit = info ? { info, sample: pageTemplate.sample(info), roots: info.roots.map(r => r.open), title: info.title } : null;
+            if (designCache.size > 40) designCache.clear();
+            designCache.set(key, hit);
+        }
+        if (!hit) return null;
+        const formats = ((s.output && s.output.formats) || []).filter(f => /^(pdf|html)$/.test(f));
+        return { ...hit, out: { name: (s.output && s.output.name) || hit.title || core.shortTitle(s.text || 'Report'), formats: formats.length ? formats : ['pdf'] } };
+    }
+
+    // ── "only what is new": what earlier runs of a schedule already handled ─
+    const seenFile = (acct, sid) => path.join(acct.dir, 'seen', `${String(sid).replace(/[^A-Za-z0-9_-]/g, '')}.json`);
+    async function readSeen(acct, sid) {
+        try { const v = JSON.parse(await fsp.readFile(seenFile(acct, sid), 'utf8')); return v && typeof v === 'object' && v.lists && typeof v.lists === 'object' ? v : { lists: {} }; }
+        catch (_) { return { lists: {} }; }
+    }
+    const listKey = n => String(n || 'items').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'items';
+    /** What makes an item the same item next time: its link without the tracking tail, or its id as given. */
+    function itemId(it) {
+        let v = it;
+        if (it && typeof it === 'object') v = [it.link, it.url, it.html_url, it.href, it.id, it.guid, it.sha, it.key, it.title, it.name].find(x => x != null && x !== '');
+        if (v == null || typeof v === 'object') return '';
+        let t = String(v).trim();
+        if (/^https?:\/\//i.test(t)) {
+            try {
+                const u = new URL(t);
+                u.hash = '';
+                for (const k of [...u.searchParams.keys()]) if (/^(utm_|fbclid$|gclid$|mc_[ce]id$|ref$|ref_src$|source$|cmpid$|ocid$)/i.test(k)) u.searchParams.delete(k);
+                t = `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+            } catch (_) { /* as written */ }
+        }
+        return t.length > 300 ? crypto.createHash('sha1').update(t).digest('hex') : t;
+    }
+    // What the feeds and data requests of a run returned, as plain items. A
+    // model asked to pass 75 links on (or to "save them for the next step")
+    // types every one of them out again; this way it never has to.
+    const foundByJob = new Map();          // jobId -> items (memory only)
+    const hostOfUrl = u => { const m = /^[a-z]+:\/\/([^/?#\s]+)/i.exec(String(u || '')); return m ? m[1].replace(/^www\./, '') : ''; };
+    const pickStr = (o, keys) => {
+        for (const k of keys) {
+            const v = k.split('.').reduce((x, part) => (x && typeof x === 'object' ? x[part] : undefined), o);
+            if (typeof v === 'string' && v.trim()) return v.trim();
+            if (typeof v === 'number') return String(v);
+        }
+        return '';
+    };
+    function slimItem(x, source) {
+        return {
+            title: core.clip(pickStr(x, ['title', 'name', 'commit.message', 'subject', 'headline', 'summary']).split('\n')[0].replace(/\s+/g, ' '), 200),
+            link: pickStr(x, ['link', 'html_url', 'url', 'href', 'permalink']),
+            id: pickStr(x, ['sha', 'guid', 'id', 'key']),
+            date: pickStr(x, ['published', 'pubDate', 'date', 'updated', 'created_at', 'published_at', 'commit.author.date', 'commit.committer.date']),
+            by: pickStr(x, ['author', 'creator', 'commit.author.name', 'author.login', 'user.login']),
+            summary: core.clip(pickStr(x, ['summary', 'description', 'content', 'commit.message', 'body']).replace(/\s+/g, ' '), 500),
+            source,
+        };
+    }
+    function itemsOf(tool, argsRaw, raw) {
+        if (!/^(parse_rss|http_request)$/.test(String(tool)) || typeof raw !== 'string' || raw.length > 3000000) return [];
+        let r;
+        try { r = JSON.parse(raw); } catch (_) { return []; }
+        if (!r || typeof r !== 'object' || r.success === false || r.error) return [];
+        let args = {};
+        try { args = typeof argsRaw === 'string' ? JSON.parse(argsRaw) : (argsRaw || {}); } catch (_) { args = {}; }
+        let list = null;
+        if (tool === 'parse_rss') list = r.items;
+        else {
+            const d = r.data;
+            list = Array.isArray(d) ? d : (d && typeof d === 'object' ? ['items', 'results', 'entries', 'data', 'commits', 'releases', 'posts', 'articles'].map(k => d[k]).find(Array.isArray) : null);
+        }
+        if (!Array.isArray(list)) return [];
+        const source = String(r.feedTitle || '').replace(/\s+/g, ' ').trim() || hostOfUrl((args && args.url) || r.url || '');
+        return list.filter(x => x && typeof x === 'object' && !Array.isArray(x)).slice(0, 400).map(x => slimItem(x, source)).filter(x => x.link || x.id || x.title);
+    }
+    function noteFound(job, tool, argsRaw, raw) {
+        const got = itemsOf(tool, argsRaw, raw);
+        if (!got.length) return;
+        const all = foundByJob.get(job.id) || [];
+        const have = new Set(all.map(itemId));
+        for (const it of got) { const id = itemId(it); if (id && !have.has(id)) { have.add(id); all.push(it); } }
+        foundByJob.set(job.id, all.slice(-2000));
+    }
+
+    /**
+     * The items no earlier run has handled. `items` = links or ids the step
+     * passes; left out, everything its feeds and data requests returned.
+     * What comes back as new waits on the job until the run finishes, and is
+     * kept as a file for the steps after this one.
+     */
+    async function onlyNew(acct, job, listName, items) {
+        const list = listKey(listName);
+        const given = Array.isArray(items) && items.length ? items : null;
+        const pool = given || foundByJob.get(job.id) || [];
+        if (!pool.length) return { empty: true, fresh: [], known: 0, first: false };
+        const have = ((await readSeen(acct, job.source.scheduleId)).lists[list]) || {};
+        if (!job.seen) job.seen = {};
+        const mine = new Set(job.seen[list] || []);
+        const fresh = [], dup = new Set();
+        let known = 0;
+        for (const it of pool) {
+            const id = itemId(it);
+            if (!id || dup.has(id)) continue;
+            dup.add(id);
+            if (have[id]) known++; else { fresh.push(it); mine.add(id); }
+        }
+        job.seen[list] = [...mine].slice(-5000);
+        store.saveJob(acct, job);
+        // The whole list, with what each item is about, for whoever works on it next.
+        let savedTo = '';
+        if (fresh.length && fresh.some(x => x && typeof x === 'object')) {
+            try {
+                const ws = await sandbox.ensureWorkspace(acct.uid, null, job.bucket);
+                const dir = path.join(ws.localInContainer, 'new');
+                await fsp.mkdir(dir, { recursive: true });
+                const lines = [`# New since the last run: ${list} (${fresh.length})`, ''];
+                fresh.forEach((x, i) => {
+                    if (!x || typeof x !== 'object') { lines.push(`${i + 1}. ${String(x)}`, ''); return; }
+                    lines.push(`${i + 1}. ${x.title || x.link || x.id}`, `   ${[x.source, x.date, x.by].filter(Boolean).join(' · ')}`, ...(x.link ? [`   ${x.link}`] : []), ...(x.id && x.id !== x.link ? [`   id: ${x.id}`] : []), ...(x.summary ? [`   ${x.summary}`] : []), '');
+                });
+                await fsp.writeFile(path.join(dir, `${list}.md`), lines.join('\n'));
+                savedTo = `/workspace/new/${list}.md`;
+            } catch (e) { log.warn(`[Argus] ${job.short}: the list of new items could not be kept as a file: ${e.message}`); }
+        }
+        return { fresh, known, first: !Object.keys(have).length, savedTo, fromCalls: !given };
+    }
+    /** A finished run's items count as handled for every run after it. */
+    async function commitSeen(acct, job) {
+        if (!job.seen || !job.source || !job.source.scheduleId) return;
+        const lists = Object.entries(job.seen).filter(([, ids]) => Array.isArray(ids) && ids.length);
+        delete job.seen;
+        if (!lists.length) return;
+        const file = seenFile(acct, job.source.scheduleId);
+        const data = await readSeen(acct, job.source.scheduleId);
+        const now = Date.now();
+        for (const [list, ids] of lists) {
+            const have = data.lists[list] || (data.lists[list] = {});
+            for (const id of ids) if (!have[id]) have[id] = now;
+            const all = Object.entries(have);
+            if (all.length > SEEN_MAX) data.lists[list] = Object.fromEntries(all.sort((a, b) => b[1] - a[1]).slice(0, SEEN_MAX));
+        }
+        await fsp.mkdir(path.dirname(file), { recursive: true });
+        const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+        await fsp.writeFile(tmp, JSON.stringify(data));
+        await fsp.rename(tmp, file);
+    }
+
+    // ── pages a step read stay as files for the steps after it ────────────
+    // Every step is its own turn and hands on only a short result: the pages
+    // it read would otherwise have to be read again, or be written from memory.
+    const slugOf = t => String(t || '').toLowerCase().replace(/^https?:\/\/(www\.)?/, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'page';
+    async function keepReads(acct, job, stepNo, name, raw) {
+        if (!KEEP_READS || !/^(web|fetch_url|scrapling_fetch|playwright_fetch)$/.test(String(name))) return null;
+        if (typeof raw !== 'string' || raw.length < 600 || raw.length > 2000000) return null;
+        let r;
+        try { r = JSON.parse(raw); } catch (_) { return null; }
+        if (!r || typeof r !== 'object') return null;
+        const pages = [];
+        const take = (x) => { if (x && typeof x === 'object' && typeof x.content === 'string' && x.content.length >= 500 && /^https?:/i.test(String(x.url || ''))) pages.push(x); };
+        take(r);
+        for (const k of ['results', 'pages']) for (const x of Array.isArray(r[k]) ? r[k] : []) take(x);
+        if (!pages.length) return null;
+        const ws = await sandbox.ensureWorkspace(acct.uid, null, job.bucket);
+        const dir = path.join(ws.localInContainer, 'read');
+        await fsp.mkdir(dir, { recursive: true });
+        if (!Array.isArray(job.reads)) job.reads = [];
+        const out = [];
+        for (const pg of pages.slice(0, 6)) {
+            const title = String(pg.title || '').replace(/\s+/g, ' ').trim();
+            let rec = job.reads.find(k => k.url === pg.url);
+            if (!rec) { rec = { url: pg.url, file: `${String(stepNo).padStart(2, '0')}-${String(job.reads.length + 1).padStart(2, '0')}-${slugOf(title || pg.url)}.md`, title: core.clip(title, 120), step: stepNo }; job.reads.push(rec); }
+            if (rec.chars && rec.chars >= pg.content.length) { out.push(`/workspace/read/${rec.file}`); continue; }      // the fuller copy stays
+            rec.chars = pg.content.length;
+            await fsp.writeFile(path.join(dir, rec.file), `# ${title || pg.url}\nSource: ${pg.url}${pg.published ? `\nPublished: ${pg.published}` : ''}\n\n${pg.content}\n`);
+            out.push(`/workspace/read/${rec.file}`);
+        }
+        if (job.reads.length > 80) job.reads = job.reads.slice(-80);
+        return out.length ? { keptAs: out.length === 1 ? out[0] : out } : null;
+    }
+
+    // ── the user's design template, filled ────────────────────────────────
+    const fileBase = name => String(name || 'Report').replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Report';
+    const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    async function buildPage(acct, job, design, args, state) {
+        const ws = await sandbox.ensureWorkspace(acct.uid, null, job.bucket);
+        const root = ws.localInContainer;
+        const a = args && typeof args === 'object' ? args : {};
+        let body = typeof a.body === 'string' ? a.body : (typeof a.html === 'string' ? a.html : (typeof a.content === 'string' ? a.content : ''));
+        const from = String(a.bodyFile || a.file || a.path || '').trim();
+        if (!body.trim() && from) {
+            const rel = from.replace(/^\/?workspace\//, '').replace(/^\/+/, '');
+            const file = path.resolve(root, rel);
+            if (!file.startsWith(root + path.sep)) return { success: false, error: 'bodyFile has to be a file under /workspace.' };
+            try { body = await fsp.readFile(file, 'utf8'); }
+            catch (_) { return { success: false, error: `There is no file at /workspace/${rel}. Send the body itself ("body"), or write that file first.` }; }
+        }
+        if (!body.trim()) return { success: false, error: 'Nothing to build: send the page body as "body" (the HTML that goes between <body> and </body>), or "bodyFile" (a /workspace file that holds it).' };
+        const chk = pageTemplate.check(design.info, body);
+        const hard = chk.problems.some(x => x.code === 'empty');
+        if (chk.problems.length && (hard || state.rejects < 2)) {
+            state.rejects++;
+            log.log(`[Argus] ${job.short}: the page body was sent back (${state.rejects}): ${chk.problems.map(x => `${x.code}: ${x.msg}`).join(' | ').slice(0, 600)}`);
+            // The body is kept where the step can correct the one place that is
+            // wrong: typing ten thousand characters again takes a minute and a half.
+            let draft = '';
+            if (chk.body && chk.body.length > 1500) {
+                try {
+                    const dir = path.join(root, 'drafts');
+                    await fsp.mkdir(dir, { recursive: true });
+                    const file = path.join(dir, 'page-body.html');
+                    await fsp.writeFile(file, `${chk.body}\n`);
+                    const owner = parseInt(process.env.SANDBOX_UID || '1000', 10), group = parseInt(process.env.SANDBOX_GID || '1000', 10);
+                    await fsp.chown(dir, owner, group).catch(() => {});
+                    await fsp.chown(file, owner, group).catch(() => {});
+                    draft = '/workspace/drafts/page-body.html';
+                } catch (_) { draft = ''; }
+            }
+            return {
+                success: false, error: 'the_page_needs_fixing',
+                problems: chk.problems.map(x => x.msg),
+                ...(chk.warnings.length ? { warnings: chk.warnings } : {}),
+                ...(draft ? { draft } : {}),
+                note: draft
+                    ? `Nothing was built. Your body is kept at ${draft}: correct the places named above in that file (search_replace_file or replace_lines) and call page_from_template with bodyFile "${draft}" — or send the whole corrected body again.`
+                    : 'Nothing was built. Put these right and call page_from_template again with the whole corrected body.',
+            };
+        }
+        const want = (Array.isArray(a.formats) ? a.formats : String(a.formats || a.format || '').split(/[\s,]+/)).map(f => String(f).toLowerCase()).filter(f => /^(pdf|html)$/.test(f));
+        const formats = want.length ? [...new Set(want)] : design.out.formats;
+        let base = fileBase(a.name || a.filename || design.out.name);
+        const art = n => path.join(root, 'artifacts', n);
+        await fsp.mkdir(path.join(root, 'artifacts'), { recursive: true });
+        // A schedule's runs share one folder: each run's file keeps its own
+        // name — the day, and a number when another run already made one today.
+        if (job.source && job.source.type === 'schedule') {
+            if (!/\d{4}-\d{2}-\d{2}/.test(base)) base = `${base} ${localDay()}`;
+            if (!Array.isArray(job.built)) job.built = [];
+            if (!job.built.includes(base)) {
+                const taken = async (b) => !job.built.includes(b) && !!(await fsp.stat(art(`${b}.pdf`)).catch(() => null) || await fsp.stat(art(`${b}.html`)).catch(() => null));
+                const first = base;
+                for (let n = 2; n < 50 && await taken(base); n++) base = `${first} (${n})`;
+                job.built.push(base);
+            }
+        }
+        const htmlFile = art(`${base}.html`);
+        await fsp.writeFile(htmlFile, pageTemplate.assemble(design.info, chk.body, { title: core.clip(String(a.title || '').replace(/\s+/g, ' ').trim(), 160) }));
+        const made = [], failed = [], warnings = [...chk.warnings];
+        if (chk.problems.length) warnings.push(`built although this was not put right: ${chk.problems.map(x => x.msg).join(' | ')}`);
+        let shown = '';
+        if (formats.includes('pdf')) {
+            let done = false;
+            if (playwright && typeof playwright.renderDocument === 'function') {
+                try {
+                    const d = await playwright.renderDocument({ filePath: htmlFile, pdf: true, waitMs: 400 });
+                    if (d && d.pdf) { await fsp.writeFile(art(`${base}.pdf`), d.pdf); done = true; shown = d.text || ''; }
+                } catch (e) { failed.push(`browser: ${e.message}`); }
+            }
+            if (!done && typeof runSkill === 'function') {
+                try {
+                    const r = await runSkill('html_to_pdf', { htmlPath: `/workspace/artifacts/${base}.html`, outputName: `${base}.pdf` }, { userId: acct.uid, workspaceBucket: job.bucket });
+                    const res = (r && r.result) || r || {};
+                    if (res.success !== false && (await fsp.stat(art(`${base}.pdf`)).catch(() => null))) done = true; else failed.push(`html_to_pdf: ${res.error || 'no file'}`);
+                } catch (e) { failed.push(`html_to_pdf: ${e.message}`); }
+            }
+            if (done) made.push(`${base}.pdf`);
+            else if (!failed.length) failed.push('no PDF renderer is available');
+        }
+        // The page is what the PDF was made from: handed over when asked for, or when there is nothing else.
+        if (formats.includes('html') || !made.length) made.unshift(`${base}.html`);
+        const artifacts = [];
+        for (const n of made) { const st = await fsp.stat(art(n)).catch(() => null); if (st) artifacts.push({ name: n, size: st.size, url: fileUrl(job.id, n) }); }
+        log.log(`[Argus] ${job.short}: page built from the design template → ${artifacts.map(x => x.name).join(', ')} (${chk.textChars} chars of text${warnings.length ? `, ${warnings.length} warning(s)` : ''}${failed.length ? `; ${failed.join('; ')}` : ''})`);
+        const pdfMissing = formats.includes('pdf') && !made.some(n => n.endsWith('.pdf'));
+        return {
+            success: true,
+            files: made.map(n => `/workspace/artifacts/${n}`),
+            design: 'the template\'s head, fonts and CSS are in the page unchanged',
+            ...(warnings.length ? { warnings } : {}),
+            ...(shown ? { pageShows: shown.replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').slice(0, 1500) } : {}),
+            note: `${pdfMissing ? `The PDF could not be made (${failed.join('; ')}); the HTML page is handed over instead. ` : ''}Built and handed over: the user has the file. Do not build it again, preview it, or publish it with make_downloadable. To change something, call page_from_template again with the whole corrected body.`,
+            _artifacts: artifacts,
+        };
+    }
+
+    // What a running step wants to know about each tool result, by the folder
+    // it works in: the step's own turn and any turn started for it share it.
+    const resultHooks = new Map();         // `${uid}|${bucket}` -> fn(tool, args, raw)
+    function resultHookFor(req) {
+        if (!req) return null;
+        const bucket = (req.sidecar && req.sidecar.workspaceBucket) || (req.delegate && req.delegate.workspaceBucket) || '';
+        if (!bucket || !/^argus-/.test(String(bucket))) return null;
+        return resultHooks.get(`${req.userId != null ? req.userId : ''}|${bucket}`) || null;
+    }
+
     async function runStep(acct, job, step) {
         const st = acct.state;
         const entry = { uid: acct.uid, ctl: new AbortController(), cancelled: false };
@@ -436,10 +766,26 @@ function create(deps) {
         const name = st.name || st.username || 'the user';
         const canNotify = !!pushChannels(st).length;
         const added = { n: 0 };
+        const sched = scheduleOf(acct, job);
+        const scheduled = !!(job.source && job.source.type === 'schedule');
+        const design = sched ? designOf(sched) : null;
+        const canBuild = !!design && al.kinds.has('draft') && al.files !== 'off';
+        const pageState = { rejects: 0 };
+        // A schedule's runs share one folder: the pages of the run before are not this run's.
+        if (scheduled && index === 0 && !Array.isArray(job.reads)) {
+            job.reads = [];
+            try { const ws = await sandbox.ensureWorkspace(acct.uid, null, job.bucket); await fsp.rm(path.join(ws.localInContainer, 'read'), { recursive: true, force: true }); } catch (_) { /* nothing kept yet */ }
+        }
         const argus = {
             mode: 'job', al, label: `Argus · ${job.short}`,
-            force: ['add_step', 'job_result', ...(al.chats !== 'off' ? ['chats'] : []), ...(canNotify ? ['notify_user'] : [])],
+            force: ['add_step', 'job_result', ...(al.chats !== 'off' ? ['chats'] : []), ...(canNotify ? ['notify_user'] : []),
+                ...(scheduled ? ['only_new'] : []), ...(canBuild ? ['page_from_template'] : []),
+                // What the automation used is at hand — but not its own way to a PDF when the design template makes it.
+                ...(Array.isArray(job.tools) ? job.tools.filter(t => !(canBuild && /^(html_to_pdf|create_pdf|create_report|render_html|export_file)$/.test(t))) : [])],
             uid: acct.uid, jobId: job.id,
+            onlyNew: scheduled ? (list, items) => onlyNew(acct, job, list, items) : null,
+            page: canBuild ? (args) => buildPage(acct, job, design, args, pageState) : null,
+
             addStep: (s) => {
                 if (job.steps.length >= core.MAX_JOB_STEPS || added.n >= 3) return { ok: false, why: 'The plan is already as long as it may get. Say what is still needed in your result instead.' };
                 const [clean] = core.cleanSteps([s], 1);
@@ -454,8 +800,10 @@ function create(deps) {
         };
         const messages = [
             { role: 'system', content: core.persona({ name, voice: st.prefs.voice, notes: st.notes }) },
-            { role: 'user', content: core.stepPrompt({ job, index, al, name, canNotify }) },
+            { role: 'user', content: core.stepPrompt({ job, index, al, name, canNotify, design: canBuild ? design : null, scheduled }) },
         ];
+        const hookKey = `${acct.uid}|${job.bucket}`;
+        resultHooks.set(hookKey, (tool, args, raw) => { if (scheduled) noteFound(job, tool, args, raw); return keepReads(acct, job, index + 1, tool, raw); });
         const r = await runTurn(acct, {
             messages, bucket: job.bucket, fileKey: job.id, argus, signal: entry.ctl.signal,
             model: st.prefs.model || '', effort: st.prefs.effort || '',
@@ -468,6 +816,7 @@ function create(deps) {
             },
         });
         active.delete(job.id);
+        resultHooks.delete(hookKey);
         setTimeout(pump, 500).unref?.();
         job.live = null;
 
@@ -489,6 +838,17 @@ function create(deps) {
             if (!waiting.includes(job.id)) waiting.push(job.id);
             store.saveJob(acct, job); emitJob(acct, job); sync(acct.uid, 'jobs');
             return false;
+        }
+        const nothing = scheduled && !r.error && !blocked && !step.check && !step.fix ? core.parseNothingNew(out) : null;
+        if (nothing) {
+            step.status = 'done'; step.result = core.clip(out, RESULT_CHARS); step.note = core.clip(nothing, 180);
+            step.chips = r.chips.slice(-40);
+            for (const later of job.steps.slice(index + 1)) if ((later.status || 'todo') === 'todo') { later.status = 'skipped'; later.note = 'Skipped: nothing new this time.'; }
+            job.at = job.steps.length; job.nothingNew = true;
+            if (job.persist) job.persist.done = true;
+            addLog(acct, `Nothing new: ${job.title}`, 'own', job);
+            store.saveJob(acct, job, { now: true }); emitJob(acct, job); sync(acct.uid, 'jobs', 'usage');
+            return true;
         }
         if (r.error || !out || blocked) {
             const why = blocked ? core.clip(out.replace(/^\s*(\*\*)?BLOCKED:?(\*\*)?:?\s*/i, '').split('\n')[0], 300)
@@ -565,6 +925,35 @@ function create(deps) {
         pushApproval(acct, job, ap);
     }
 
+    /**
+     * A result as it reads on a phone. It was written as markdown for the
+     * Argus tab: links into this server open nothing there, sandbox paths mean
+     * nothing, and Telegram shows the marks as they are typed.
+     */
+    function phoneText(md) {
+        return String(md || '')
+            .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+            .replace(/\[([^\]]+)\]\((?:\/api\/|\/workspace\/|sandbox:)[^)]*\)/g, '$1')
+            .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (m, t, u) => (t.trim() === u ? u : `${t} (${u})`))
+            .split('\n')
+            .filter(l => !/^\s*(?:[-*•]\s*)?(?:\*\*)?(?:path|file path|page body used|saved (?:to|at|as)|workspace)\b[^\n]*\/workspace\//i.test(l) && !/^\s*(?:[-*•]\s*)?`?\/workspace\/[^\s`]+`?\s*$/.test(l))
+            .join('\n')
+            .replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/`([^`\n]+)`/g, '$1').replace(/^#{1,6}\s+/gm, '')
+            .replace(/\n{3,}/g, '\n\n').trim();
+    }
+
+    /** The files of the step that made the result (earlier steps' files are working files). */
+    function resultFiles(job) {
+        const made = (job.steps || []).filter(x => x.status === 'done' && Array.isArray(x.artifacts) && x.artifacts.length);
+        return made.length ? made[made.length - 1].artifacts : (job.artifacts || []);
+    }
+    /** What goes to the phone: of a page and the PDF made from it, the PDF. */
+    function deliverables(artifacts) {
+        const list = Array.isArray(artifacts) ? artifacts : [];
+        const pdfs = new Set(list.filter(a => /\.pdf$/i.test(a.name)).map(a => a.name.replace(/\.pdf$/i, '').toLowerCase()));
+        return list.filter(a => !(/\.html?$/i.test(a.name) && pdfs.has(a.name.replace(/\.html?$/i, '').toLowerCase())));
+    }
+
     function finishJob(acct, job) {
         const done = job.steps.filter(s => s.status === 'done');
         const last = done[done.length - 1];
@@ -575,11 +964,15 @@ function create(deps) {
         store.bumpUsage(acct, { jobs: 1 });
         store.saveJob(acct, job, { now: true }); emitJob(acct, job); sync(acct.uid, 'jobs', 'usage');
         addLog(acct, `Finished: ${job.title}`, 'told', job);
-        notice(acct, 'done', `Argus finished "${job.short}". ${job.resultNote}`, job.id);
-        if (acct.state.prefs.ping !== 'ask' || (job.source && job.source.type === 'schedule')) {
-            // A scheduled run that found nothing new stays quiet.
-            const quiet = job.source && job.source.type === 'schedule' && /^\s*(\*\*)?(nothing new|no change|nothing changed|no new|nothing to report)/i.test(job.result || '');
-            if (!quiet) pushText(acct, `Done — ${job.title}\n\n${core.clip(job.result || job.resultNote, 3200)}`, { job, files: job.artifacts });
+        foundByJob.delete(job.id);
+        commitSeen(acct, job).catch(e => log.warn(`[Argus] ${job.short}: what this run handled could not be remembered: ${e.message}`));
+        // A scheduled run that found nothing new stays quiet.
+        const quiet = job.source && job.source.type === 'schedule' && (job.nothingNew || /^\s*(\*\*)?(nothing new|no change|nothing changed|no new|nothing to report)/i.test(job.result || ''));
+        if (!quiet) notice(acct, 'done', `Argus finished "${job.short}". ${job.resultNote}`, job.id);
+        if (!quiet && (acct.state.prefs.ping !== 'ask' || (job.source && job.source.type === 'schedule'))) {
+            // A task whose result IS the message (a carried-over "send this text") goes out as written.
+            const text = job.asMessage && job.result ? core.clip(job.result, 3800) : `Done — ${job.title}\n\n${core.clip(phoneText(job.result) || job.resultNote, 3200)}`;
+            pushText(acct, text, { job, files: deliverables(resultFiles(job)) });
         }
         for (const old of store.overflow(acct)) removeJob(acct, old).catch(() => {});
     }
@@ -657,7 +1050,49 @@ function create(deps) {
             if (step) { step.status = 'todo'; delete step.error; delete step.tries; if (step.declined) { delete step.declined; delete step.ok; delete step.askedAt; } }
             delete job.stuck;
             addLog(acct, `Tried again: ${step ? step.t : job.title}`, 'you', job);
+            // Nothing of the old plan was done and the task has since learned more: plan it again first.
+            if (job.replan && !job.steps.some(x => x.status === 'done')) {
+                delete job.replan;
+                job.status = 'work'; job.live = { text: 'Planning the task again with its details.', tools: [] };
+                store.saveJob(acct, job); emitJob(acct, job); sync(acct.uid, 'jobs');
+                const sched = scheduleOf(acct, job);
+                makePlan(acct, job.goal, job.context || '', { details: job.brief || '', design: !!(sched && designOf(sched)), scheduled: !!sched })
+                    .then((plan) => {
+                        if (!acct.jobs.has(job.id) || job.status !== 'work') return;
+                        job.title = plan.title; job.short = plan.short || core.shortTitle(plan.title);
+                        job.steps = plan.steps.slice(0, core.MAX_JOB_STEPS).map(x => ({ t: x.t, k: x.k, ...(x.ask ? { ask: x.ask } : {}), status: 'todo', ...(sched && sched.auto ? { hold: false } : {}) }));
+                        job.at = 0;
+                        if (sched && !sched.plan) { sched.plan = { title: plan.title, short: plan.short, steps: plan.steps }; store.saveState(acct); }
+                    })
+                    .catch(e => log.warn(`[Argus] ${job.short}: could not be planned again (${e.message}); the old plan is used`))
+                    .finally(() => { job.live = null; if (acct.jobs.has(job.id) && job.status === 'work') start(acct, job); });
+                return;
+            }
+            delete job.replan;
             start(acct, job);
+        },
+        /** What the person answers when a task is blocked: kept with the task, and the step runs again. */
+        reply(acct, job, text, { keep = false } = {}) {
+            if (job.status !== 'stuck') return false;
+            const t = core.clip(String(text || '').trim(), 4000);
+            if (t.length < 2) return false;
+            if (!Array.isArray(job.replies)) job.replies = [];
+            job.replies.push({ t, ts: Date.now() });
+            if (job.replies.length > 12) job.replies = job.replies.slice(-12);
+            addLog(acct, `You answered: ${core.clip(t.replace(/\s+/g, ' '), 140)}`, 'you', job);
+            // On a schedule the answer is needed by every run after this one too.
+            const sched = keep ? scheduleOf(acct, job) : null;
+            if (sched) {
+                sched.details = core.cleanDetails(`${sched.details ? `${sched.details}\n\n` : ''}ADDED ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}\n${t}`);
+                job.brief = sched.details;
+                job.replies.pop();                 // it is in the details now
+                delete sched.plan;
+                if (!job.steps.some(x => x.status === 'done')) job.replan = true;
+                store.saveState(acct, { now: true });
+                sync(acct.uid, 'schedules');
+            }
+            actions.retry(acct, job);
+            return true;
         },
         skip(acct, job) {
             if (job.status !== 'stuck') return;
@@ -804,11 +1239,14 @@ function create(deps) {
             s.lastRunAt = Date.now();
             store.saveState(acct);
             if (!s.plan || !Array.isArray(s.plan.steps) || !s.plan.steps.length) {
-                const p = await makePlan(acct, s.text);
+                const p = await makePlan(acct, s.text, '', { details: s.details || '', design: !!designOf(s), scheduled: true });
                 s.plan = { title: p.title, short: p.short, steps: p.steps };
             }
+            // (a plan stored before delivery steps were left out)
+            s.plan.steps = core.withoutDelivery(s.plan.steps);
             const job = newJob(acct, {
                 goal: s.text, plan: s.plan, source: { type: 'schedule', scheduleId: s.id },
+                brief: s.details || '', asMessage: !!s.asMessage, tools: s.tools || null,
                 why: manual ? 'You ran this schedule by hand.' : `Runs ${core.scheduleWords(s)}.`, bucket: `argus-s-${s.id}`, auto: !!s.auto,
             });
             s.lastJobId = job.id;
@@ -1141,39 +1579,147 @@ function create(deps) {
         const owner = (req.user && req.user.id) || (req.apiKeyData && req.apiKeyData.id) || uid;
         if (acct.state.convOwner !== owner) { acct.state.convOwner = owner; store.saveState(acct); }
         if (!acct.state.imported) await importAutomations(acct).catch(e => log.warn(`[Argus] automations not carried over: ${e.message}`));
+        else if ((acct.state.importVersion || 1) < 2) await repairImported(acct).catch(e => log.warn(`[Argus] carried-over schedules not repaired: ${e.message}`));
+        else if (acct.state.importVersion < IMPORT_VERSION) await refreshCarried(acct).catch(e => log.warn(`[Argus] carried-over details not refreshed: ${e.message}`));
         return acct;
     }
 
-    /** Once per account: the old automations become paused schedules. Their file is left as it is. */
+    /** The account's old automations, as they stand in their file (which is left as it is). */
+    async function automationsOf(acct) {
+        let list = [];
+        try { list = JSON.parse(await fsp.readFile(path.join(dataDir, 'workflows.json'), 'utf8')); } catch (_) { list = []; }
+        return (Array.isArray(list) ? list : []).filter(w => w && !w.archived && String(w.userId || '') === String(acct.uid));
+    }
+    /** What a carried-over automation gives its schedule (never the time, the switch or the approvals the person set). */
+    function carryOver(s, c) {
+        s.wf = c.wf;
+        // detailsAuto: written by the carry-over and not touched since (so a better wording may replace them).
+        if (c.details) { s.details = c.details; s.detailsAuto = true; }
+        if (c.template) s.template = c.template;
+        if (c.output) s.output = c.output;
+        if (c.asMessage) s.asMessage = true;
+        if (c.tools.length) s.tools = c.tools;
+    }
+    function keepConnections(st, c) {
+        if (c.telegram && !st.telegram.botToken) st.telegram = { botToken: c.telegram.botToken, chatId: c.telegram.chatId };
+        if (c.slack && !st.slack.webhookUrl) st.slack = { webhookUrl: c.slack.webhookUrl };
+    }
+
+    /**
+     * Once per account: the old automations become paused schedules.
+     * What an automation did stood in its steps, so those are read: where it
+     * looked, what its model was told, the design it used, what it made.
+     */
     async function importAutomations(acct) {
         const st = acct.state;
         st.imported = true;
-        let list = [];
-        try { list = JSON.parse(await fsp.readFile(path.join(dataDir, 'workflows.json'), 'utf8')); } catch (_) { list = []; }
-        const mine = (Array.isArray(list) ? list : []).filter(w => w && !w.archived && String(w.userId || '') === String(acct.uid));
+        st.importVersion = IMPORT_VERSION;
         let n = 0;
-        for (const w of mine) {
-            const nodes = Array.isArray(w.nodes) ? w.nodes : [];
-            const trig = nodes.find(x => x && x.type === 'trigger.schedule');
-            const d = (trig && trig.data) || {};
-            let time = '08:00', every = 0, days = [0, 1, 2, 3, 4, 5, 6];
-            const cron = String(d.cron || (Array.isArray(d.crons) && d.crons[0]) || '').trim().split(/\s+/);
-            if (cron.length === 5 && /^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1])) {
-                time = `${cron[1].padStart(2, '0')}:${cron[0].padStart(2, '0')}`;
-                if (/^[0-6](,[0-6])*$/.test(cron[4])) days = cron[4].split(',').map(Number);
-                else if (cron[4] === '1-5') days = [1, 2, 3, 4, 5];
-            } else if (Number(d.intervalMs) > 0) every = Math.max(5, Math.min(24 * 60, Math.round(Number(d.intervalMs) / 60000)));
-            // The description is what the user asked for; lines that carry a key or an id are left out.
-            const said = String(w.description || '').replace(/^Built with LLM\s*[—-]\s*/i, '').split('\n')
-                .filter(l => !/\b(key|token|secret|password|chat ?id|bot)\b[^a-z]{0,6}[:=]?\s*\S*\d{5,}/i.test(l) && !/\d{8,}:[A-Za-z0-9_-]{20,}/.test(l)).join(' ').replace(/\s+/g, ' ').trim();
-            const tidy = said.replace(/\b(and\s+)?(here (is|are)\s+)?my (telegram|slack)[^.]{0,40}$/i, '').replace(/[\s,;:—-]+$/, '').trim();
-            const text = core.clip(tidy.length > 20 ? tidy : String(w.name || 'Imported automation'), 400);
-            st.schedules.push({ id: store.newId(5), text, time, days, every, on: false, auto: false, createdAt: Date.now(), from: 'automation' });
+        for (const w of await automationsOf(acct)) {
+            let c;
+            try { c = automations.convert(w); } catch (e) { log.warn(`[Argus] automation "${w.name}" could not be read: ${e.message}`); continue; }
+            const s = { id: store.newId(5), text: core.clip(c.text, 400), time: c.time, days: c.days, every: c.every, on: false, auto: false, createdAt: Date.now(), from: 'automation' };
+            carryOver(s, c);
+            st.schedules.push(s);
+            keepConnections(st, c);
             n++;
-            const tg = nodes.find(x => x && /telegram/.test(String(x.type)) && x.data && x.data.botToken && x.data.chatId);
-            if (tg && !st.telegram.botToken) st.telegram = { botToken: String(tg.data.botToken), chatId: String(tg.data.chatId) };
         }
-        if (n) store.addLog(acct, { t: `Carried over ${n} automation${n === 1 ? '' : 's'} as paused schedules. Switch one on to use it.`, w: 'told' });
+        if (n) store.addLog(acct, { t: `Carried over ${n} automation${n === 1 ? '' : 's'} as paused schedules, with what each one did. Switch one on to use it.`, w: 'told' });
+        await store.saveState(acct, { now: true });
+        return n;
+    }
+
+    /**
+     * Accounts carried over by the first version got only each automation's
+     * one-line description — cut short by the old builder ("…from these sites.
+     * https") — and none of its steps. Their schedules get the rest now.
+     */
+    async function repairImported(acct) {
+        const st = acct.state;
+        st.importVersion = IMPORT_VERSION;
+        const mine = await automationsOf(acct);
+        const used = new Set(st.schedules.map(s => s.wf).filter(Boolean));
+        const done = [];
+        for (const s of st.schedules) {
+            if (s.from !== 'automation' || s.wf) continue;
+            const open = mine.filter(w => !used.has(String(w.id)));
+            // Found by the line the first carry-over wrote; a line the person changed, by its time.
+            let w = open.find(x => automations.legacyText(x) === s.text) || null;
+            let c = null;
+            if (!w) {
+                const fits = open.map(x => { try { return [x, automations.convert(x)]; } catch (_) { return null; } })
+                    .filter(v => v && v[1].timed && v[1].time === s.time && (v[1].every || 0) === (s.every || 0));
+                if (fits.length === 1) [w, c] = fits[0];
+            }
+            if (!w) continue;
+            try { c = c || automations.convert(w); } catch (e) { log.warn(`[Argus] automation "${w.name}" could not be read: ${e.message}`); continue; }
+            used.add(String(w.id));
+            const untouched = s.text === automations.legacyText(w);
+            const had = { details: s.details, template: s.template, output: s.output };
+            carryOver(s, c);
+            // What the person wrote there since stays theirs.
+            if (had.details) { s.details = had.details; delete s.detailsAuto; }
+            if (had.template) s.template = had.template;
+            if (had.output) s.output = had.output;
+            if (untouched) s.text = core.clip(c.text, 400);
+            delete s.plan;
+            keepConnections(st, c);
+            done.push(s);
+            // Its runs that are still open were planned on the short line: they get the details too.
+            for (const job of acct.jobs.values()) {
+                if (!job.source || job.source.scheduleId !== s.id || job.status === 'done') continue;
+                job.brief = core.cleanDetails(s.details || '');
+                if (untouched) job.goal = s.text;
+                if (s.asMessage) job.asMessage = true;
+                if (s.tools) job.tools = s.tools.slice(0, 12);
+                if (!job.steps.some(x => x.status === 'done')) job.replan = true;
+                if (job.status === 'stuck' && job.at < job.steps.length) job.stuck = 'This task was started before the details of its automation were carried over. They are here now: press Retry step.';
+                store.saveJob(acct, job);
+            }
+        }
+        if (done.length) {
+            const what = done.some(s => s.template) ? 'where it looked, its instructions and its design template' : 'where it looked and its instructions';
+            store.addLog(acct, { t: `Restored what ${done.length === 1 ? 'a carried-over automation' : `${done.length} carried-over automations`} did (${what}). The first carry-over had kept only a one-line description.`, w: 'told' });
+            log.log(`[Argus] ${acct.state.username || acct.uid}: ${done.length} carried-over schedule(s) got the details of their automations`);
+        }
+        await store.saveState(acct, { now: true });
+        return done.length;
+    }
+
+    /**
+     * The details of a carried-over schedule are written by automationImport.
+     * When that wording improves, schedules whose details nobody has changed
+     * get it; what the person wrote, or added from a blocked task, stays.
+     */
+    async function refreshCarried(acct) {
+        const st = acct.state;
+        st.importVersion = IMPORT_VERSION;
+        const mine = new Map((await automationsOf(acct)).map(w => [String(w.id), w]));
+        let n = 0;
+        for (const s of st.schedules) {
+            if (!s.wf || !s.details || !mine.has(String(s.wf))) continue;
+            // Before the mark existed: carried-over details still begin the way they were written.
+            const auto = s.detailsAuto === true || (s.detailsAuto === undefined && /^Carried over from the automation “/.test(s.details));
+            if (!auto) continue;
+            let c;
+            try { c = automations.convert(mine.get(String(s.wf))); } catch (_) { continue; }
+            if (!c.details) continue;
+            const at = s.details.indexOf('\n\nADDED ');
+            const next = core.cleanDetails(at >= 0 ? `${c.details}${s.details.slice(at)}` : c.details);
+            s.detailsAuto = true;
+            if (c.tools.length) s.tools = c.tools;
+            if (next === s.details) continue;
+            s.details = next;
+            delete s.plan;
+            n++;
+            for (const job of acct.jobs.values()) {
+                if (!job.source || job.source.scheduleId !== s.id || job.status === 'done') continue;
+                job.brief = s.details;
+                if (!job.steps.some(x => x.status === 'done')) job.replan = true;
+                store.saveJob(acct, job);
+            }
+        }
+        if (n) log.log(`[Argus] ${st.username || acct.uid}: the details of ${n} carried-over schedule(s) were written again`);
         await store.saveState(acct, { now: true });
         return n;
     }
@@ -1370,6 +1916,80 @@ function create(deps) {
         });
 
         tools.registerTool({
+            name: 'only_new',
+            build(ctx) {
+                const a = A(ctx);
+                if (!a || a.mode !== 'job' || typeof a.onlyNew !== 'function') return null;
+                return {
+                    type: 'function',
+                    function: {
+                        name: 'only_new',
+                        description: 'Of what you found, keep only the items no earlier run of this scheduled task has handled. Call it after reading the feeds or the data: with no arguments it takes every item those calls returned.\n\n'
+                            + 'Use it whenever the task is about what is NEW since the last run (articles, commits, releases, listings). It gives back the new items (title, link, source, date) and keeps the whole list as a file for the later steps — never type the items out yourself. They count as handled once this run finishes; on the very first run everything is new. When nothing is new and the task has nothing else to report, begin your reply with "NOTHING NEW:".',
+                        parameters: {
+                            type: 'object',
+                            properties: {
+                                list: { type: 'string', description: 'A short name for this kind of item (articles, commits). Default "items".' },
+                                items: { type: 'array', items: { type: 'string' }, description: 'Only when the items did not come from a feed or a data request of this step: their links or ids.' },
+                            },
+                        },
+                    },
+                };
+            },
+            async execute(args, ctx) {
+                const a = A(ctx);
+                if (!a || typeof a.onlyNew !== 'function') return { error: 'only_new is only available in a task that runs on a schedule.' };
+                let items = args && (args.items ?? args.ids ?? args.links ?? args.urls);
+                if (typeof items === 'string') { try { items = JSON.parse(items); } catch (_) { items = items.split(/[\s,]+/).filter(Boolean); } }
+                const r = await a.onlyNew((args && (args.list || args.name)) || 'items', Array.isArray(items) ? items.slice(0, 2000) : null);
+                if (r.empty) return { success: false, error: 'There is nothing to check yet: read the feeds or the data first (parse_rss, http_request), or pass the links or ids as "items".' };
+                const total = r.fresh.length + r.known;
+                const SHOW = 60;
+                const shown = r.fresh.slice(0, SHOW).map(x => (x && typeof x === 'object' ? { title: x.title, link: x.link || undefined, id: x.link ? undefined : (x.id || undefined), source: x.source || undefined, date: x.date || undefined } : x));
+                return {
+                    success: true, newCount: r.fresh.length, handledBefore: r.known,
+                    ...(r.first ? { firstRun: true } : {}),
+                    new: shown,
+                    ...(r.fresh.length > SHOW ? { notShown: r.fresh.length - SHOW } : {}),
+                    ...(r.savedTo ? { savedTo: r.savedTo } : {}),
+                    note: r.fresh.length
+                        ? `${r.fresh.length} of ${total} ${r.fresh.length === 1 ? 'is' : 'are'} new${r.first ? ' (the first run: nothing was handled before)' : ''}. Work only with these.${r.savedTo ? ` The whole list, with each item's summary, is kept at ${r.savedTo} for you and the later steps: name that file in your result, do not copy the items anywhere.` : ''}`
+                        : `Nothing is new: all ${total} were handled by an earlier run. If the task has nothing else to report, begin your reply with "NOTHING NEW:" and one sentence.`,
+                };
+            },
+        });
+
+        tools.registerTool({
+            name: 'page_from_template',
+            build(ctx) {
+                const a = A(ctx);
+                if (!a || a.mode !== 'job' || typeof a.page !== 'function') return null;
+                return {
+                    type: 'function',
+                    function: {
+                        name: 'page_from_template',
+                        description: 'Build the finished document in the user\'s own design template: you send only the page BODY, the server puts it into the template, checks it, makes the PDF and hands the file over.\n\n'
+                            + 'The template\'s <head>, fonts and CSS are kept as they are — never send them. body = the HTML that goes between <body> and </body>, with the structure and class names of the template body shown in your task and every sample text and [bracketed note] replaced. A body with a problem (a note left in, a tag not closed) comes back with what to put right.',
+                        parameters: {
+                            type: 'object',
+                            properties: {
+                                body: { type: 'string', description: 'The whole page body as HTML, starting with the template\'s outer element.' },
+                                bodyFile: { type: 'string', description: 'Instead of body: a file under /workspace that holds it.' },
+                                title: { type: 'string', description: 'Optional: the page title shown in a browser tab.' },
+                            },
+                        },
+                    },
+                };
+            },
+            async execute(args, ctx) {
+                const a = A(ctx);
+                if (!a || typeof a.page !== 'function') return { error: 'page_from_template is only available in a task that has a design template.' };
+                try { return await a.page(args || {}); }
+                catch (e) { return { success: false, error: `The page could not be built: ${e.message}` }; }
+            },
+        });
+
+        tools.registerTool({
             name: 'add_step',
             build(ctx) {
                 const a = A(ctx);
@@ -1498,6 +2118,14 @@ function create(deps) {
                 res.json({ job: jobLite(acct, job, { live: true }) });
             }));
         }
+        app.post('/api/argus/jobs/:id/reply', requireAuth, wrap((req, res, acct) => {
+            const job = jobOf(acct, req);
+            const b = req.body || {};
+            if (job.status !== 'stuck') throw bad('This task is not waiting for an answer.');
+            if (String(b.text || '').trim().length < 2) throw bad('Write what Argus needs to go on.');
+            actions.reply(acct, job, b.text, { keep: !!b.keep });
+            res.json({ job: jobLite(acct, job, { live: true }) });
+        }));
         app.post('/api/argus/jobs/:id/persist', requireAuth, wrap((req, res, acct) => {
             const job = jobOf(acct, req);
             if (job.status === 'done') throw bad('This task is finished.');
@@ -1632,12 +2260,27 @@ function create(deps) {
             const text = b.text != null ? core.clip(String(b.text).replace(/\s+/g, ' ').trim(), 400) : base.text;
             return { ...s, text };
         };
+        /** A design template as it is kept: an HTML page with a body, or an error the person can act on. */
+        const cleanTemplate = (t) => {
+            const code = String((t && t.code) || '');
+            if (!code.trim()) throw bad('The template is empty.');
+            if (code.length > MAX_TEMPLATE_CHARS) throw bad(`The template is larger than ${Math.round(MAX_TEMPLATE_CHARS / 1024)} KB.`);
+            if (!pageTemplate.inspect(code)) throw bad('This is not an HTML page with a <body>. A design template is a finished page whose look is kept.');
+            return { name: core.clip(String((t && t.name) || 'template.html').replace(/[\\/]+/g, ' ').trim(), 120) || 'template.html', code };
+        };
+        const cleanOutput = (o) => {
+            const name = core.clip(String((o && o.name) || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim(), 80);
+            const formats = (Array.isArray(o && o.formats) ? o.formats : []).map(f => String(f).toLowerCase()).filter(f => /^(pdf|html)$/.test(f));
+            return name ? { name, formats: formats.length ? [...new Set(formats)] : ['pdf'] } : null;
+        };
         app.post('/api/argus/schedules', requireAuth, wrap((req, res, acct) => {
             const b = req.body || {};
             const s = cleanSched({ ...b, days: b.days || [1, 2, 3, 4, 5] });
             if (!s.text || s.text.length < 4) throw bad('Say what the task is.');
             if (acct.state.schedules.length >= 60) throw bad('That is a lot of schedules. Remove one first.');
             const made = { id: store.newId(5), ...s, on: b.on !== false, auto: !!b.auto, createdAt: Date.now() };
+            if (b.details) made.details = core.cleanDetails(b.details);
+            if (b.template) made.template = cleanTemplate(b.template);
             acct.state.schedules.push(made);
             store.saveState(acct, { now: true });
             addLog(acct, `New schedule: ${made.text} (${core.scheduleWords(made)})`, 'you');
@@ -1651,15 +2294,31 @@ function create(deps) {
             const c = cleanSched(b, s);
             if (b.text != null && c.text !== s.text) { if (!c.text || c.text.length < 4) throw bad('Say what the task is.'); delete s.plan; }
             Object.assign(s, c);
+            // What the task is about changed: the next run is planned anew.
+            if (b.details != null) {
+                const d = core.cleanDetails(b.details);
+                if (d !== (s.details || '')) { if (d) s.details = d; else delete s.details; delete s.detailsAuto; delete s.plan; }
+            }
+            if (b.template !== undefined) {
+                if (b.template === null) { if (s.template) { delete s.template; delete s.plan; } } else { s.template = cleanTemplate(b.template); delete s.plan; }
+            }
+            if (b.output !== undefined) { const o = cleanOutput(b.output); if (o) s.output = o; else delete s.output; }
             if (b.on != null) { s.on = !!b.on; if (s.on) s.createdAt = Date.now(); }
             if (b.auto != null) s.auto = !!b.auto;
             store.saveState(acct, { now: true });
             sync(acct.uid, 'schedules');
             res.json({ schedules: acct.state.schedules.map(scheduleView) });
         }));
+        // The design template itself, to look at or keep (the list carries only its name and size).
+        app.get('/api/argus/schedules/:id/template', requireAuth, wrap((req, res, acct) => {
+            const s = schedOf(acct, req);
+            if (!s.template || !s.template.code) throw bad('This schedule has no design template.', 404);
+            res.json({ name: s.template.name || 'template.html', code: s.template.code });
+        }));
         app.delete('/api/argus/schedules/:id', requireAuth, wrap(async (req, res, acct) => {
             const s = schedOf(acct, req);
             acct.state.schedules = acct.state.schedules.filter(x => x !== s);
+            fsp.rm(seenFile(acct, s.id), { force: true }).catch(() => {});
             store.saveState(acct, { now: true });
             addLog(acct, `You removed the schedule: ${s.text}`, 'you');
             // Its runs keep their results until they are removed; the shared folder goes with the last of them.
@@ -1792,7 +2451,7 @@ function create(deps) {
         setInterval(() => telegramTick().catch(() => {}), 5000).unref();
     }
 
-    return { registerRoutes, registerTools, boot, handoffTurn, chatNote, store, _test: { runTurn, makePlan, takeFromChat, transcript, snapshot, jobLite, actions, newJob, start, advance, tick } };
+    return { registerRoutes, registerTools, boot, handoffTurn, chatNote, resultHookFor, store, _test: { runTurn, makePlan, takeFromChat, transcript, snapshot, jobLite, actions, newJob, start, advance, tick, runSchedule, importAutomations, repairImported, refreshCarried, onlyNew, commitSeen, keepReads, buildPage, designOf, deliverables, resultFiles, itemsOf, phoneText } };
 }
 
 module.exports = { create };

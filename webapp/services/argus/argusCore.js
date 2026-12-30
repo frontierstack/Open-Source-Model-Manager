@@ -43,7 +43,7 @@ const WEB_TOOL_RE = /^(web|web_search|fetch_url|fetch_timeseries|scrapling_fetch
 const ACT_TOOL_RE = /^(browser_agent|playwright_interact)$/;
 const MSG_TOOL_RE = /^(send_file|send_(email|message|sms)|post_\w+|telegram\w*|slack\w*)$/;
 const CODE_TOOL_RE = /^(run_\w+|compile_code|gdb_batch|start_process|kill_process|build_web_app|create_tool|update_tool|save_tool|set_registry_value)$/;
-const DRAFT_TOOL_RE = /^(create_\w+|append_to_file|write_\w+|replace_lines|search_replace_file|edit_\w+|make_downloadable|generate_image|transform_image|convert_\w+|html_to_pdf|markdown_to_\w+|update_report|fill_template|move_file|copy_file|delete_file|rename_file|render_html|chart_plot|todo_(add|update|complete|remove))$/;
+const DRAFT_TOOL_RE = /^(page_from_template|create_\w+|append_to_file|write_\w+|replace_lines|search_replace_file|edit_\w+|make_downloadable|generate_image|transform_image|convert_\w+|html_to_pdf|markdown_to_\w+|update_report|fill_template|move_file|copy_file|delete_file|rename_file|render_html|chart_plot|todo_(add|update|complete|remove))$/;
 // Tools that only read what is already in the sandbox.
 const FILE_READ_RE = /^(read_\w+|list_directory|search_files|grep_code|outline_file|scan_source_files|head_file|tail_file|get_file_metadata|extract_archive|unzip_file|tar_extract|extract_strings|hex_dump|binary_info|decompile|disassemble|unpack_\w+|inspect_msi|query_sqlite|spreadsheet_query|csv_describe|ocr_image|transcribe_audio|analyze_video|preview_html|git_(log|show_commit|file_history|blame|status|diff|branch)|track_changes|query_document)$/;
 
@@ -101,7 +101,7 @@ function allowance({ rules, access, stepKind = null }) {
 function refusalFor(al, name, args = null, effective = null) {
     const n = String(name || '');
     // Argus's own tools are judged by their own gates.
-    if (/^(chats|plan_job|job_result|notify_user|add_step)$/.test(n)) return null;
+    if (/^(chats|plan_job|job_result|notify_user|add_step|only_new)$/.test(n)) return null;
     if (al.web === 'off' && (isWebTool(n) || isWebTool(effective))) {
         return 'The web is turned off for Argus (Connections). Do this step without it, or say that it needs the web.';
     }
@@ -180,7 +180,7 @@ function shortTitle(title) {
 const MAX_STEPS = 6;
 const MAX_JOB_STEPS = 10;
 
-function planPrompt({ request, context = '', name = 'the user', notes = [], today = new Date(), connections = '' }) {
+function planPrompt({ request, context = '', details = '', design = false, scheduled = false, name = 'the user', notes = [], today = new Date(), connections = '' }) {
     const noteText = notes.length ? `\nKnown about ${name}: ${notes.slice(0, 12).map(n => n.t).join(' | ')}` : '';
     return [
         `You plan tasks for Argus, a background agent that works for ${name} on their own server. Argus has real tools: web search and page reading, a browser it can drive, a sandbox for files, reports, charts and code, the user's saved chats, and (when connected) Telegram or Slack to tell the user things.`,
@@ -196,6 +196,9 @@ function planPrompt({ request, context = '', name = 'the user', notes = [], toda
         'If the request is to do something REPEATEDLY or to keep watching ("every morning", "each hour", "monitor", "keep an eye on", "tell me when"), add "schedule": {"time":"HH:MM" (24h, local; 08:00 when no time is given), "days":[0-6 with 0=Sunday; all seven for every day, 1-5 for weekdays], "every": minutes between runs for something checked many times a day, else 0}. Otherwise "schedule" is null.',
         `Today is ${today.toDateString()}.${connections ? ` ${connections}` : ''}${noteText}`,
         context ? `\nWhat the request refers to (from the user's chat):\n${context}` : '',
+        details ? `\nThe details of this task (part of the request: the plan has to cover them, and each step is given them in full):\n${details}` : '',
+        scheduled ? 'This task runs again and again on a schedule. Plan ONE run of it; "schedule" stays null. Argus remembers between runs what was already handled, so "only what is new" needs no step of its own: it belongs to the step that gathers.' : '',
+        design ? 'The finished document is built into the user\'s own design template: writing its content, building the page and making the PDF are ONE draft step, the last one. Do not plan a separate step for the PDF.' : '',
         `\nThe request:\n${request}`,
         '\nReply with JSON only, no other text:\n{"title": "the task in at most 70 characters, as the user would say it", "short": "2 to 4 words", "steps": [{"text": "starts with a verb, at most 90 characters", "kind": "look|draft|code|act|msg", "ask": "only for act and msg"}], "schedule": null}',
     ].filter(Boolean).join('\n');
@@ -252,6 +255,18 @@ function parsePlan(raw, { request = '', repair = null } = {}) {
     const title = cap(clip(String(v.title || request).replace(/\s+/g, ' ').replace(/[.!]+$/, ''), 90)) || 'Task';
     const short = clip(String(v.short || '').replace(/\s+/g, ' ').trim(), 32) || shortTitle(title);
     return { title, short, steps, schedule: cleanSchedule(v.schedule) };
+}
+
+// "Send the summary to Telegram" as a step of its own. A scheduled run's
+// result goes to the user's phone by itself when it ends, so such a step only
+// sends it twice — or, when its kind asks first, stops every run for approval.
+const DELIVERY_STEP_RE = /^(?:then\s+|finally\s+)?(?:send|post|push|deliver|forward|share|notify|message|report|tell)\b[^.]{0,90}\b(?:telegram|slack|(?:my|the|their)\s+phone|the user|me|them)\b/i;
+const OTHER_PEOPLE_RE = /\b(?:to|for|with)\s+(?:the\s+|my\s+|our\s+)?(?:team|customers?|clients?|provider|support|vendor|landlord|group|channel\b|#\w)/i;
+/** A plan's steps without the ones that only hand the result to the user. Never leaves a plan empty. */
+function withoutDelivery(steps) {
+    const list = Array.isArray(steps) ? steps : [];
+    const kept = list.filter(s => !(s && DELIVERY_STEP_RE.test(String(s.t || s.text || '')) && !OTHER_PEOPLE_RE.test(String(s.t || s.text || ''))));
+    return kept.length ? kept : list;
 }
 
 /** A plan when the model gave none: the request itself, as one or two steps. */
@@ -508,8 +523,53 @@ function workKind(job) {
     return kinds.includes('code') ? 'code' : kinds.includes('draft') ? 'draft' : 'code';
 }
 
+const MAX_DETAILS = 12000;
+/** The longer part of a task: sources, instructions, how the result should look. */
+function cleanDetails(text) {
+    return clip(String(text == null ? '' : text).replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n{4,}/g, '\n\n\n').trim(), MAX_DETAILS);
+}
+
+/**
+ * "NOTHING NEW: no commit since the last run" — a step that found the task has
+ * nothing to do this time. Only the first line counts.
+ * @returns {null | string}  what it said, or null
+ */
+function parseNothingNew(text) {
+    const first = (String(text || '').split('\n').find(l => l.trim()) || '').replace(/[*_`#>]/g, '').trim();
+    const m = /^nothing\s+(?:is\s+)?new\b[\s:.,—–-]*(.*)$/i.exec(first);
+    if (!m) return null;
+    return m[1].trim() || 'Nothing new since the last run.';
+}
+
+/** What a step is told about the user's design template. */
+function designBlock(design) {
+    if (!design || !design.sample) return '';
+    const out = design.out || {};
+    const fmts = (out.formats && out.formats.length ? out.formats : ['pdf']).map(f => String(f).toUpperCase()).join(' and ');
+    return [
+        `\nTHE DESIGN: the result is a page in the user's own HTML template${design.title ? ` ("${design.title}")` : ''}. Its <head>, fonts and CSS are kept exactly as they are — you never write or copy them.`,
+        'You write ONLY the page body and hand it to page_from_template (body, or bodyFile for a body you saved under /workspace). The server puts it into the template, checks it, makes the ' + fmts + ` and hands it over${out.name ? ` as the file "${out.name}" (that is the file's name, given by the server — not a title or a heading for the page)` : ''}. Do not build the page any other way (no create_file of a whole page, no html_to_pdf, no create_report).`,
+        `Follow the template body below: the same outer element${design.roots && design.roots.length ? ` (${design.roots.join(', ')})` : ''}, the same structure and the same class names; repeat or leave out a block to fit the real content. Replace every sample text and every [bracketed note] with the real thing — nothing of the sample may remain.`,
+        'The template body:',
+        '```html',
+        design.sample,
+        '```',
+    ].join('\n');
+}
+
+/** The pages earlier steps read, kept as files: the text itself is there, not only what a result said about it. */
+function keptLines(job, index) {
+    const list = (Array.isArray(job.reads) ? job.reads : []).filter(r => r && r.file && r.step <= index);
+    if (!list.length) return '';
+    const shown = list.slice(-30);
+    return [
+        `\nThe pages earlier steps read are kept in full as files${list.length > shown.length ? ` (the latest ${shown.length} of ${list.length})` : ''} — open the ones you need with read_file instead of reading the web again:`,
+        ...shown.map(r => `- /workspace/read/${r.file}${r.title ? ` — ${r.title}` : ''}${r.chars ? ` (${Number(r.chars).toLocaleString('en-US')} characters)` : ''}`),
+    ].join('\n');
+}
+
 /** The user-slot message for one step of a job. */
-function stepPrompt({ job, index, al, name = 'the user', canNotify = false, resultChars = 1800 }) {
+function stepPrompt({ job, index, al, name = 'the user', canNotify = false, resultChars = 1800, design = null, scheduled = false }) {
     const step = job.steps[index];
     const persist = !!(job.persist && job.persist.on);
     const last = index === job.steps.length - 1 && !persist;
@@ -528,9 +588,12 @@ function stepPrompt({ job, index, al, name = 'the user', canNotify = false, resu
         `[ARGUS JOB] ${job.title}`,
         `What ${name} asked for: ${job.goal}`,
         job.context ? `\nBackground from the chat this came from${job.source && job.source.conversationTitle ? ` ("${job.source.conversationTitle}")` : ''}:\n${job.context}` : '',
+        job.brief ? `\nThe details of this task (they are part of what ${name} asked for — follow them):\n${job.brief}` : '',
+        Array.isArray(job.replies) && job.replies.length ? `\nWhat ${name} added when this task was blocked (it settles what was missing):\n${job.replies.slice(-6).map(r => `- ${clip(r.t, 1500)}`).join('\n')}` : '',
         `\nThe plan:\n${plan}`,
         results ? `\nWhat the latest steps produced:\n${results}` : '',
         index > 0 ? '\nFiles written by earlier steps are still in /workspace.' : '',
+        keptLines(job, index),
     ];
     if (step.check) {
         return [...head,
@@ -548,19 +611,26 @@ function stepPrompt({ job, index, al, name = 'the user', canNotify = false, resu
             `\nDo step ${index + 1} now: fix what the last check found.\n${step.detail || 'See the result of the check above.'}`,
             'Change the real files in /workspace (edit them in place; do not start over unless the check says the approach is wrong), then run or test what you changed and fix what that shows too.',
             allowedLine(al),
+            designBlock(design),
             'Your reply is the report. Do not also write a report document about your own work (create_report, a summary page or PDF) unless the task itself asks for a document; hand over only the files the task is about.',
             'End with a short result: what you changed, in which files, and what the test showed. Another check follows.',
             'If it cannot be fixed at all, begin your reply with "BLOCKED:" and say why in one sentence.',
         ].filter(Boolean).join('\n');
     }
+    const writes = step.k === 'draft' || step.k === 'code';
     return [...head,
         `\nDo step ${index + 1} now: "${step.t}". Do this step only${last ? '' : ' — the later steps are not yours yet'}.`,
         allowedLine(al),
+        scheduled && step.k !== 'draft' ? 'This task runs on a schedule, and /workspace is the same folder on every run. When only what is NEW since the last run counts, call only_new right after reading the feeds or the data: it takes what those calls returned, gives back the items no earlier run has handled and keeps that list as a file (they count as handled when this run finishes). If then nothing is new and there is nothing to report, begin your reply with "NOTHING NEW:" and one sentence — the rest of the plan is skipped and the user is not disturbed.' : '',
+        !last ? `The later steps get your result, not what your tools returned. What they need in full is kept for them without your doing: every page you read with the web tool becomes a file (its result says where)${scheduled ? ', and so does a list from only_new' : ''}. Never type what a tool returned into a file or into your result — name the file.` : '',
+        writes ? designBlock(design) : (design && design.sample ? 'A later step builds the result into the user\'s design template; your step only has to deliver what this step is about.' : ''),
         al.kinds.size < KIND_KEYS.length ? 'If this task cannot be finished without something that is not allowed now, call add_step to put it into the plan as its own step and finish yours.' : '',
         canNotify ? `You may tell ${name} something right away with notify_user (their phone) — only when the task says to, or when it cannot wait.` : '',
         'Your reply is the report. Do not also write a report document about your own work (create_report, a summary page or PDF) unless the task itself asks for a document; hand over only the files the task is about.',
         persist ? 'This task runs until it is really finished: after the plan, the result is checked by running it, and whatever is broken comes back to be fixed. Build it to work, and test your own step before you report.' : '',
-        last
+        last && job.asMessage
+            ? `This is the last step: your reply is sent to ${name} as a message, exactly as you write it. Write only the message itself, in the form the details ask for — no introduction, no markdown they did not ask for, nothing about your steps.`
+            : last
             ? `This is the last step: your reply is what ${name} reads as the result of the whole task. Write the finished answer in markdown — the findings themselves, with links and the /workspace path of every file you made — not a status note about your steps.`
             : 'End with a short result of this step: what you found or made, with the exact values, links and /workspace paths the next step needs.',
         'If the step cannot be done at all, begin your reply with "BLOCKED:" and say why in one sentence.',
@@ -594,4 +664,5 @@ module.exports = {
     detectHandoff, jobShaped, planWorthShowing, planSentence,
     wantsPersist, parseCheck, workKind, CHECK_STEP, FIX_STEP,
     persona, stepPrompt, chatBrief, allowedLine,
+    cleanDetails, parseNothingNew, designBlock, MAX_DETAILS, withoutDelivery,
 };
