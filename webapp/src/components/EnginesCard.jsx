@@ -39,6 +39,8 @@ const KV_TYPES = [
     ['k8v4', 'k8v4 · 8-bit keys, 4-bit values'],
     ['fp16', 'fp16 · full precision'],
 ];
+// Formats of a build whose engine has its own list (Mistral 5 Nano).
+const KV_LABELS = { bf16: 'bf16 · full precision', q8_0: 'q8_0 · half the memory', q4_0: 'q4_0 · smallest', int8: 'int8 · better quality', k8v4: 'k8v4 · 8-bit keys, 4-bit values', fp16: 'fp16 · full precision' };
 const PARALLEL = [1, 2, 3, 4, 6, 8];
 const SMALL_BTN = { textTransform: 'none', fontSize: '0.75rem', lineHeight: 1.2, py: 0.5, px: 1.5, minHeight: 0, minWidth: 0, borderRadius: '8px' };
 const SELECT_SX = { width: '100%', fontSize: '0.85rem' };
@@ -1082,7 +1084,8 @@ export function defaultEngineForm(option) {
         return { gpus: [], defaultMode: (option.image && option.image.defaultMode) || '' };
     }
     if (option && option.id === 'strata') {
-        return { context: 131072, kv: option.defaultKv || 'int8', parallel: option.singleCard ? 4 : 1, contextShift: true, compressMemory: false, gpu: 'auto' };
+        // maxParallel: what the build's engine answers at once (Mistral 5 Nano: 1).
+        return { context: 131072, kv: option.defaultKv || 'int8', parallel: option.singleCard ? Math.min(4, option.maxParallel || 4) : 1, contextShift: true, compressMemory: false, gpu: 'auto' };
     }
     return { maxModelLen: 32768, kvCacheDtype: 'auto', maxRunningRequests: 8, memFractionStatic: 0.88, contextShift: true, compressMemory: false };
 }
@@ -1127,14 +1130,15 @@ export function EngineLoadForm({ engine, option, gpus = [], form, setForm }) {
     }
     if (engine === 'strata') {
         const ctxOptions = CONTEXTS.some(([v]) => v === form.context) ? CONTEXTS : [...CONTEXTS, [form.context, `${Math.round(form.context / 1024)}K`]];
+        const kvOptions = option?.kvModes ? option.kvModes.map(v => [v, KV_LABELS[v] || v]) : KV_TYPES;
         return (
             <div className="flex flex-col gap-3">
-                {option?.sizeLabel && <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>Strata pack: <b>{option.sizeLabel}</b>{option.singleCard ? ' · runs on one GPU (load it again for another copy on another card)' : ' · uses every GPU'}</div>}
+                {option?.sizeLabel && <div className="text-[0.75rem]" style={{ color: 'var(--text-secondary)' }}>Strata pack: <b>{option.sizeLabel}</b>{option.singleCard ? (option.maxGpus > 1 ? ` · runs on up to ${option.maxGpus} GPUs` : ' · runs on one GPU (load it again for another copy on another card)') : ' · uses every GPU'}</div>}
                 <div className="mm-fields">
                     {option?.singleCard && (
                         <Field label="GPU">
                             <Select size="small" value={form.gpu} onChange={e => set('gpu')(e.target.value)} sx={SELECT_SX}>
-                                <MenuItem value="auto">Automatic (best free card)</MenuItem>
+                                <MenuItem value="auto">{option?.maxGpus > 1 ? `Automatic (best ${option.maxGpus} free cards)` : 'Automatic (best free card)'}</MenuItem>
                                 {gpus.map(g => (
                                     <MenuItem key={g.index} value={String(g.index)}>GPU {g.index} · {((g.memoryFreeMiB || 0) / 1024).toFixed(1)} GB free{g.pcieWidth ? ` · PCIe x${g.pcieWidth}` : ''}</MenuItem>
                                 ))}
@@ -1147,13 +1151,13 @@ export function EngineLoadForm({ engine, option, gpus = [], form, setForm }) {
                         </Select>
                     </Field>
                     <Field label="KV cache">
-                        <Select size="small" value={form.kv} onChange={e => set('kv')(e.target.value)} sx={SELECT_SX}>
-                            {KV_TYPES.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
+                        <Select size="small" value={kvOptions.some(([v]) => v === form.kv) ? form.kv : (option?.defaultKv || kvOptions[0][0])} onChange={e => set('kv')(e.target.value)} sx={SELECT_SX}>
+                            {kvOptions.map(([v, l]) => <MenuItem key={v} value={v}>{l}</MenuItem>)}
                         </Select>
                     </Field>
                     <Field label="Requests at once (agents)">
-                        <Select size="small" value={form.parallel} onChange={e => set('parallel')(e.target.value)} sx={SELECT_SX}>
-                            {PARALLEL.map(n => <MenuItem key={n} value={n}>{n === 1 ? '1 (fastest)' : n}</MenuItem>)}
+                        <Select size="small" value={option?.maxParallel ? Math.min(form.parallel, option.maxParallel) : form.parallel} onChange={e => set('parallel')(e.target.value)} sx={SELECT_SX}>
+                            {PARALLEL.filter(n => !option?.maxParallel || n <= option.maxParallel).map(n => <MenuItem key={n} value={n}>{n === 1 ? (option?.maxParallel === 1 ? '1 (this engine answers one at a time)' : '1 (fastest)') : n}</MenuItem>)}
                         </Select>
                     </Field>
                 </div>

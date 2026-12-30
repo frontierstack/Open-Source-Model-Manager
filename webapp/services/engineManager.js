@@ -364,14 +364,23 @@ function create(deps) {
         const pack = files.find(f => f.path === packPath && strataFiles.roleOf(f.path) === 'pack');
         if (!pack) return null;
         const several = strataFiles.packsIn(files).length > 1;
-        const base = folder.replace(/[-_.]strata([-_.]gguf)?$/i, '');
+        const base = folder.replace(/[-_.]strata([-_.]gguf)?$/i, '').replace(/[-_.]gguf$/i, '');
         const label = strataFiles.packLabel(pack.path);
         const name = several ? `${base}-${label}` : base;
         const totalGiB = Math.round(pack.size / strataFiles.GIB * 10) / 10;
+        // A family Strata does not read from the header (Mistral 5 Nano): its
+        // name and the build this pack is, plus what its engine takes.
+        const fam = router.modelFamily(`${folder} ${pack.path}`);
+        const launch = fam && fam.launch ? fam.launch : null;
+        const named = (list) => list.find(b => new RegExp(`(^|[-_.])${b}([-_.]|$)`, 'i').test(pack.path));
+        const build = !launch ? null
+            : /\.gguf$/i.test(pack.path) ? `${launch.ggufPrefix}${named(launch.ggufBuilds || []) || launch.ggufBuilds[0]}`
+                : (named(launch.builds) || launch.defaultBuild);
         return {
             key: `local:${folder}/${pack.path}`, label: `${name} ${several ? '' : label}`.trim(), name, local: true,
             localDir: folder, pack: pack.path, totalGiB, expertsGiB: Math.round(totalGiB * 0.7 * 10) / 10, downloadGiB: 0,
-            singleCard: true, defaultKv: 'int8', preset: `docker-local-${slugOf(name)}`,
+            singleCard: true, defaultKv: launch ? launch.defaultKv : 'int8', preset: `docker-local-${slugOf(name)}`,
+            ...(launch ? { launchFamily: launch.family, launchModel: build, kvModes: launch.kv, maxParallel: launch.maxParallel, maxGpus: launch.maxGpus || 1, defaultContext: launch.defaultContext } : {}),
         };
     }
     async function strataSizeOf(key) {
@@ -395,7 +404,8 @@ function create(deps) {
         if (!found) return null;
         if (!found.packs.length) return { key: null, size: null, missing: found.missing };
         const hw = await hardwareProfile();
-        const pack = strataFiles.bestPack(found.packs, { gpuGiB: Math.max(0, ...hw.gpus.map(g => (g.memoryTotalMiB || 0) / 1024)), ramGiB: hw.ramGiB });
+        const cardsGiB = hw.gpus.map(g => (g.memoryTotalMiB || 0) / 1024);
+        const pack = strataFiles.bestPack(found.packs, { gpuGiB: Math.max(0, ...cardsGiB), cardsGiB, ramGiB: hw.ramGiB });
         const size = localSize(folder, files, pack.path);
         return { key: size.key, size, missing: found.missing };
     }
@@ -436,6 +446,8 @@ function create(deps) {
     // Has Strata already prepared its pack for this build? (Strata-data/packs/<build>: q2_0, unsloth-ud-q2_0, a custom
     // build's id.) Only used to word the disk warning in the load dialog.
     async function strataPackPrepared(key, size) {
+        // A build Strata runs from its own file needs no prepared pack.
+        if (size && size.launchFamily) return true;
         const names = await fs.readdir('/models/.strata-data/Strata-data/packs').catch(() => []);
         if (!names.length) return false;
         const k = String(key || '').toLowerCase();
@@ -503,14 +515,19 @@ function create(deps) {
         // A single-card model goes on ONE card and the container sees only that
         // card: the widest PCIe link among the cards with room for it (cards
         // another model already fills are skipped).
+        // (A family whose engine takes two cards gets up to two: what does
+        // not fit in GPU memory runs from RAM, which is far slower.)
+        const maxCards = size.singleCard ? Math.max(1, size.maxGpus || 1) : 0;
         if (size.singleCard && gpuDevices) {
-            // A card the user picked: one card, with room for the model.
+            // Cards the user picked: each with room for its share of the model.
             const needMiB = cardNeedMiB(size, hw);
-            const g = hw.gpus.find(x => x.index === gpuDevices[0]);
-            if (gpuDevices.length !== 1) { const e = new Error(`${baseName} runs on exactly one GPU — pick one card.`); e.statusCode = 400; throw e; }
-            if (!g || (g.memoryFreeMiB || 0) < needMiB) {
-                const e = new Error(`GPU ${gpuDevices[0]} has ${g ? Math.round((g.memoryFreeMiB || 0) / 1024) : 0} GB free; ${baseName} needs about ${Math.round(needMiB / 1024)} GB.`);
-                e.statusCode = 409; throw e;
+            if (gpuDevices.length > maxCards) { const e = new Error(maxCards > 1 ? `${baseName} runs on at most ${maxCards} GPUs — pick ${maxCards} or fewer.` : `${baseName} runs on exactly one GPU — pick one card.`); e.statusCode = 400; throw e; }
+            for (const idx of gpuDevices) {
+                const g = hw.gpus.find(x => x.index === idx);
+                if (!g || (g.memoryFreeMiB || 0) < needMiB) {
+                    const e = new Error(`GPU ${idx} has ${g ? Math.round((g.memoryFreeMiB || 0) / 1024) : 0} GB free; ${baseName} needs about ${Math.round(needMiB / 1024)} GB.`);
+                    e.statusCode = 409; throw e;
+                }
             }
         }
         if (size.singleCard && !gpuDevices) {
@@ -520,27 +537,33 @@ function create(deps) {
                 const e = new Error(`No GPU has ${Math.round(needMiB / 1024)} GB free for ${baseName}${copy > 1 ? ' (another copy is already running)' : ''}. Free a card first.`);
                 e.statusCode = 409; throw e;
             }
-            const pick = [...free].sort((a, b) => (b.pcieWidth || 0) - (a.pcieWidth || 0) || (b.memoryFreeMiB || 0) - (a.memoryFreeMiB || 0) || a.index - b.index)[0];
-            gpuDevices = [pick.index];
+            const best = [...free].sort((a, b) => (b.pcieWidth || 0) - (a.pcieWidth || 0) || (b.memoryFreeMiB || 0) - (a.memoryFreeMiB || 0) || a.index - b.index);
+            gpuDevices = best.slice(0, maxCards).map(g => g.index).sort((a, b) => a - b);
         }
-        const context = Number(opts.context) || STRATA_INTERNAL_DEFAULTS.context;
-        const parallel = Math.max(1, Math.min(Number(opts.parallel) || STRATA_INTERNAL_DEFAULTS.parallel, 8));
-        const kv = opts.kv || size.defaultKv || STRATA_INTERNAL_DEFAULTS.kv;
-        if (!STRATA_KV_MODES.includes(kv)) { const e = new Error(`kv must be one of ${STRATA_KV_MODES.join(', ')}`); e.statusCode = 400; throw e; }
-        const family = size.family || 'qwen';
-        const model = size.family === 'coder' ? 'IQ1_M' : (size.model || size.label);
+        const context = Number(opts.context) || size.defaultContext || STRATA_INTERNAL_DEFAULTS.context;
+        // An engine that answers one request at a time is registered with one
+        // slot, whatever was asked: the slot count is what the chat plans by.
+        const parallel = Math.max(1, Math.min(Number(opts.parallel) || STRATA_INTERNAL_DEFAULTS.parallel, size.maxParallel || 8));
+        // A family with its own KV formats: one of those, else its default
+        // (the dialogs offer the Qwen engines' list).
+        const kvModes = size.kvModes || STRATA_KV_MODES;
+        let kv = opts.kv || size.defaultKv || STRATA_INTERNAL_DEFAULTS.kv;
+        if (size.kvModes && !kvModes.includes(kv) && STRATA_KV_MODES.includes(kv)) kv = size.defaultKv;
+        if (!kvModes.includes(kv)) { const e = new Error(`kv must be one of ${kvModes.join(', ')}`); e.statusCode = 400; throw e; }
+        const family = size.launchFamily || size.family || 'qwen';
+        const model = size.launchModel || (size.family === 'coder' ? 'IQ1_M' : (size.model || size.label));
         const port = allocatePort();
         const containerName = `strata-${name}`;
         const apiKey = crypto.randomBytes(24).toString('hex');
         // A single-card engine (Qwen4 .strata) runs on the card with the widest
         // PCIe link; the others take the GPU-roles split.
         let roles = null, singleGpu = null;
-        if (size.singleCard) {
+        if (size.singleCard && !(gpuDevices && gpuDevices.length > 1)) {
             const list = hw.gpus.filter(g => !gpuDevices || gpuDevices.includes(g.index));
             const main = [...list].sort((a, b) => (b.pcieWidth || 0) - (a.pcieWidth || 0) || a.index - b.index)[0];
             if (main) singleGpu = gpuDevices ? gpuDevices.indexOf(main.index) : main.index;
         } else roles = strataGpuRoles(hw.gpus, gpuDevices);
-        if (!['int8', 'q4_0', 'k8v4', 'fp16'].includes(kv)) { const e = new Error(`Unknown KV format: ${kv}`); e.statusCode = 400; throw e; }
+        if (!kvModes.includes(kv)) { const e = new Error(`Unknown KV format: ${kv}`); e.statusCode = 400; throw e; }
         // Strata's own tuner measures settings on this machine and keeps only
         // the ones whose answers are byte-identical to the standard setup; the
         // result is saved in the preset, so it runs once (retune: again).
@@ -580,7 +603,8 @@ function create(deps) {
         const env = [
             // A local build names only its file: Strata identifies it from the
             // header (naming a stock model here makes it look for stock files).
-            ...(size.local ? [] : [`FAMILY=${family}`, `MODEL=${model}`]), `CONTEXT=${context}`, `PARALLEL=${parallel}`, `KV=${kv}`, 'VISION=off', `MODELSERVER_CTX_SHIFT=${opts.contextShift !== false}`, `MODELSERVER_COMPRESS_MEMORY=${opts.compressMemory === true}`,
+            // A family it cannot identify that way is named with its build.
+            ...(size.local && !size.launchFamily ? [] : [`FAMILY=${family}`, `MODEL=${model}`]), `CONTEXT=${context}`, `PARALLEL=${parallel}`, `KV=${kv}`, 'VISION=off', `MODELSERVER_CTX_SHIFT=${opts.contextShift !== false}`, `MODELSERVER_COMPRESS_MEMORY=${opts.compressMemory === true}`,
             `MODELSERVER_STRATA_SIZE=${size.label}`, `MODELSERVER_STRATA_KEY=${sizeKey}`, `API_KEY=${apiKey}`, `PORT=${port}`, 'STRATA_BIND=0.0.0.0', `STRATA_PORT=${port}`, `TUNE=${tune}`,
             ...(size.preset ? [`PRESET=${copy > 1 ? `${size.preset}-${copy}` : size.preset}`] : []),
             ...(opts.retune === true ? ['RETUNE=1'] : []),
@@ -612,7 +636,7 @@ function create(deps) {
         // beside it. The models stay read-only: that one folder is mounted
         // writable from Strata's own data.
         const convertBind = [];
-        if (size.singleCard && haveLocal) {
+        if (size.singleCard && haveLocal && !size.launchFamily) {
             const made = `.strata-data/converted/${localDir}`;
             await fs.mkdir(`/models/${made}`, { recursive: true });
             await fs.mkdir(`/models/${localDir}/main`, { recursive: true });
@@ -642,7 +666,7 @@ function create(deps) {
             },
         });
         await container.start();
-        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, singleCard: !!size.singleCard, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataKey: sizeKey, modelFolder: haveLocal ? localDir : null, strataFamily: size.local ? null : family, kv, tune, engineSettings: settings, ...tuningView(settings, tunedKeys), ...(drafting && drafting !== 'auto' ? { drafting } : {}), contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
+        const config = { contextSize: context, parallelSlots: parallel, gpuDevices, singleCard: !!size.singleCard, strataPreset: size.preset ? (copy > 1 ? `${size.preset}-${copy}` : size.preset) : 'docker', strataSize: size.label, strataKey: sizeKey, modelFolder: haveLocal ? localDir : null, strataFamily: size.local && !size.launchFamily ? null : family, kv, tune, engineSettings: settings, ...tuningView(settings, tunedKeys), ...(drafting && drafting !== 'auto' ? { drafting } : {}), contextShift: opts.contextShift !== false, compressMemory: opts.compressMemory === true };
         setKey(instanceNetAlias(containerName), port, apiKey);
         await registerInstance(name, container, { containerName, port, config, backend: 'strata' });
         broadcast({ type: 'log', message: `[Strata] starting ${name} (${size.label}, ${context} context) on port ${port}. ${size.local || haveLocal ? 'The first start checks the files, which takes a few minutes.' : `The first start downloads about ${size.downloadGiB} GB and prepares the model, which can take a long time.`}` });
@@ -893,13 +917,20 @@ function create(deps) {
                     gguf.length ? ['SGLang reads only some GGUF architectures (no Qwen3.5/3.6 MoE GGUF); if it fails to start, use llama.cpp or Strata.'] : []);
                 const st = byId.strata || { viable: false, reasons: [] };
                 const sz = strataSize ? strata.size : null;
-                if (sz && sz.local && sz.totalGiB + 1.5 > Math.max(0, ...((await hardwareProfile()).gpus || []).map(g => (g.memoryTotalMiB || 0) / 1024))) {
-                    (st.warnings = st.warnings || []).push(`This build (${sz.totalGiB} GB) is larger than one GPU, so part of it runs from RAM and is slower.`);
+                if (sz && sz.local) {
+                    const cards = ((await hardwareProfile()).gpus || []).map(g => (g.memoryTotalMiB || 0) / 1024);
+                    const n = Math.max(1, Math.min(sz.maxGpus || 1, cards.length || 1));
+                    const room = strataFiles.gpuRoomGiB({ cardsGiB: cards, gpuGiB: Math.max(0, ...cards) }, n);
+                    if (sz.totalGiB + (n > 1 ? 2 * n : 1.5) > room) {
+                        (st.warnings = st.warnings || []).push(n > 1
+                            ? `This build (${sz.totalGiB} GB) is larger than the ${n} GPUs its engine uses, so part of it runs from RAM and is slower.`
+                            : `This build (${sz.totalGiB} GB) is larger than one GPU, so part of it runs from RAM and is slower.`);
+                    }
                 }
                 add('strata', 'Strata', !!strataSize && st.viable !== false,
-                    strataSize ? st.reasons : strata ? [`This is a Strata model, but ${strataFiles.missingWords(strata.missing)} ${strata.missing.length > 1 || strata.missing[0] !== 'table' ? 'are' : 'is'} missing. Use "Get missing files" on the model in the Library.`] : ['Strata runs the model packs it knows (Qwen3.8-Flash-Next, Qwen4-35B-A3B); this folder is not one of them.'],
+                    strataSize ? st.reasons : strata ? [`This is a Strata model, but ${strataFiles.missingWords(strata.missing)} ${strata.missing.length > 1 || strata.missing[0] !== 'table' ? 'are' : 'is'} missing. Use "Get missing files" on the model in the Library.`] : [`Strata runs its own builds (.strata) of ${router.STRATA_FAMILY_LABELS.join(', ')}; this folder is not one of them.`],
                     strataSize ? (st.warnings || []) : [],
-                    strataSize ? { strataSize, sizeLabel: sz.label, singleCard: !!sz.singleCard, defaultKv: sz.defaultKv || null, requiresFreeGpus: (st.requires || []).includes('free-gpus') && !sz.singleCard } : {});
+                    strataSize ? { strataSize, sizeLabel: sz.label, singleCard: !!sz.singleCard, defaultKv: sz.defaultKv || null, ...(sz.kvModes ? { kvModes: sz.kvModes } : {}), ...(sz.maxParallel ? { maxParallel: sz.maxParallel } : {}), ...(sz.maxGpus > 1 ? { maxGpus: sz.maxGpus } : {}), requiresFreeGpus: (st.requires || []).includes('free-gpus') && !sz.singleCard } : {});
                 add('vllm', 'vLLM', false, ['vLLM loads Hugging Face repos — load it from Discover instead.']);
                 const viable = opts.filter(o => o.viable).sort((a, b) => b.score - a.score);
                 res.json({ model: name, engines: opts, recommended: viable[0] ? viable[0].id : null, gpus: (await hardwareProfile()).gpus || [] });

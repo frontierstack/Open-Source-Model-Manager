@@ -7672,16 +7672,37 @@ app.get('/api/huggingface/search', requireAuth, async (req, res) => {
         };
         if (hfFilter) requestParams.filter = hfFilter;
 
-        // Strata loads a handful of model families: with no query, search for
-        // each of them instead of the whole Hub.
+        // Strata runs a handful of model families, and the Hub counts no
+        // downloads for .strata files, so its builds never reach the top 100
+        // of an ordinary search. Look each family up by name: all of them
+        // with no query, the ones a query names ("mistral") otherwise. Repos
+        // tagged `strata` are asked for apart from the format filter.
         let raw;
-        if (engineFilter === 'strata' && !(query || '').trim()) {
+        if (engineFilter === 'strata') {
+            const typed = (query || '').trim();
+            const hub = (params) => axios.get('https://huggingface.co/api/models', { params, timeout: 20000 }).then(r => (Array.isArray(r.data) ? r.data : [])).catch(() => []);
+            const tagged = { ...requestParams, filter: 'strata', limit: 60 };
+            const jobs = [];
+            if (typed) jobs.push({ rest: [], run: hub(requestParams) }, { rest: [], run: hub({ ...tagged, search: typed }) });
+            for (const f of engineRouter.strataSearches(typed)) {
+                if (!f.plainOnly) jobs.push({ rest: f.rest, run: hub({ ...tagged, search: f.search }) });
+                if (f.gguf) jobs.push({ rest: f.rest, run: hub({ ...requestParams, search: f.search, limit: 40 }) });
+            }
             const seen = new Set();
             raw = [];
-            for (const q of ['Qwen3.8-Flash-Next', 'Qwen4-35B-A3B', 'Qwen3.6-35B-A3B', 'DeepSeek-V4.1-Flash']) {
-                const r = await axios.get('https://huggingface.co/api/models', { params: { ...requestParams, search: q, limit: 40 } }).catch(() => ({ data: [] }));
-                for (const m of r.data || []) if (!seen.has(m.id)) { seen.add(m.id); raw.push(m); }
+            for (const job of jobs) {
+                for (const m of await job.run) {
+                    const id = String(m.id || '').toLowerCase();
+                    if (!id || seen.has(m.id) || !job.rest.every(w => id.includes(w))) continue;
+                    seen.add(m.id);
+                    raw.push(m);
+                }
             }
+            // Several answers were merged: put them back in the order asked
+            // for, Strata's own builds first (their download count is 0).
+            const key = hfSort === 'likes' ? (m) => m.likes || 0 : hfSort === 'createdAt' ? (m) => Date.parse(m.createdAt) || 0 : hfSort === 'downloads' ? (m) => m.downloads || 0 : null;
+            const own = (m) => (String(m.id).startsWith('strata-engine/') ? 1 : 0);
+            raw = raw.map((m, i) => ({ m, i })).sort((a, b) => (own(b.m) - own(a.m)) || (key ? (key(b.m) - key(a.m)) * -hfDirection : 0) || (a.i - b.i)).map(x => x.m);
         } else {
             raw = (await axios.get('https://huggingface.co/api/models', { params: requestParams })).data;
         }
@@ -7860,7 +7881,8 @@ async function hfRepoTree(repoId) {
 // The card and RAM a build has to fit (a .strata build runs on one card).
 async function strataHardware() {
     const hw = await engineManager.hardwareProfile().catch(() => ({}));
-    return { gpuGiB: Math.max(0, ...(hw.gpus || []).map(g => (g.memoryTotalMiB || 0) / 1024)), ramGiB: hw.ramGiB || 0 };
+    const cardsGiB = (hw.gpus || []).map(g => (g.memoryTotalMiB || 0) / 1024);
+    return { gpuGiB: Math.max(0, ...cardsGiB), cardsGiB, ramGiB: hw.ramGiB || 0 };
 }
 // { repo tree, hardware, bundle(path) } for a repo that publishes .strata packs, else null.
 async function strataRepo(repoId) {
@@ -7901,14 +7923,15 @@ app.get('/api/huggingface/files/:owner/:repo', requireAuth, async (req, res) => 
             return {
                 rfilename: p.path, size: p.size,
                 strata: {
-                    label: labels[p.path], fit: strataFiles.fitOf(p.size, strata.hw), recommended: p === best,
+                    label: labels[p.path], fit: strataFiles.fitOf(p.size, strata.hw, p.path), recommended: p === best,
                     totalBytes: b.totalBytes, missing: b.missing,
                     files: b.files.map(f => ({ name: f.path, size: f.size, role: f.role, ...(f.repo ? { repo: f.repo } : {}) })),
                 },
             };
         });
         // The lookup tables come with each build; alone they cannot be loaded.
-        res.json([...builds, ...ggufFiles.filter(f => strataFiles.roleOf(f.rfilename) !== 'ple')]);
+        // (A GGUF that is itself a build is listed once, as the build.)
+        res.json([...builds, ...ggufFiles.filter(f => !['ple', 'pack'].includes(strataFiles.roleOf(f.rfilename)))]);
     } catch (error) {
         console.error('HuggingFace files error:', error.message);
         res.status(500).json({ error: error.message });

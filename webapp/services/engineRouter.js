@@ -29,14 +29,38 @@ const ENGINES = {
     },
 };
 
-// Families Strata has tuned packs for. Its pack format is per family, so any
-// other model is not something it can load.
+// Families the installed Strata has an engine for (strata_control/*_family.py
+// in its image; Mistral 5 Nano and the four after it arrived with 0.2.35-0.2.45).
+//   re       matches a repo or folder name of the family
+//   search   Hub queries that find its repos (Discover with no query typed)
+//   aliases  words people type for it ("mistral" finds NemoChonk-Nano)
+//   gguf     its GGUF repos are listed for Strata in Discover. Without it only
+//            repos that say "strata" are: this app starts those families from a
+//            .strata build, and Strata itself refuses most of their GGUFs.
+//   ggufRe / ggufSearch   the GGUF repos of such a family that Strata does run
+//            (Mistral 5 Nano: the GSQ-RCO builds) and the query that finds them
+//   launch   what a .strata build of the family in the models folder needs at
+//            a start. Strata reads most families from the pack's header; this
+//            one it refuses ("model type is not supported") unless the family
+//            and a build are named (checked with `strata launch --plan`,
+//            0.2.45). kv / maxParallel: what its engine takes.
 const STRATA_FAMILIES = [
-    { id: 'qwen3.8-flash-next', re: /qwen[-_ ]?3\.?8[-_ ]?(flash[-_ ]?next|next[-_ ]?flash)/i, strataFamily: 'qwen' },
-    { id: 'qwen3.6-35b-a3b', re: /qwen[-_ ]?3\.?6[-_ ]?35b[-_ ]?a3b/i, strataFamily: 'unsloth' },
-    { id: 'deepseek-v4.1-flash', re: /deepseek[-_ ]?v?4\.?1[-_ ]?flash/i, strataFamily: 'deepseek41' },
-    { id: 'qwen4-35b-a3b', re: /qwen[-_ ]?4[-_ ]?35b[-_ ]?a3b/i, strataFamily: 'qwen4-35b-a3b' },
+    { id: 'qwen3.8-flash-next', label: 'Qwen3.8-Flash-Next', re: /qwen[-_ ]?3\.?8[-_ ]?(flash[-_ ]?next|next[-_ ]?flash)/i, strataFamily: 'qwen', search: ['Qwen3.8-Flash-Next'], aliases: ['qwen', 'flash-next'], gguf: true },
+    { id: 'qwen4-35b-a3b', label: 'Qwen4-35B-A3B', re: /qwen[-_ ]?4[-_ ]?35b[-_ ]?a3b/i, strataFamily: 'qwen4-35b-a3b', search: ['Qwen4-35B-A3B'], aliases: ['qwen', 'qwen4'], gguf: true },
+    { id: 'qwen3.6-35b-a3b', label: 'Qwen3.6-35B-A3B', re: /qwen[-_ ]?3\.?6[-_ ]?35b[-_ ]?a3b/i, strataFamily: 'unsloth', search: ['Qwen3.6-35B-A3B'], aliases: ['qwen'], gguf: true },
+    { id: 'deepseek-v4.1-flash', label: 'DeepSeek-V4.1-Flash', re: /deepseek[-_ ]?v?4\.?1[-_ ]?flash/i, strataFamily: 'deepseek41', search: ['DeepSeek-V4.1-Flash'], aliases: ['deepseek'], gguf: true },
+    // NemoChonk-Flash (422B) is another model and has no Strata engine.
+    { id: 'nemochonk-nano', label: 'Mistral 5 Nano (NemoChonk-Nano-95B-A7B)', re: /nemo[-_ ]?chonk[-_ ]?(nano|95b)|mistral[-_ ]?5[-_ ]?(nemo[-_ ]?chonk[-_ ]?)?nano/i, strataFamily: 'nemochonk', search: ['NemoChonk-Nano', 'Mistral-5-Nano'], aliases: ['mistral', 'mistral5', 'nemochonk', 'chonk'],
+        ggufRe: /gsq[-_ ]?rco/i, ggufSearch: ['NemoChonk-Nano GSQ-RCO'],
+        // builds: Strata's names for its .strata packs; a GSQ-RCO GGUF is "GSQ-RCO-<quant>".
+        launch: { family: 'nemochonk', builds: ['Ultra', 'Compact'], defaultBuild: 'Compact', ggufBuilds: ['IQ3_S', 'IQ3_XXS', 'IQ2_S', 'IQ2_XS', 'IQ2_XXS'], ggufPrefix: 'GSQ-RCO-',
+            kv: ['bf16', 'q8_0', 'q4_0'], defaultKv: 'bf16', maxParallel: 1, maxGpus: 2, defaultContext: 131072 } },
+    { id: 'muse-glimmer-1.5', label: 'Muse-Glimmer 1.5 30B', re: /muse[-_ ]?glimmer/i, strataFamily: 'glimmer', search: ['Muse-Glimmer'], aliases: ['glimmer', 'muse', 'meta'] },
+    { id: 'hy4-flash', label: 'Hy4.1-Flash', re: /hy[-_ ]?4(\.\d)?[-_ ]?flash/i, strataFamily: 'hy4-flash', search: ['Hy4'], aliases: ['hy4', 'hunyuan', 'tencent'] },
+    { id: 'inkling-2-mini', label: 'Inkling-2-Mini', re: /inkling[-_ ]?2[-_ ]?mini/i, strataFamily: 'inkling-2-mini', search: ['Inkling-2-Mini'], aliases: ['inkling'] },
+    { id: 'ling-3.2-air', label: 'Ling-3.2-Air', re: /(^|[^a-z])ling[-_ ]?3\.?2[-_ ]?air/i, strataFamily: 'ling-3.2-air', search: ['Ling-3.2-Air'], aliases: ['ling', 'inclusionai'] },
 ];
+const STRATA_FAMILY_LABELS = STRATA_FAMILIES.map(f => f.label);
 
 // GiB of weights each published Flash-Next size needs across RAM + VRAM, and the
 // expert share that has to reside somewhere (Strata docs/MODELS.md, v0.2.13).
@@ -254,10 +278,6 @@ function pickEngine(plan, allowed) {
 // Hugging Face weight formats to SGLang and vLLM; Strata loads only the model
 // families it publishes packs or recipes for, in GGUF or its own .strata form.
 const HF_WEIGHT_FORMATS = ['safetensors', 'awq', 'gptq', 'fp8', 'nvfp4', 'bnb', 'compressed-tensors'];
-const STRATA_DISCOVER_FAMILIES = [
-    ...STRATA_FAMILIES.map(f => f.re),
-    /qwen[-_ ]?4[-_ ]?35b[-_ ]?a3b/i,
-];
 const ENGINE_FORMATS = {
     llamacpp: ['gguf'],
     sglang: HF_WEIGHT_FORMATS,
@@ -268,10 +288,35 @@ function engineSupports(engine, { format, name = '', tags = [] } = {}) {
     const fmt = String(format || 'unknown').toLowerCase();
     if (engine === 'strata') {
         const text = `${name} ${(tags || []).join(' ')}`;
-        if (!STRATA_DISCOVER_FAMILIES.some(re => re.test(text))) return false;
-        return ENGINE_FORMATS.strata.includes(fmt) || /strata/i.test(text);
+        const family = modelFamily(text);
+        if (!family) return false;
+        const saysStrata = /strata/i.test(text);
+        if (family.gguf) return ENGINE_FORMATS.strata.includes(fmt) || saysStrata;
+        return saysStrata || (fmt === 'gguf' && !!family.ggufRe && family.ggufRe.test(name));
     }
     return (ENGINE_FORMATS[engine] || []).includes(fmt);
+}
+
+// Hub queries for the Strata filter of Discover. Strata runs a handful of
+// families, and the Hub counts no downloads for .strata files, so a build never
+// reaches the top of an ordinary search: each family is looked up by name.
+// No query: every family. A query: the families it names ("mistral", "qwen").
+// Each entry: { search, gguf, plainOnly, rest } (gguf: also search the family's
+// GGUF repos; plainOnly: only those; rest: the other words of the query, which
+// a result has to contain).
+function strataSearches(query) {
+    const q = String(query || '').toLowerCase().trim();
+    const words = q.split(/[^a-z0-9.]+/).filter(w => w.length >= 3);
+    const aliasHit = (f, w) => (f.aliases || []).some(a => w === a || (w.length >= 4 && a.startsWith(w)));
+    const out = [];
+    for (const f of STRATA_FAMILIES) {
+        if (q && !f.re.test(q) && !words.some(w => aliasHit(f, w))) continue;
+        const own = `${f.label} ${f.search.join(' ')}`.toLowerCase();
+        const rest = words.filter(w => !aliasHit(f, w) && !own.includes(w));
+        for (const s of f.search) out.push({ search: s, gguf: !!f.gguf, family: f.id, rest });
+        for (const s of f.ggufSearch || []) out.push({ search: s, gguf: true, plainOnly: true, family: f.id, rest });
+    }
+    return out;
 }
 function enginesFor(model) { return ENGINE_IDS.filter(id => engineSupports(id, model)); }
 
@@ -289,5 +334,5 @@ function strataSizeForFolder(folder) {
 module.exports = {
     strataSizeForFolder,
     ENGINES, ENGINE_IDS, FLASH_NEXT_SIZES, describeModel, modelFamily, detectQuant, rankEngines, pickEngine,
-    ENGINE_FORMATS, engineSupports, enginesFor,
+    ENGINE_FORMATS, engineSupports, enginesFor, strataSearches, STRATA_FAMILY_LABELS,
 };

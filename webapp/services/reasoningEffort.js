@@ -154,6 +154,9 @@ function reconcileThinkingKwargs(kw, levels) {
 // reasoning_effort xhigh/high/low/off and RAISES on medium.
 const KNOWN_TEMPLATE_EFFORTS = [
     { re: /qwen\s?-?4/i, levels: ['off', 'low', 'high', 'xhigh'] },
+    // Mistral 5 Nano on Strata: low / high / max, none = off. Strata reads
+    // off, medium (= high) and xhigh (= max) as those.
+    { re: /nemo[-_ ]?chonk|mistral[-_ ]?5[-_ ]?nano/i, levels: ['off', 'low', 'high', 'xhigh'] },
 ];
 function knownTemplateEfforts(modelName) {
     const hit = KNOWN_TEMPLATE_EFFORTS.find(k => k.re.test(String(modelName || '')));
