@@ -1040,6 +1040,8 @@ export default React.memo(function ChatMessage({
     noFade,
     // A saved message of the open chat: it can be handed to Argus.
     canHandOff,
+    // The newest message of the chat.
+    isLast,
 }) {
     const rootRef = useRef(null);
     const toast = useToast();
@@ -1254,7 +1256,7 @@ export default React.memo(function ChatMessage({
     return (
         <div
             ref={rootRef}
-            className={`msg-root is-assistant${isStreaming ? ' is-live' : ''}${bodyCollapsed ? ' is-collapsed' : ''}${cutOff ? ' is-cut' : ''}${isStreaming || noFade ? '' : ' animate-fade-in'}`}
+            className={`msg-root is-assistant${isStreaming ? ' is-live' : ''}${bodyCollapsed ? ' is-collapsed' : ''}${cutOff ? ' is-cut' : ''}${isLast ? ' is-last' : ''}${isStreaming || noFade ? '' : ' animate-fade-in'}`}
         >
             {meta}
             <div className={`message-assistant${revised ? ' bubble-revised' : ''}`}>

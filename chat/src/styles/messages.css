@@ -171,7 +171,7 @@ button.msg-attach-chip:focus-visible, .msg-more:focus-visible, .msg-collapsed-pr
    the status stands in the same place and nothing moves at the end. */
 .message-actions-row, .streaming-status-chip { display: flex; align-items: center; height: 28px; margin: 7px 0 -35px; min-width: 0; }
 .message-actions-row { gap: 2px; padding-right: 2px; margin-left: -9px; opacity: 0; transition: opacity .12s; }
-.msg-root:is(:hover, :focus-within, .is-collapsed, .is-cut) > .message-actions-row { opacity: 1; }
+.msg-root:is(:hover, :focus-within, .is-collapsed, .is-cut, .is-last) > .message-actions-row { opacity: 1; }
 .msg-collapse-btn { opacity: 0; transition: opacity .12s, background .12s, color .12s; }
 .msg-root:is(:hover, :focus-within, .is-collapsed) > .msg-meta > .msg-collapse-btn { opacity: 1; }
 @media (hover: none) { .message-actions-row, .msg-collapse-btn { opacity: 1; } }
@@ -463,6 +463,9 @@ body.font-size-large { --read: 17px; }
     .message-actions-row > .ui-chip-btn > span { display: none; }
     .message-actions-row > .msg-continue { width: auto; padding: 0 12px 0 9px; }
     .message-actions-row > .msg-continue > span { display: inline; }
+    /* Under the newest answer the hand-over to Argus keeps its words. */
+    .msg-root.is-last > .message-actions-row > .msg-argus { width: auto; padding: 0 12px 0 9px; }
+    .msg-root.is-last > .message-actions-row > .msg-argus > span { display: inline; }
     .msg-stats > .msg-stats-time { display: inline; }
     .msg-stats > .msg-stats-time + span::before { content: '·'; }
     .streaming-status-chip { font-size: 13px; --fs: 13px; }

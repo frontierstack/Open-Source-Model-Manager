@@ -24,6 +24,10 @@ import { isAttachmentPreviewable } from '../../utils/attachments';
 import { usePhone, useOverlay, matches, TOUCH_QUERY } from '../../utils/overlay';
 import { pageZoom } from '../../utils/viewport';
 import { lazyPart } from '../../utils/lazyPart';
+import { useToast } from '../Toast';
+import { ArgusMark } from '../argus/bits';
+import { sendTextToArgus } from '../../utils/argusSend';
+import { useChatStore } from '../../stores/useChatStore';
 const FilePreviewModal = lazyPart(() => import(/* webpackChunkName: "file-preview" */ './FilePreviewModal'));
 
 const EFFORT_LEVELS = [
@@ -656,6 +660,34 @@ export default function ChatInput({
 
     const hasContent = !!message.trim() || attachments.length > 0;
     const canSteer = hasContent && isStreaming && !disabled && !!onQueueMessage;
+
+    // Hand-over to Argus, the agent that works in the background: what is
+    // typed goes to it (with this chat as its context); with nothing typed,
+    // the chat itself; in an empty new chat the button opens Argus.
+    const toast = useToast();
+    const openArgus = useChatStore(s => s.openArgus);
+    const [argusState, setArgusState] = useState('');
+    const argusHasChat = messages.length > 0;
+    const argusTitle = message.trim()
+        ? 'Send what you typed to Argus: it works on it in the background while you keep chatting'
+        : argusHasChat ? 'Send this chat to Argus: it carries on with it in the background'
+        : 'Open Argus, the agent that works in the background';
+    const handToArgus = () => {
+        if (argusState === 'sending') return;
+        const text = message.trim();
+        if (attachments.length > 0 || uploads.length > 0) {
+            toast.show('Files go with a chat message. Send it here first, then hand the chat to Argus.', 'info');
+            return;
+        }
+        if (!text && !argusHasChat) { openArgus(); return; }
+        setArgusState('sending');
+        sendTextToArgus(text, toast).then((r) => {
+            if (!r) { setArgusState(''); return; }
+            if (text) setMessage((now) => (now.trim() === text ? '' : now));
+            setArgusState('sent');
+            setTimeout(() => setArgusState(''), 2500);
+        });
+    };
     // The pickers and the paper clip rest while a reply is written.
     const locked = disabled || isStreaming;
 
@@ -779,6 +811,19 @@ export default function ChatInput({
                                     ))}
                                 </Picker>
                             )}
+                            <div className="composer-chip-anchor is-argus">
+                                <button
+                                    type="button"
+                                    className={`composer-chip composer-chip-argus tap${argusState ? ` is-${argusState}` : ''}`}
+                                    onClick={handToArgus}
+                                    disabled={argusState === 'sending'}
+                                    aria-label={message.trim() ? 'Send to Argus' : argusHasChat ? 'Send this chat to Argus' : 'Open Argus'}
+                                    title={argusTitle}
+                                >
+                                    {argusState === 'sent' ? <Check strokeWidth={2.25} aria-hidden="true" /> : <ArgusMark size={16} bare />}
+                                    <span className="composer-chip-label">{argusState === 'sending' ? 'Sending…' : argusState === 'sent' ? 'Sent to Argus' : 'Send to Argus'}</span>
+                                </button>
+                            </div>
                         </div>
 
                         <div className="composer-right">

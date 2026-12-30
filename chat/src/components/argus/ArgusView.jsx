@@ -12,6 +12,7 @@ import Tasks from './Tasks';
 import { Connections, Permissions, Schedules } from './Controls';
 import { Activity, Preferences } from './Records';
 import { useConfirm } from '../ConfirmDialog';
+import ErrorBoundary from '../ErrorBoundary';
 import { useChatStore } from '../../stores/useChatStore';
 import { usePhone } from '../../utils/overlay';
 import { loadSnapshot, useArgus, wantSnapshot } from '../../utils/argus';
@@ -148,9 +149,24 @@ export default function ArgusView({ showSnackbar }) {
     else {
         body = (
             <div className="ag-page">
-                {screen === 'job' ? <JobPage snap={snap} jobId={jobId} />
-                    : screen === 'more' ? <More go={go} leave={leave} />
-                    : Screen ? <Screen snap={snap} /> : <Overview snap={snap} />}
+                {/* A screen that fails to draw shows this instead of a blank
+                    app; going to another screen clears it. */}
+                <ErrorBoundary
+                    resetKey={`${screen}:${jobId || ''}`}
+                    fallback={({ retry }) => (
+                        <>
+                            <Head title="This screen ran into a problem" sub="Nothing was lost. Your tasks keep running." />
+                            <p className="ag-row">
+                                <button type="button" className="ag-btn" onClick={() => { go('tasks'); retry(); }}>Back to tasks</button>
+                                <button type="button" className="ag-btn is-alt" onClick={() => window.location.reload()}>Reload</button>
+                            </p>
+                        </>
+                    )}
+                >
+                    {screen === 'job' ? <JobPage snap={snap} jobId={jobId} />
+                        : screen === 'more' ? <More go={go} leave={leave} />
+                        : Screen ? <Screen snap={snap} /> : <Overview snap={snap} />}
+                </ErrorBoundary>
             </div>
         );
     }

@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import ChatContainer from './components/chat/ChatContainer';
 import { LoginForm, PasswordResetForm } from './components/SignIn';
 import { lazyPart } from './utils/lazyPart';
+import ErrorBoundary, { PageFailed } from './components/ErrorBoundary';
 import { useChatStore, promptsFromApi } from './stores/useChatStore';
 import { ToastProvider, useShowSnackbar } from './components/Toast';
 import { ConfirmProvider } from './components/ConfirmDialog';
@@ -278,7 +279,9 @@ function AppContent() {
     return (
         <div className="app-shell flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg-primary)' }}>
             {view === 'argus' ? (
-                <ArgusView showSnackbar={showSnackbar} />
+                <ErrorBoundary resetKey="argus" fallback={({ retry }) => <PageFailed retry={retry} what="Argus" />}>
+                    <ArgusView showSnackbar={showSnackbar} />
+                </ErrorBoundary>
             ) : (
                 <ChatContainer
                     models={models}

@@ -154,6 +154,15 @@ body:is(.theme-light, .theme-research) .argus[data-skin="argus"] {
 
 /* ---- In a normal chat: the action on a message, the button in a notice ---- */
 .msg-argus .ag-mark { width: 14px; height: 14px; }
+/* Under an answer it is the one action in the accent: the way to hand the
+   work on, next to the quiet copy and fold. */
+.message-actions-row .ui-chip-btn.msg-argus {
+    margin-left: 4px; background: color-mix(in oklab, var(--accent) 12%, transparent); color: color-mix(in oklab, var(--accent) 76%, var(--ink));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 30%, transparent); font-weight: 600;
+}
+.message-actions-row .ui-chip-btn.msg-argus:hover:not(:disabled) { background: color-mix(in oklab, var(--accent) 22%, transparent); color: color-mix(in oklab, var(--accent) 80%, var(--ink)); }
+.message-actions-row .ui-chip-btn.msg-argus.is-active { background: color-mix(in oklab, var(--ok) 14%, transparent); color: var(--ok); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ok) 30%, transparent); }
+.msg-meta .msg-argus-ask { color: color-mix(in oklab, var(--accent) 76%, var(--ink)); }
 .msg-argus-ask { opacity: 0; transition: opacity .12s; }
 .msg-root:is(:hover, :focus-within) .msg-argus-ask, .msg-argus-ask:is(:focus-visible, .is-active) { opacity: 1; }
 @media (hover: none) { .msg-argus-ask { opacity: 1; } }
@@ -164,6 +173,5 @@ body:is(.theme-light, .theme-research) .argus[data-skin="argus"] {
 }
 .toast-item .toast-action:hover { background: color-mix(in oklab, var(--accent) 12%, transparent); }
 @screen phone {
-    .message-actions-row .msg-argus > span { display: none; }
     .toast-item .toast-action { min-height: 36px; padding: 6px 14px; font-size: 14px; --fs: 14px; }
 }

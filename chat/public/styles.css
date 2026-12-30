@@ -5720,7 +5720,7 @@ body.font-size-large .composer-text { --c-line: 26px; font-size: 17px; }
 /* ── The row of controls ───────────────────────────────────────────────── */
 .composer-bottom-row { position: relative; display: flex; align-items: center; gap: var(--c-gap); min-width: 0; padding: 2px var(--c-pad) var(--c-pad); }
 .composer-left, .composer-right { display: flex; align-items: center; gap: var(--c-gap); min-width: 0; }
-.composer-right { margin-left: auto; }
+.composer-right { margin-left: auto; flex-shrink: 8; }   /* the long model name gives way before the persona's */
 /* Only the two names give way when the row is full. */
 .composer-chip-anchor { display: flex; flex-shrink: 0; }
 .composer-chip-anchor:is(.is-persona, .is-model) { flex-shrink: 1; min-width: 0; }
@@ -5747,12 +5747,22 @@ body.font-size-large .composer-text { --c-line: 26px; font-size: 17px; }
 .composer-chip-label { display: var(--words, block); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .composer-chip-badge { flex-shrink: 0; font-weight: 600; color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
 .composer-chip-persona { max-width: 190px; }
-.composer-chip-model { max-width: 250px; }
+.composer-chip-model { max-width: 236px; }
 .composer-chip.is-set { background: color-mix(in oklab, var(--accent) 13%, transparent); color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
 .composer-attach:focus-visible, .composer-chip[aria-expanded="true"] { background: var(--ctl-hover); color: var(--ink); }
 .composer-chip.is-set[aria-expanded="true"] { background: color-mix(in oklab, var(--accent) 20%, transparent); }
 .composer-attach:disabled, .composer-chip:disabled { background: transparent; color: var(--ink-2); opacity: .45; cursor: default; }
 .composer-chip.is-set:disabled { background: color-mix(in oklab, var(--accent) 13%, transparent); }
+
+/* The hand-over to Argus: tinted like a chosen chip and outlined, so it reads
+   as something to press, not as a setting. */
+.composer-chip-argus {
+    background: color-mix(in oklab, var(--accent) 12%, transparent); color: color-mix(in oklab, var(--accent) 76%, var(--ink));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 34%, transparent); font-weight: 600;
+}
+.composer-chip-argus > svg { width: var(--icon, 16px); height: var(--icon, 16px); }
+.composer-chip-argus.is-sent { background: color-mix(in oklab, var(--ok) 14%, transparent); color: var(--ok); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ok) 34%, transparent); }
+.composer-chip-argus:disabled { background: color-mix(in oklab, var(--accent) 12%, transparent); color: color-mix(in oklab, var(--accent) 76%, var(--ink)); opacity: .6; }
 
 .composer-dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: var(--ink-4); }
 .composer-dot.is-on { background: var(--ok); }
@@ -5888,6 +5898,8 @@ button.composer-file-open { cursor: pointer; }
 @media (hover: hover) {
     .composer-attach:enabled:hover, .composer-chip:enabled:hover, .composer-stop.is-quiet:hover, .composer-files-clear:hover, .composer-waiting-act:hover { background: var(--ctl-hover); color: var(--ink); }
     .composer-chip.is-set:enabled:hover { background: color-mix(in oklab, var(--accent) 20%, transparent); color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
+    .composer-chip-argus:enabled:hover { background: color-mix(in oklab, var(--accent) 22%, transparent); color: color-mix(in oklab, var(--accent) 80%, var(--ink)); }
+    .composer-chip-argus.is-sent:enabled:hover { background: color-mix(in oklab, var(--ok) 20%, transparent); color: var(--ok); }
     .composer-send:enabled:hover { background: color-mix(in oklab, var(--accent) 88%, var(--ink)); }
     .composer-stop:not(.is-quiet):hover { background: color-mix(in oklab, var(--ink) 86%, var(--bg)); }
     .composer-file:hover { border-color: color-mix(in oklab, var(--ink) 20%, transparent); }
@@ -5898,6 +5910,9 @@ button.composer-file-open { cursor: pointer; }
 /* ── A narrow box ──────────────────────────────────────────────────────────
    Persona and effort shrink to their icon, tinted when something is chosen.
    The model keeps its name as long as it can. */
+@container composer (max-width: 650px) {
+    .composer-chip-argus { --width: var(--c-chip); --side: 0; --icon: 18px; --words: none; }
+}
 @container composer (max-width: 540px) {
     .composer-chip-persona:not(.is-set), .composer-chip-effort:not(.is-set) { --width: var(--c-chip); --side: 0; --icon: 18px; --words: none; }
     .composer-chip-persona { max-width: 130px; }
@@ -6343,7 +6358,7 @@ button.msg-attach-chip:focus-visible, .msg-more:focus-visible, .msg-collapsed-pr
    the status stands in the same place and nothing moves at the end. */
 .message-actions-row, .streaming-status-chip { display: flex; align-items: center; height: 28px; margin: 7px 0 -35px; min-width: 0; }
 .message-actions-row { gap: 2px; padding-right: 2px; margin-left: -9px; opacity: 0; transition: opacity .12s; }
-.msg-root:is(:hover, :focus-within, .is-collapsed, .is-cut) > .message-actions-row { opacity: 1; }
+.msg-root:is(:hover, :focus-within, .is-collapsed, .is-cut, .is-last) > .message-actions-row { opacity: 1; }
 .msg-collapse-btn { opacity: 0; transition: opacity .12s, background .12s, color .12s; }
 .msg-root:is(:hover, :focus-within, .is-collapsed) > .msg-meta > .msg-collapse-btn { opacity: 1; }
 @media (hover: none) { .message-actions-row, .msg-collapse-btn { opacity: 1; } }
@@ -6636,6 +6651,9 @@ body.font-size-large { --read: 17px; }
     .message-actions-row > .ui-chip-btn > span { display: none; }
     .message-actions-row > .msg-continue { width: auto; padding: 0 12px 0 9px; }
     .message-actions-row > .msg-continue > span { display: inline; }
+    /* Under the newest answer the hand-over to Argus keeps its words. */
+    .msg-root.is-last > .message-actions-row > .msg-argus { width: auto; padding: 0 12px 0 9px; }
+    .msg-root.is-last > .message-actions-row > .msg-argus > span { display: inline; }
     .msg-stats > .msg-stats-time { display: inline; }
     .msg-stats > .msg-stats-time + span::before { content: '·'; }
     .streaming-status-chip { font-size: 13px; --fs: 13px; }
@@ -8550,6 +8568,15 @@ body:is(.theme-light, .theme-research) .argus[data-skin="argus"] {
 
 /* ---- In a normal chat: the action on a message, the button in a notice ---- */
 .msg-argus .ag-mark { width: 14px; height: 14px; }
+/* Under an answer it is the one action in the accent: the way to hand the
+   work on, next to the quiet copy and fold. */
+.message-actions-row .ui-chip-btn.msg-argus {
+    margin-left: 4px; background: color-mix(in oklab, var(--accent) 12%, transparent); color: color-mix(in oklab, var(--accent) 76%, var(--ink));
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 30%, transparent); font-weight: 600;
+}
+.message-actions-row .ui-chip-btn.msg-argus:hover:not(:disabled) { background: color-mix(in oklab, var(--accent) 22%, transparent); color: color-mix(in oklab, var(--accent) 80%, var(--ink)); }
+.message-actions-row .ui-chip-btn.msg-argus.is-active { background: color-mix(in oklab, var(--ok) 14%, transparent); color: var(--ok); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ok) 30%, transparent); }
+.msg-meta .msg-argus-ask { color: color-mix(in oklab, var(--accent) 76%, var(--ink)); }
 .msg-argus-ask { opacity: 0; transition: opacity .12s; }
 .msg-root:is(:hover, :focus-within) .msg-argus-ask, .msg-argus-ask:is(:focus-visible, .is-active) { opacity: 1; }
 @media (hover: none) { .msg-argus-ask { opacity: 1; } }
@@ -8560,7 +8587,6 @@ body:is(.theme-light, .theme-research) .argus[data-skin="argus"] {
 }
 .toast-item .toast-action:hover { background: color-mix(in oklab, var(--accent) 12%, transparent); }
 @media (max-width: 767.98px), (max-height: 500px) and (hover: none) and (pointer: coarse) {
-    .message-actions-row .msg-argus > span { display: none; }
     .toast-item .toast-action { min-height: 36px; padding: 6px 14px; font-size: 14px; --fs: 14px; }
 }
 

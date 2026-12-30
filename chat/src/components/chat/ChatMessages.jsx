@@ -444,6 +444,8 @@ const ChatMessages = React.memo(function ChatMessages({
                     onOpenArtifacts={onOpenArtifacts}
                     steered={!!message.steered}
                     canHandOff
+                    // The newest answer keeps its row of actions on screen.
+                    isLast={index === messages.length - 1 && !isStreaming}
                     noFade={!!message.steered || streamedRef.current.has(message.id)}
                 />
             ))}

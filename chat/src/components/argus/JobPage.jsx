@@ -133,6 +133,11 @@ export default function JobPage({ snap, jobId }) {
     const held = useArgus(s => s.full[jobId]);
     const lite = (snap.jobs || []).find(j => j.id === jobId) || null;
     const [failed, setFailed] = useState('');
+    // Every hook of this page stands ABOVE the early return below: ending a
+    // task takes it out of the store while this page is still on screen, and
+    // a hook that only ran when the task existed made React drop the whole
+    // app (a blank page).
+    const [moving, setMoving] = useState(false);
     const stamp = lite ? `${lite.status}:${lite.at}:${(lite.steps || []).length}` : '';
 
     // The whole job is fetched when it opens and whenever it moves on.
@@ -163,7 +168,6 @@ export default function JobPage({ snap, jobId }) {
     const persistOn = !!(job.persist && job.persist.on);
     // Out of rounds: every step ran, and the last check still found something.
     const outOfRounds = job.status === 'stuck' && !!job.persist && (job.at || 0) >= steps.length;
-    const [moving, setMoving] = useState(false);
     const toChat = () => {
         if (moving) return;
         setMoving(true);
@@ -178,7 +182,11 @@ export default function JobPage({ snap, jobId }) {
             confirmText: open ? 'End task' : 'Remove', variant: 'danger',
         });
         if (!ok) return;
-        ui.run(endJob(job.id).then(() => ui.go('tasks')), open ? 'Task ended.' : 'Removed.');
+        // Leave the page first: the task is gone from the list the moment
+        // the server confirms.
+        const id = job.id;
+        ui.go('tasks');
+        ui.run(endJob(id), open ? 'Task ended.' : 'Removed.');
     };
 
     return (
