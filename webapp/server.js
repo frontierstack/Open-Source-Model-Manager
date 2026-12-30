@@ -1720,6 +1720,14 @@ const LEGWORK_PRELUDE = [
     '- Your FINAL message is the only thing the main model sees. Write it in the report format your brief gives, with every URL, path, identifier and number written out in full.',
 ].join('\n');
 
+// An agent that writes parts of a report from the user's template (team fill).
+const FILL_PRELUDE = [
+    'You are one AGENT of a team that writes ONE report from the user\'s own HTML template. The facts are found already and stand in your brief; you write the parts you were given.',
+    '- Work only through fill_template. No other tool, no questions, never address the user, never look anything up.',
+    '- The report has to follow the template exactly: each part you send is checked against it and comes back with what differs. Put right exactly that.',
+    '- Your FINAL message is one short line per part. The lead puts the report together and delivers it.',
+].join('\n');
+
 function buildDelegatePrelude(delegate) {
     const label = String((delegate && delegate.label) || 'worker').slice(0, 80);
     const siblings = Array.isArray(delegate && delegate.siblings) ? delegate.siblings.filter(Boolean) : [];
@@ -20596,7 +20604,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // Worker framing goes AFTER the shared prelude so a worker's system
             // prompt starts with the same bytes as the parent's — the backend's
             // prompt cache then skips re-prefilling those tokens.
-            if (req.delegate) prelude = `${prelude}\n\n${req.delegate.kind === 'legwork' ? LEGWORK_PRELUDE : buildDelegatePrelude(req.delegate)}`;
+            if (req.delegate) prelude = `${prelude}\n\n${req.delegate.fill ? FILL_PRELUDE : req.delegate.kind === 'legwork' ? LEGWORK_PRELUDE : buildDelegatePrelude(req.delegate)}`;
             // Lead framing goes after the shared prelude for the same
             // prompt-cache reason the worker framing does.
             if (handoff.engaged && handoff.legwork) {
@@ -22168,6 +22176,20 @@ const chatStreamHandlerInner = async (req, res) => {
             // On disk too, where the instructions say it is.
             if (reportToolsSvc) reportToolsSvc.saveTemplate(toolCtx).catch(() => {});
         }
+        // A template report can be written by the team: fill_template hands
+        // the parts to agents through this (set up further down).
+        let startFillTeamImpl = null;
+        let fillTeamAvailable = () => false;
+        if (promptTpl && promptTpl.mode === 'parts' && !req.delegate && !req.sidecar && process.env.FILL_TEAM !== '0') {
+            const door = (spec) => (typeof startFillTeamImpl === 'function' ? startFillTeamImpl(spec) : null);
+            door.available = () => fillTeamAvailable();
+            Object.defineProperty(toolCtx, '_startFillTeam', { value: door, enumerable: false });
+        }
+        if (!promptTpl && req.delegate && req.delegate.fill && req.delegate.promptTemplate) {
+            Object.defineProperty(toolCtx, '_promptTemplate', { value: req.delegate.promptTemplate, enumerable: false });
+            toolCtx._fillAssign = req.delegate.fill;
+            toolCtx._fillBase = req.delegate.fill.base;
+        }
         if (promptTpl) {
             Object.defineProperty(toolCtx, '_promptTemplate', { value: promptTpl, enumerable: false });
             if (promptTpl.mode === 'parts') {
@@ -23465,20 +23487,29 @@ const chatStreamHandlerInner = async (req, res) => {
         // job report, and on the team board the moment it is found.
         let freshEyesCount = 0;
         const freshEyesTools = new Set();
-        const callFreshEyes = (toolName, why) => {
+        // Every script run of the lead this turn, failed ones included (the
+        // step log above drops failures): what "the same step again" is read from.
+        const interpAttempts = [];
+        let interpAttemptsSeen = 0;
+        let freshEyesAtAttempt = -99;
+        const callFreshEyes = (toolName, why, givenSteps = null) => {
             try {
                 if (process.env.SWARM_FRESH_EYES === '0' || req.delegate || req.sidecar) return false;
                 if (!toolCtx || !toolCtx._assistantJobs || !toolCtx.assistantModel) return false;
                 if (handoff.toolsForbidden || (handoff.engaged && !handoff.legwork) || (modelRoles && modelRoles.mode === 'off')) return false;
-                if (freshEyesCount >= FRESH_EYES_MAX || freshEyesTools.has(toolName)) return false;
+                if (freshEyesCount >= FRESH_EYES_MAX || (!givenSteps && freshEyesTools.has(toolName))) return false;
                 if (turnEnded || assistantDraining || assistantRevising || streamAbortController.signal.aborted) return false;
                 const jobs = toolCtx._assistantJobs;
                 if (jobs.size >= (toolCtx.assistantMaxJobs || ASSISTANT_MAX_JOBS)) return false;
-                const steps = leadStepLog.filter(st => st.tool === toolName && !st.running).slice(-4);
+                // One fresh look at a time, and the next only after more attempts.
+                if ([...jobs.values()].some(j => j.origin === 'fresh' && assistantQueue.isPending(j))) return false;
+                if (interpAttemptsSeen - freshEyesAtAttempt < 4) return false;
+                const steps = givenSteps || leadStepLog.filter(st => st.tool === toolName && !st.running).slice(-4);
                 if (steps.length < 2) return false;
                 const assistant = toolCtx.assistantModel;
                 const item = swarmBoard.buildFreshEyesJob({ tool: toolName, steps, why, goal: (toolCtx._handoffGoal && toolCtx._handoffGoal.userText) || leadHandoff.cleanAsk(latestUserText) });
                 freshEyesCount += 1;
+                freshEyesAtAttempt = interpAttemptsSeen;
                 freshEyesTools.add(toolName);
                 const chip = openHandoffChip({
                     type: 'native_tool_call', label: 'ask_assistant', model: targetModel,
@@ -23496,7 +23527,7 @@ const chatStreamHandlerInner = async (req, res) => {
                 logChatActivity(`Team: ${toolName} kept giving the same result — a teammate is taking a fresh look ("${item.name}")`);
                 pendingJobsNote = {
                     role: 'system',
-                    content: `[A teammate is now taking a fresh, independent look at the step you are stuck on ("${item.name.replace(/^Fresh look: /, '')}"). Do NOT try it again yourself: go on with the other parts of the task. Its result is delivered to you when it lands, and appears under TEAM FINDINGS as soon as it is found.]`,
+                    content: `[A teammate is now taking a fresh, independent look at the step you keep retrying ("${item.name.replace(/^Fresh look: /, '')}"), in parallel with you. If the rest of the task can move on without it, do that now: its result is delivered to you when it lands and appears under TEAM FINDINGS as soon as it is found. If nothing else can move, keep going — with a DIFFERENT approach than your last attempts, not another variant of them.]`,
                 };
                 const promises = started.map(d => (jobs.get(d.id) || {}).promise).filter(Boolean);
                 Promise.allSettled(promises).then(() => {
@@ -23506,6 +23537,75 @@ const chatStreamHandlerInner = async (req, res) => {
                 }).catch(() => {});
                 return true;
             } catch (e) { console.warn('[Swarm] fresh eyes skipped:', e.message); return false; }
+        };
+        // ── The report, written by the team ───────────────────────────────
+        // fill_template was given the findings: the parts are cut into runs,
+        // one agent each, and every free copy writes (the lead's own too,
+        // while it waits). The lead delivers.
+        let fillTeamNudged = false;
+        fillTeamAvailable = () => {
+            try {
+                if (!toolCtx._assistantJobs || !toolCtx.assistantModel || handoff.toolsForbidden) return false;
+                if (modelRoles && modelRoles.mode === 'off') return false;
+                if (handoff.engaged && !handoff.legwork && !(modelRoles && modelRoles.mode === 'always')) return false;
+                return true;
+            } catch (_) { return false; }
+        };
+        startFillTeamImpl = ({ base, title, findings, parts }) => {
+            if (!fillTeamAvailable() || !Array.isArray(parts) || !parts.length) return null;
+            const jobs = toolCtx._assistantJobs;
+            const assistant = toolCtx.assistantModel;
+            const lanes = Math.max(1, Math.min(FILL_TEAM_MAX_AGENTS, effectiveAssistantParallel(assistant, undefined, toolCtx) + (toolCtx.assistantPlacement === 'pool' && process.env.SWARM_LEND_LANE !== '0' ? 1 : 0)));
+            const groups = swarmBoard.splitParts(parts, lanes);
+            if (!groups.length || jobs.size + groups.length > (toolCtx.assistantMaxJobs || ASSISTANT_MAX_JOBS)) return null;
+            const labels = Object.fromEntries(parts.map(p => [p.id, p.label]));
+            const told = [...jobs.values()].filter(j => j.status === 'done' && !j.duplicateOf && !j.fill && j.result && j.result.answer).map(j => ({ name: j.name, answer: j.result.answer }));
+            const teamReports = told.length ? `WHAT THE TEAM REPORTED DURING THE WORK (more detail on the same findings):\n\n${told.map(r => `### ${r.name}\n${String(r.answer).trim().slice(0, 2500)}`).join('\n\n').slice(0, 9000)}` : '';
+            const items = groups.map(g => ({
+                name: `Report parts ${g[0].id} to ${g[g.length - 1].id}`.slice(0, 58),
+                effort: 'off',
+                fill: { base, ids: g.map(p => p.id) },
+                task: swarmBoard.buildFillJob({ title, ids: g.map(p => p.id), labels, findings, teamReports, agents: groups.length }),
+            }));
+            const chip = openHandoffChip({
+                type: 'native_tool_call', label: 'ask_assistant', model: targetModel,
+                purpose: `Handing the report's ${parts.length} parts to ${items.length} agent${items.length === 1 ? '' : 's'}`,
+                query: items.map(i => i.name).join(', ').slice(0, 60),
+                args: { requests: items.map(i => ({ name: i.name, task: `Write parts ${i.fill.ids.join(', ')} of the report from the findings.` })), teamFill: true },
+                contentOffset: Math.max(0, Math.min(lastToolContentOffset, fullResponse.length)),
+                _startedAt: Date.now(),
+            });
+            // The lead has written its findings down: the investigation is
+            // over. Jobs still looking into things would only hold the copies
+            // the report is written on (measured: the two report agents waited
+            // 70 and 105 s behind a lookup and a second analysis).
+            try {
+                const others = [...jobs.values()].filter(j => assistantQueue.isPending(j) && !j.fill);
+                if (others.length && jobs._queue) {
+                    jobs._queue.cancelPending('the report is being written', j => !j.fill);
+                    console.log(`[Swarm] report team: stopped ${others.length} job(s) still investigating — ${others.map(j => `"${j.name}"`).join(', ')}`);
+                }
+            } catch (e) { console.warn('[Swarm] report team: could not stop other jobs:', e.message); }
+            const view = Object.create(toolCtx);
+            view._assistantChipId = chip.toolCallId;
+            const started = startAssistantJobs(view, items, assistant, { origin: 'fill' });
+            if (!started.length) { closeHandoffChip(chip, { purpose: 'No agent was free to write the report', result: { jobs: [] } }); return null; }
+            const mineOf = (d) => (items.find(it => it.name === d.name) || {}).fill || { ids: [] };
+            console.log(`[Swarm] report team: ${started.length} agent(s) write "${base}" — ${started.map(d => `${d.name} (${mineOf(d).ids.length} parts)`).join(' | ')}; findings ${findings.length} chars`);
+            logChatActivity(`Team: ${started.length} agent${started.length === 1 ? ' writes' : 's write'} the report's ${parts.length} parts side by side`);
+            const promises = started.map(d => (jobs.get(d.id) || {}).promise).filter(Boolean);
+            Promise.allSettled(promises).then(() => {
+                const rows = started.map(d => jobs.get(d.id)).filter(Boolean).map(j => ({ id: j.id, name: j.name, model: j.model || assistant, status: j.status, calls: j.calls || 0, ...(typeof j.seconds === 'number' ? { seconds: j.seconds } : {}), ...(j.error ? { error: j.error } : {}) }));
+                chip.assistantJobs = rows;
+                closeHandoffChip(chip, { purpose: `${rows.filter(x => x.status === 'done').length}/${rows.length} agent${rows.length === 1 ? '' : 's'} wrote the report's parts`, result: { model: assistant, requestedBy: targetModel, jobs: rows } });
+            }).catch(() => {});
+            const pending = (d) => assistantQueue.isPending(jobs.get(d.id));
+            return {
+                agents: started.map(d => ({ id: d.id, name: d.name, parts: mineOf(d).ids })),
+                get ids() { return started.filter(pending).flatMap(d => mineOf(d).ids); },
+                running: () => started.some(pending),
+                promises,
+            };
         };
         const scheduleArtifactLegwork = async (reason, { minFiles = 1 } = {}) => {
             try {
@@ -23706,14 +23806,22 @@ const chatStreamHandlerInner = async (req, res) => {
                                 // At most ~700 lines per agent (with light thinking; a 663-line share with thinking off came
                                 // back with approximate line numbers and invented
                                 // items. Parts past the free lanes queue.
-                                const shards = (splitWanted && buf.length < SWARM_SPLIT_MAX_BYTES) ? swarmBoard.fileShards({ path: `/workspace/${named[0].rel}`, lines, lanes: Math.max(lanes, Math.ceil(lines / SWARM_SPLIT_SHARD_LINES)), minLines: SWARM_SPLIT_MIN_LINES, maxShards: SWARM_SPLIT_MAX }) : [];
+                                // Agents that READ a share each, with the lead waiting for them,
+                                // need two free copies besides the lead. With one, measured on
+                                // a 1,355-line review: 301 s as a team against 75 s for the lead
+                                // alone (both found the same faults) — so there the file is only
+                                // split for a SEARCH, where the lead works beside its agents.
+                                const readTeam = handoff.placement === 'pool' && effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }) >= 2;
+                                const shards = (readTeam && splitWanted && buf.length < SWARM_SPLIT_MAX_BYTES) ? swarmBoard.fileShards({ path: `/workspace/${named[0].rel}`, lines, lanes: Math.max(lanes, Math.ceil(lines / SWARM_SPLIT_SHARD_LINES)), minLines: SWARM_SPLIT_MIN_LINES, maxShards: SWARM_SPLIT_MAX }) : [];
                                 // Too long to READ in ranges (or a search rather
                                 // than a review): each agent SEARCHES one part,
                                 // saved as its own file with the original line
                                 // numbers in front, and posts what it finds at
                                 // once; the lead works on the whole file meanwhile.
                                 const perShard = shards.length ? lines / shards.length : Infinity;
-                                const searchMode = lines >= SWARM_SEARCH_MIN_LINES && (splitSearch || perShard > SWARM_SPLIT_SHARD_LINES * 1.3 || !splitWanted);
+                                const searchMode = lines >= SWARM_SEARCH_MIN_LINES && (readTeam
+                                    ? (splitSearch || perShard > SWARM_SPLIT_SHARD_LINES * 1.3 || !splitWanted)
+                                    : (splitSearch || lines >= SWARM_SEARCH_HUGE_LINES));
                                 if (searchMode) {
                                     const parts = swarmBoard.searchParts({ lines, n: Math.min(SWARM_SPLIT_MAX, Math.max(2, lanes)) });
                                     if (parts.length >= 2) {
@@ -23763,7 +23871,22 @@ const chatStreamHandlerInner = async (req, res) => {
         }
         // Several agents on one request: the planner may chain jobs, and on a
         // report turn it hands out the report's sections.
-        const teamPlan = handoff.engaged && handoff.placement === 'pool' && effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }) >= 2;
+        const agentLanes = handoff.engaged ? effectiveAssistantParallel(handoff.primary, undefined, { model: targetModel, assistantSpread: handoff.spread !== false, assistantPlacement: handoff.placement }) : 0;
+        const teamPlan = handoff.engaged && handoff.placement === 'pool' && agentLanes >= 2;
+        // Two copies, Swarm: one free copy plus the lead's own, which runs an
+        // agent while the lead waits. That makes a team of two for work ON
+        // something (a file, a sample, a page): its strands and parts are
+        // model work that runs side by side. Web lookups stay with the lead
+        // there — measured on two copies: three lookup agents plus the lead
+        // took 204 s for what the lead alone, with its calls side by side,
+        // did in 74 s (and 105 s against 39 s on a two-part question).
+        const lendTeam = handoff.engaged && handoff.placement === 'pool' && agentLanes < 2 && !!(modelRoles && modelRoles.mode === 'always')
+            && process.env.SWARM_LEND_LANE !== '0' && process.env.SWARM_TWO_COPY_TEAM !== '0';
+        // Swarm profile: a turn with real work always gets a team. When the
+        // lookup planner has nothing to hand out (a sample to analyse, a file
+        // to work through), the strands of the task itself are handed out.
+        const swarmTeamPlan = (teamPlan || lendTeam) && !!(modelRoles && modelRoles.mode === 'always') && !handoff.toolsForbidden && !handoff.singleLookup
+            && !(modelRoles && modelRoles.legwork === false) && !!toolCtx._assistantJobs && process.env.SWARM_TEAM_PLAN !== '0';
         const docPlan = teamPlan && !!toolCtx._docAsked && !(reportTemplate && reportTemplate.info.kind === 'data') && !(promptTpl && promptTpl.mode === 'parts');
         const firstPassSkip = swarmSplit ? null : handoff.engaged
             ? (handoff.toolsForbidden ? 'the user ruled out tools or searching'
@@ -23772,7 +23895,7 @@ const chatStreamHandlerInner = async (req, res) => {
                 : handoff.singleRead ? 'one page or file to read — the lead reads it itself, no assistant'
                 : !handoff.legwork ? 'legwork is switched off'
                 : !handoff.firstPass ? 'first pass is switched off'
-                : (HANDOFF_FIRST_PASS_MODE !== 'full' && !leadHandoff.needsLookup(redoInfo ? `${redoInfo.original}\n${latestUserText}` : latestUserText)) ? 'nothing to look up' : null)
+                : (HANDOFF_FIRST_PASS_MODE !== 'full' && !swarmTeamPlan && !leadHandoff.needsLookup(redoInfo ? `${redoInfo.original}\n${latestUserText}` : latestUserText)) ? 'nothing to look up' : null)
             : null;
         if (firstPassSkip) {
             console.log(`[Chat Stream] Hand-off: first pass skipped (${firstPassSkip}) — ${handoff.secondary} starts at once`);
@@ -23902,6 +24025,8 @@ const chatStreamHandlerInner = async (req, res) => {
                 // for "1 to 3 jobs" and got generic ones copied from its own
                 // examples — measured: 9 of 11 auto-dispatches, ~1,100 s of 14B
                 // time, much of it re-fetching what the lead fetched itself.
+                // Strands of the task handed out by the team plan (Swarm).
+                let teamStrands = 0;
                 const proposed = swarmSplit ? swarmSplit.items
                     : (fp && fp.status === 'ok' && handoff.legwork) ? leadHandoff.parseLegwork(fp.answer, teamPlan ? COLLAB_AUTO_JOBS : 3) : [];
                 // On a report turn each agent writes one finished section of it
@@ -23913,6 +24038,46 @@ const chatStreamHandlerInner = async (req, res) => {
                     console.log(`[Chat Stream] Hand-off: the plan is one job ("${proposed[0].name}") — ${handoff.secondary} does it itself instead of waiting on a background agent`);
                     proposed.length = 0;
                     handoff.singleJobSolo = true;
+                }
+                // Swarm, work ON something (an attached file, a sample, a link,
+                // what is already in the workspace): the strands of that work
+                // are handed out, whatever the lookup planner said. Not for
+                // "build me X" (the planner invents research nobody needs) and
+                // not for plain questions.
+                const teamMaterial = [
+                    ...((Array.isArray(req.body && req.body.attachments) ? req.body.attachments : []).filter(a => a && a.filename).map(a => `/workspace/uploads/${sanitizeUploadName(a.filename)} (attached to this message)`)),
+                    ...(handoffWorkspaceLines || []),
+                ];
+                const onMaterial = teamMaterial.length > 0 || !!handoff.artifact || urlRecovery.extractUrls(leadHandoff.cleanAsk(latestUserText)).length > 0;
+                if (!swarmSplit && swarmTeamPlan && !docPlan && onMaterial) {
+                    try {
+                        const lanesT = Math.max(2, Math.min(SWARM_SPLIT_MAX, effectiveAssistantParallel(handoff.primary, undefined, toolCtx) + 1));
+                        const tStart = Date.now();
+                        const r = await requestModelCompletionWithin(HANDOFF_QUICK_BRIEF_MS, streamAbortController.signal, {
+                            messages: [{ role: 'user', content: swarmBoard.buildTeamTask({ ask: leadHandoff.cleanAsk(latestUserText), lanes: lanesT, material: teamMaterial, context: handoffContext, instructions: userInstructionText }) }],
+                            model: handoff.primary, temperature: 0.2, maxTokens: HANDOFF_QUICK_BRIEF_TOKENS, disableThinking: true,
+                        });
+                        const items = leadHandoff.parseLegwork(r && r.content ? `${r.content}` : '', lanesT);
+                        console.log(`[Swarm] team plan (${Math.round((Date.now() - tStart) / 100) / 10}s): ${items.length ? items.map(i => i.name).join(' | ') : `none — ${String((r && r.content) || 'no reply in time').replace(/\s+/g, ' ').slice(0, 140)}`}`);
+                        if (items.length) {
+                            proposed.length = 0;
+                            for (const i of items) proposed.push({ ...i, effort: i.effort || 'low' });
+                            handoff.legwork = true;
+                            teamStrands = items.length;
+                        }
+                    } catch (e) { console.warn('[Swarm] team plan skipped:', e.message); }
+                }
+                // Lookups with fewer than two free copies besides the lead: the
+                // lead does them itself, its calls side by side in one step.
+                // Agents for them were slower every time it was measured here
+                // (each agent first reads its own instructions and tools, then
+                // works its lookups one after another, and the lead ends up
+                // checking the reports with searches of its own).
+                if (!swarmSplit && !docPlan && !teamStrands && proposed.length >= 2 && agentLanes < 2 && !handoff.userAskedDelegation && !handoff.artifact
+                    && process.env.SWARM_LOOKUPS_SOLO !== '0') {
+                    console.log(`[Chat Stream] Hand-off: ${proposed.length} lookups ("${proposed.map(j => j.name).join('", "').slice(0, 160)}") — ${handoff.secondary} does them itself, side by side, instead of waiting for agents (one free copy)`);
+                    proposed.length = 0;
+                    handoff.lightPlanSolo = true;
                 }
                 if (docPlan && !swarmSplit) for (const j of proposed) if (!proposed.some(o => (o.after || []).some(a => swarmBoard.sameName(a, j)))) j.docSection = true;
                     // START the proposed jobs ourselves rather than hoping the
@@ -23956,6 +24121,11 @@ const chatStreamHandlerInner = async (req, res) => {
                                 _startedAt: qStart,
                             });
                             toolCtx._assistantChipId = queueChip.toolCallId;
+                            // What a report could not confirm goes back to the
+                            // team only on heavier turns (a report to write, a
+                            // split, three or more jobs): on a short plan one
+                            // such "check" held the finished answer for 44 s.
+                            if (!swarmSplit && !docPlan && !teamStrands && items.length < 3) toolCtx._assistantJobs._gapGoalsOff = true;
                             const started = startAssistantJobs(toolCtx, items, handoff.primary, { origin: 'brief' });
                             handoff.autoJobs = started.map(d => d.name);
                             handoff.autoJobBriefs = started.map(d => ({ name: d.name, task: (items.find(i => i.name === d.name) || {}).task || '' }));
@@ -23996,7 +24166,14 @@ const chatStreamHandlerInner = async (req, res) => {
                 // More agents than free copies, and the answer depends on what they
                 // find: the lead has nothing to write yet, so its copy works as
                 // an agent too and it starts with all the reports in hand.
-                if (teamPlan && toolCtx._assistantJobs && (swarmSplit || docPlan || leadHandoff.isRetrievalShaped(latestUserText))
+                // (A search split is the exception: there the lead searches the
+                // whole file while its agents comb the parts.)
+                // Strands of a task are the other exception: the lead starts
+                // at once beside its agents. Waiting for them first made a
+                // 15-second answer take 64 (a small project, measured); when
+                // the lead is done first, the strands still running are stopped.
+                if (teamStrands) { handoff.teamStrandNames = proposed.map(j => j.name); toolCtx._teamStrandNames = new Set(handoff.teamStrandNames); }
+                if (teamPlan && !teamStrands && toolCtx._assistantJobs && ((swarmSplit && swarmSplit.kind !== 'file-search') || docPlan || leadHandoff.isRetrievalShaped(latestUserText))
                     && [...toolCtx._assistantJobs.values()].some(j => j.status === 'queued')) {
                     const laneBack = toolCtx._lendLane();
                     if (laneBack) {
@@ -24050,7 +24227,9 @@ const chatStreamHandlerInner = async (req, res) => {
                             userAsked: !!handoff.userAskedDelegation,
                         })
                         : '';
-                    const swarmLeadNote = swarmSplit && swarmSplit.leadNote ? swarmSplit.leadNote : '';
+                    const swarmLeadNote = swarmSplit && swarmSplit.leadNote ? swarmSplit.leadNote
+                        : teamStrands ? `[SYSTEM: TEAM — agents are working on strands of this task right now, beside you (${proposed.slice(0, 6).map(j => j.name).join('; ')}). Start on the main line at once; what they find appears under TEAM FINDINGS between your steps and their reports are delivered as they finish. Use them: do not redo what a teammate already reported. Post what you find with share_finding so they build on it, and hand any further independent part to an agent with ask_assistant instead of doing everything alone. If the task is answered before they finish, answer — they are stopped.]`
+                        : '';
                     if (finalNote || swarmLeadNote) {
                         const block = [swarmLeadNote, finalNote].filter(Boolean).join('\n\n') + '\n\n';
                         if (typeof um.content === 'string') um.content = block + um.content;
@@ -24192,6 +24371,15 @@ const chatStreamHandlerInner = async (req, res) => {
             // used ~96% of its calls on web/read/grep/run_python anyway (the
             // rest were noise like make_downloadable from a background job).
             // find_tools and name dispatch still reach anything else.
+            if (req.delegate && req.delegate.fill && fullByName.has('fill_template')) {
+                // An agent that writes parts of the report: that one tool, whole.
+                toolCatalog = [fullByName.get('fill_template')];
+                advertisedNames = new Set(['fill_template']);
+                routeCompactLevel = 'off';
+                toolCatalogJson = JSON.stringify(toolCatalog);
+                toolCatalogTokens = estimateTokens(toolCatalogJson);
+                console.log(`[Chat Stream] Report agent "${req.delegate.label || ''}": parts ${req.delegate.fill.ids.join(', ')}`);
+            } else
             if (req.delegate && req.delegate.kind === 'legwork' && fullToolCatalog.length) {
                 const picked = LEGWORK_TOOLS.filter(n => fullByName.has(n));
                 toolCatalog = picked.map(n => toolRouter.compactSchema(fullByName.get(n), 'light'));
@@ -25847,6 +26035,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     content: `[ASSISTANT RESULTS — your assistant finished ${ready.length} job${ready.length === 1 ? '' : 's'}. Use ${ready.length === 1 ? 'it' : 'them'} as reported in the work you are doing now: do not re-fetch, re-search or re-check what ${ready.length === 1 ? 'it covers' : 'they cover'} unless two reports conflict or one says it could not find something.]\n`
                         + parts.join('\n\n')
                         + (ready.some(j => j.docSection && j.status === 'done') ? `\n\n(${docSectionNote(ready)})` : '')
+                        + (ready.some(j => j.fill) && !stillRunning.some(j => j.fill) ? '\n\n(Your agents have written their parts of the report. Call fill_template with no arguments now: it delivers the report, or shows the few parts that still need you.)' : '')
                         + (stillRunning.length ? `\n\n(Still running: ${stillRunning.map(j => `"${j.name}" (${j.id})`).join(', ')} — keep working, ${stillRunning.length === 1 ? 'it' : 'they'} will reach you when done.)` : '')
                         // Delegation is continuous: every delivery is the moment to
                         // hand over the NEXT thing the work has revealed — or to
@@ -26231,6 +26420,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                 const h = ctxHandoff; ctxHandoff = null;
                                 if (done) {
                                     currentMessages = done.messages;
+                                    // What the agents reported stays, in full.
+                                    try {
+                                        const told = toolCtx._assistantJobs ? [...toolCtx._assistantJobs.values()].filter(j => j.status === 'done' && !j.duplicateOf && j.delivered && j.result && j.result.answer) : [];
+                                        if (told.length) currentMessages = leanContext.attachTeamReports(currentMessages, told.map(j => ({ name: j.name, answer: j.result.answer })));
+                                    } catch (e) { console.warn('[Chat Stream] hand-off: agent reports not attached:', e.message); }
                                     ctxHandoffCount += 1;
                                     const after = Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens;
                                     const secs = Math.round((Date.now() - h.startedAt) / 100) / 10;
@@ -28279,6 +28473,18 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // The lead's own finished work, for the assistant's
                             // duplicate screen and follow-up proposals (a job that
                             // repeats a step the lead already did is wasted).
+                            // The same step tried again and again: a teammate
+                            // with a clean context takes it up in parallel.
+                            if (!req.delegate && !refusalKind && /^run_(?:python|node|bash|powershell)$/.test(call.function.name || '')) {
+                                interpAttemptsSeen += 1;
+                                interpAttempts.push({ tool: call.function.name, target: leadStepTarget(parsedArgsForChip), purpose: call.purpose || '', head: String(resultMsg.content || '').slice(0, 900), failed: !!failedChip });
+                                if (interpAttempts.length > 12) interpAttempts.shift();
+                                let forced = 0;
+                                // Test switch: a number N in /tmp/fresh-eyes-after starts the fresh look at the Nth script run.
+                                try { forced = parseInt(require('fs').readFileSync('/tmp/fresh-eyes-after', 'utf8'), 10) || 0; } catch (_) { /* no override */ }
+                                const stuck = forced > 0 ? (interpAttemptsSeen >= forced ? { attempts: interpAttemptsSeen, steps: interpAttempts.slice(-4) } : null) : swarmBoard.sameStepRetried(interpAttempts);
+                                if (stuck) callFreshEyes(call.function.name, `${stuck.attempts} attempts at the same step`, stuck.steps);
+                            }
                             {
                                 const at = leadStepLog.findIndex(st => st.id === call.id);
                                 if (failedChip || refusalKind) {
@@ -28995,6 +29201,25 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                 // to actually emit the tool_call. Conservative: requires an
                 // intent phrase + a creation verb + a concrete artifact target
                 // in the tail, a short turn, and zero tool_calls this round.
+                // The agents wrote the report's parts, and the lead ended its
+                // reply without delivering it: wait for them, then one call.
+                if (!fillTeamNudged && accumulatedToolCalls.length === 0 && !req.delegate && toolCtx._fillTeam && !(toolCtx._deliveredFiles && toolCtx._deliveredFiles.size)) {
+                    fillTeamNudged = true;
+                    const team = toolCtx._fillTeam;
+                    if (team.running()) {
+                        const laneBack = typeof toolCtx._lendLane === 'function' ? toolCtx._lendLane(true) : null;
+                        try { await Promise.race([Promise.allSettled(team.promises || []), new Promise(r => setTimeout(r, FILL_TEAM_WAIT_MS))]); } finally { if (laneBack) await laneBack(); }
+                    }
+                    const dropped = fullResponse.length - roundStart;
+                    if (dropped > 0) {
+                        fullResponse = fullResponse.slice(0, roundStart);
+                        if (streamingConversationId) { const job = activeStreamingJobs.get(streamingConversationId); if (job) job.content = fullResponse; }
+                        if (clientConnected) { try { res.write(`data: ${JSON.stringify({ type: 'content_rewind', content: fullResponse, dropped, reason: 'report_not_delivered' })}\n\n`); } catch (_) { clientConnected = false; } }
+                    }
+                    console.log('[Chat Stream] The team wrote the report\'s parts but it was not delivered — asking for the delivering call');
+                    currentMessages = [...currentMessages, { role: 'system', content: 'Your agents have written the parts of the report, but the report is NOT delivered yet. Call fill_template with no arguments now: it delivers the report, or shows the few parts that still need you. Then give the user a short closing message.' }];
+                    continue; // re-stream
+                }
                 if (!announcedActionRetried && accumulatedToolCalls.length === 0) {
                     // Only THIS round's text: narration from an earlier round
                     // ("let me fix that and save it") was followed by real tool
@@ -29127,10 +29352,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         // team's findings, agents still combing parts that no
                         // longer matter are stopped (measured: 32 s of waiting
                         // for a part after the answer was complete).
-                        const searchAnswered = !!(swarmSplit && swarmSplit.kind === 'file-search') && leadStepLog.length >= 2 && fullResponse.slice(roundStart).trim().length >= 300;
-                        const partNames = searchAnswered ? new Set(swarmSplit.items.map(i => i.name)) : null;
+                        const answeredNow = leadStepLog.length >= 2 && fullResponse.slice(roundStart).trim().length >= 300;
+                        const searchAnswered = answeredNow && (!!(swarmSplit && swarmSplit.kind === 'file-search') || !!(handoff.teamStrandNames && handoff.teamStrandNames.length));
+                        const partNames = searchAnswered ? new Set(swarmSplit && swarmSplit.kind === 'file-search' ? swarmSplit.items.map(i => i.name) : handoff.teamStrandNames) : null;
                         const drop = (j) => assistantQueue.isPending(j) && ((partNames && partNames.has(j.name)) || ((delivered || j.origin !== 'board') && ((delivered && (j.origin === 'board' || j.origin === 'rally')) || j.origin === 'followup' || (j.origin === 'rally' && !swarmTurn) || j.status === 'queued')));
-                        if (searchAnswered) console.log('[Swarm] the search is answered — agents still combing other parts are stopped');
+                        if (searchAnswered && [...toolCtx._assistantJobs.values()].some(j => assistantQueue.isPending(j) && partNames.has(j.name))) console.log('[Swarm] the task is answered — agents still working on other parts are stopped');
                         const unrequested = [...toolCtx._assistantJobs.values()].filter(drop);
                         if (q && unrequested.length) {
                             q.cancelPending('the answer was already written', drop);
@@ -30421,6 +30647,15 @@ const HANDOFF_FOLLOWUP_MAX = Math.max(0, parseInt(process.env.HANDOFF_FOLLOWUP_M
 // A background job's budget (rounds, then wall clock) and how long
 // await_assistant keeps collecting once the first result is in.
 const ASSISTANT_JOB_MAX_ROUNDS = Math.max(2, parseInt(process.env.ASSISTANT_JOB_MAX_ROUNDS || '4', 10) || 4);
+// A strand of the main work handed to an agent (team plan, fresh look): more
+// rounds and time than a lookup job.
+// An agent writing parts of a template report.
+const STRAND_AWAIT_MS = Math.max(0, parseInt(process.env.SWARM_STRAND_AWAIT_MS || '8000', 10) || 8000);
+const FILL_JOB_TIMEOUT_MS = Math.max(120000, parseInt(process.env.FILL_JOB_TIMEOUT_MS || '600000', 10) || 600000);
+const FILL_TEAM_MAX_AGENTS = Math.max(1, parseInt(process.env.FILL_TEAM_MAX_AGENTS || '3', 10) || 3);
+const FILL_TEAM_WAIT_MS = Math.max(60000, parseInt(process.env.FILL_TEAM_WAIT_MS || '540000', 10) || 540000);
+const ASSISTANT_DEEP_JOB_ROUNDS = Math.max(3, parseInt(process.env.ASSISTANT_DEEP_JOB_ROUNDS || '7', 10) || 7);
+const ASSISTANT_DEEP_JOB_TIMEOUT_MS = Math.max(60000, parseInt(process.env.ASSISTANT_DEEP_JOB_TIMEOUT_MS || '300000', 10) || 300000);
 const ASSISTANT_JOB_TIMEOUT_MS = Math.max(30000, parseInt(process.env.ASSISTANT_JOB_TIMEOUT_MS || '240000', 10) || 240000);
 // Account-memory budget (tokens) for the lead of an engaged two-model turn.
 const HANDOFF_LEAD_MEMORY_TOKENS = Math.max(300, parseInt(process.env.HANDOFF_LEAD_MEMORY_TOKENS || '1200', 10) || 1200);
@@ -30502,6 +30737,7 @@ const SWARM_SPLIT_MAX = Math.max(2, parseInt(process.env.SWARM_SPLIT_MAX || '6',
 const SWARM_SPLIT_SHARD_LINES = Math.max(120, parseInt(process.env.SWARM_SPLIT_SHARD_LINES || '700', 10) || 700);
 const SWARM_SPLIT_MIN_LINES = Math.max(60, parseInt(process.env.SWARM_SPLIT_MIN_LINES || '250', 10) || 250);
 const FRESH_EYES_MAX = Math.max(0, parseInt(process.env.SWARM_FRESH_EYES_MAX || '2', 10) || 0);
+const SWARM_SEARCH_HUGE_LINES = Math.max(1000, parseInt(process.env.SWARM_SEARCH_HUGE_LINES || '6000', 10) || 6000);
 const SWARM_SEARCH_MIN_LINES = Math.max(400, parseInt(process.env.SWARM_SEARCH_MIN_LINES || '1500', 10) || 1500);
 const SWARM_SEARCH_MAX_BYTES = Math.max(1000000, parseInt(process.env.SWARM_SEARCH_MAX_BYTES || String(64 * 1024 * 1024), 10) || 64 * 1024 * 1024);
 const SWARM_SPLIT_MAX_BYTES = Math.max(100000, parseInt(process.env.SWARM_SPLIT_MAX_BYTES || String(8 * 1024 * 1024), 10) || 8 * 1024 * 1024);
@@ -30656,8 +30892,8 @@ function assistantProgressFrame(jobs, model, toolCallId) {
 // different jobs for free; the close ones get a one-line verdict from the
 // assistant model (the slot this job is about to use is free). Fails open.
 async function screenDuplicateJob(jobs, job, model, ctx = null) {
-    // A fresh look repeats the lead's step on purpose.
-    if (job && job.origin === 'fresh') return null;
+    // A fresh look repeats the lead's step on purpose; report parts are not lookups.
+    if (job && (job.origin === 'fresh' || job.origin === 'fill' || job.fill)) return null;
     try {
         const others = [...jobs.values()].filter(j => j !== job && j.batch !== job.batch && !j.duplicateOf
             && (j.status === 'running' || j.status === 'done'));
@@ -30900,7 +31136,7 @@ function settleGoal(jobs, job) {
         // Swarm: what the report could not confirm goes back on the board as
         // an open goal, so a free agent picks it up (never for a gap goal
         // itself — no chains of "confirm the confirmation").
-        if (jobs._swarmMode && !jobs._closed && job.origin !== 'board' && !job.duplicateOf
+        if (jobs._swarmMode && !jobs._closed && !jobs._gapGoalsOff && job.origin !== 'board' && !job.duplicateOf
             && (jobs._gapGoals || 0) < SWARM_GAP_GOALS && !/\b(confirm|verif|double-?check|cross-?check)/i.test(`${job.name} ${String(job.task || '').slice(0, 80)}`)) {
             const gap = leadHandoff.reportGapGoal((job.result && job.result.answer) || '');
             const ask = (ctxOf(jobs)._handoffGoal && ctxOf(jobs)._handoffGoal.userText) || '';
@@ -31019,7 +31255,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                     // the job write its report at the cap instead of researching on.
                     // The job is framed as one part of SHARED work (goal, plan,
                     // sibling jobs, what is already found) — see buildJobBrief.
-                    task: leadHandoff.buildJobBrief({
+                    task: job.fill ? job.task : leadHandoff.buildJobBrief({
                         job,
                         goal: ctx._handoffGoal && ctx._handoffGoal.userText,
                         context: (ctx._handoffGoal && ctx._handoffGoal.context) || '',
@@ -31030,13 +31266,17 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
                         inputs: (job.after || []).map(a => [...jobs.values()].find(j => j !== job && j.status === 'done' && j.result && j.result.answer && swarmBoard.sameName(a, j))).filter(Boolean).map(j => ({ name: j.name, text: j.result.answer })),
                         findings: [...jobs.values()].filter(j => j.status === 'done' && !j.duplicateOf && j.result && j.result.answer && !(job.after || []).some(a => swarmBoard.sameName(a, j))).map(j => ({ name: j.name, text: j.result.answer })),
                         instructions: (ctx._handoffGoal && ctx._handoffGoal.instructions) || '',
-                        budgetLine: `[BACKGROUND JOB — budget: at most ${ASSISTANT_JOB_MAX_ROUNDS} rounds, about ${Math.round(ASSISTANT_JOB_TIMEOUT_MS / 60000)} minute(s); aim for 2-4 tool calls in all (one search plus the one or two pages that answer it). Then reply with your report. Do not attempt the user's whole request.]`,
+                        budgetLine: job.deep
+                            ? `[TEAM JOB — one strand of the task is yours, end to end. Budget: at most ${ASSISTANT_DEEP_JOB_ROUNDS} rounds, about ${Math.round(ASSISTANT_DEEP_JOB_TIMEOUT_MS / 60000)} minutes. Work it through properly (several tool calls where they are needed), post what matters with share_finding as you find it, then reply with your report. Do not attempt the other strands or the final write-up.]`
+                            : `[BACKGROUND JOB — budget: at most ${ASSISTANT_JOB_MAX_ROUNDS} rounds, about ${Math.round(ASSISTANT_JOB_TIMEOUT_MS / 60000)} minute(s); aim for 2-4 tool calls in all (one search plus the one or two pages that answer it). Then reply with your report. Do not attempt the user's whole request.]`,
                     }),
                     label: job.name,
                     kind: 'legwork',
                     // The loop runs rounds 0..maxRounds, i.e. maxRounds + 1.
-                    maxRounds: Math.max(1, ASSISTANT_JOB_MAX_ROUNDS - 1),
-                    timeoutMs: ASSISTANT_JOB_TIMEOUT_MS,
+                    maxRounds: job.fill ? Math.min(45, job.fill.ids.length * 3 + 5) : Math.max(1, (job.deep ? ASSISTANT_DEEP_JOB_ROUNDS : ASSISTANT_JOB_MAX_ROUNDS) - 1),
+                    timeoutMs: job.fill ? FILL_JOB_TIMEOUT_MS : job.deep ? ASSISTANT_DEEP_JOB_TIMEOUT_MS : ASSISTANT_JOB_TIMEOUT_MS,
+                    fill: job.fill || null,
+                    promptTemplate: job.fill ? (ctx._promptTemplate || null) : null,
                     siblings: [...jobs.values()].filter(j => j.status !== 'failed' && j.status !== 'cancelled').map(j => j.name),
                     handoffGoal: ctx._handoffGoal || null,
                     board: jobs._board || null,
@@ -31129,7 +31369,7 @@ function startAssistantJobs(ctx, items, model, { origin = null } = {}) {
     return dispatched;
 }
 
-async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null, onDiscovery = null, boardSince = 0, team = null, docSection = false }) {
+async function runDelegatedTurn({ parentReq, task, label, siblings, model, reasoningEffort, modelRoles, workspaceBucket, depth, maxRounds, signal, onEvent, assistantModel = null, assistantMaxJobs = null, assistantMaxParallel = null, timeoutMs = null, handoffGoal = null, kind = null, userInstructions = null, board = null, onDiscovery = null, boardSince = 0, team = null, docSection = false, fill = null, promptTemplate = null }) {
     const controller = new AbortController();
     const forwardAbort = () => controller.abort();
     if (signal) {
@@ -31168,6 +31408,9 @@ async function runDelegatedTurn({ parentReq, task, label, siblings, model, reaso
             board: board || null,
             team: team || null,
             docSection: !!docSection,
+            // Parts of a template report this agent writes (team fill).
+            fill: fill || null,
+            promptTemplate: fill ? (promptTemplate || null) : null,
             onDiscovery: typeof onDiscovery === 'function' ? onDiscovery : null,
             turnStartAt: boardSince || 0,
             // With an explicit time limit (background jobs), stop tools early
@@ -34258,7 +34501,18 @@ app.all('/v1/*', requireAuth, async (req, res) => {
             // requests recording 0 tokens against the API key.
             stream.on('end', () => {
                 if (stream !== currentStream || switching) return;
-                if (heldLines.length) { try { res.write(heldLines.join('')); } catch (_) {} heldLines = []; }
+                if (heldLines.length) {
+                    // A call whose JSON closed early: the rest arrived as reply
+                    // text. Put it back into the call before the client runs it.
+                    try {
+                        const fixed = argsSpill.fixHeldSse(heldLines);
+                        if (fixed) {
+                            heldLines = fixed.lines;
+                            console.log(`[Proxy] ${fixed.name || 'tool'} call for ${authName}: ${fixed.spillChars ? `${fixed.spillChars} chars of its arguments arrived as reply text — kept out of the reply${fixed.added.length ? ` and put back into the call (${fixed.added.join(', ')})` : ''}` : 'arguments that did not parse were repaired'}`);
+                        }
+                    } catch (e) { console.warn('[Proxy] held tool call not repaired:', e.message); }
+                    try { res.write(heldLines.join('')); } catch (_) {} heldLines = [];
+                }
                 if (lineBuffer) { try { res.write(lineBuffer); } catch (_) {} lineBuffer = ''; }
                 upstreamDone = true;
                 // Silent-shift detection: llama.cpp with --context-shift can
@@ -40394,16 +40648,48 @@ app.use((req, res) => {
             // waiting. Measured: after its first results the lead dispatched a
             // follow-up and waited 67 s on it before writing a word.
             const alreadyDelivered = [...jobs.values()].some(j => j.delivered && !j.duplicateOf);
+            // Agents writing the report's parts: the lead has nothing to do
+            // until they are done, so this wait is for all of them.
+            const filling = wanted.filter(j => assistantQueue.isPending(j) && j.fill);
+            // Side work of the team, and the lead has done its own part: it
+            // does not sit and wait for it. Measured: a lead that had the
+            // answer after 17 s waited 36 s more for a side job nobody needed,
+            // and 169 s in another turn; what an agent finds late is merged
+            // into the answer, and agents are stopped once the answer stands.
+            const strands = ctx._teamStrandNames instanceof Set ? ctx._teamStrandNames : null;
+            const sideOnly = !!strands && !filling.length && wanted.length > 0 && wanted.every(j => strands.has(j.name));
+            let leadWorked = 0;
+            try { leadWorked = typeof ctx._leadStepsForScreen === 'function' ? ctx._leadStepsForScreen().length : 0; } catch (_) { leadWorked = 0; }
+            if (sideOnly && leadWorked >= 2 && wanted.some(assistantQueue.isPending) && process.env.SWARM_STRAND_AWAIT_CAP !== '0') {
+                jobs._strandAwaits = (jobs._strandAwaits || 0) + 1;
+                if (jobs._strandAwaits === 1) { try { await awaitJobsWindow(wanted, { maxMs: STRAND_AWAIT_MS, windowMs: STRAND_AWAIT_MS, afterFirstMs: 1500, isClosed: () => !!(ctx._steerBox && ctx._steerBox.size()), wake: ctx._steerBox ? ctx._steerBox.whenAny : null }); } catch (_) { /* go on */ } }
+                const done = wanted.filter(j => assistantQueue.isSettled(j) && !j.delivered && j.status !== 'cancelled');
+                const going = wanted.filter(assistantQueue.isPending);
+                let live = '';
+                try { const board = jobs._board; const names = new Set(going.map(j => j.name)); if (board && names.size) live = swarmBoard.renderForLead(board.since(0).filter(e => names.has(e.from)), { running: names.size, maxChars: 1800 }); } catch (_) { live = ''; }
+                const reports = done.map((j) => { j.delivered = true; return { id: j.id, name: j.name, status: j.status, seconds: j.seconds, report: j.result && j.result.answer ? String(j.result.answer).slice(0, DELEGATE_ANSWER_CHARS) : '' }; });
+                if (typeof ctx._onAssistantDelivered === 'function' && reports.length) ctx._onAssistantDelivered('await_assistant');
+                if (going.length) {
+                    console.log(`[Swarm] lead: not waiting for side work (${going.map(j => j.name).join(', ')}) — it has done ${leadWorked} steps of its own`);
+                    return {
+                        success: true, reports,
+                        stillRunning: going.map(j => ({ id: j.id, name: j.name, status: j.status, calls: j.calls || 0 })),
+                        ...(live ? { liveFindings: live } : {}),
+                        note: `${going.length === 1 ? 'That agent is' : 'Those agents are'} still at work on side tasks, and you are not to wait for ${going.length === 1 ? 'it' : 'them'}. If you can answer the user's request from your own work now, write the answer NOW: what an agent finds late is added to it, and agents are stopped once the answer stands. Go on with your own work otherwise. Do not call await_assistant again.`,
+                    };
+                }
+                return { success: true, reports, note: 'Use these with your own work and write the answer.' };
+            }
             // A capped wait already came back once: waiting again in a loop
             // (measured: three 20 s waits in a row) is the same idle time.
-            if (alreadyDelivered && jobs._cappedAwaits >= 1 && !wanted.some(j => assistantQueue.isSettled(j) && !j.delivered)) {
+            if (!filling.length && alreadyDelivered && jobs._cappedAwaits >= 1 && !wanted.some(j => assistantQueue.isSettled(j) && !j.delivered)) {
                 return {
                     success: true, reports: [],
                     stillRunning: wanted.filter(assistantQueue.isPending).map(j => ({ id: j.id, name: j.name, status: j.status })),
                     note: 'Nothing new has finished. Do not wait again: write the complete answer NOW with what you have. Jobs still running are merged into your answer automatically when they land.',
                 };
             }
-            if (alreadyDelivered) jobs._cappedAwaits = (jobs._cappedAwaits || 0) + 1;
+            if (alreadyDelivered && !filling.length) jobs._cappedAwaits = (jobs._cappedAwaits || 0) + 1;
             // Same round as the lead's own calls: stop waiting when those are
             // done (ctx._roundOthersDone) — the lead continues with what it has.
             const sameRound = ctx._roundOthersDone === false;
@@ -40411,9 +40697,10 @@ app.use((req, res) => {
             // Agents of the plan still at work: one more moment gets all their
             // reports in one step instead of one step each.
             const planned = !alreadyDelivered && wanted.some(j => assistantQueue.isPending(j) && j.origin === 'brief');
-            try { await awaitJobsWindow(wanted, {
+            try { await awaitJobsWindow(filling.length ? filling : wanted, {
                 ...(planned && ctx.assistantPlacement === 'pool' ? { afterFirstMs: 22000 } : {}),
                 ...(alreadyDelivered ? { maxMs: ASSISTANT_AWAIT_AFTER_DELIVERY_MS, windowMs: Math.min(ASSISTANT_AWAIT_WINDOW_MS, ASSISTANT_AWAIT_AFTER_DELIVERY_MS) } : {}),
+                ...(filling.length ? { maxMs: FILL_TEAM_WAIT_MS, windowMs: FILL_TEAM_WAIT_MS, afterFirstMs: FILL_TEAM_WAIT_MS } : {}),
                 // Nor does it sit out a message of the user.
                 isClosed: () => (sameRound && ctx._roundOthersDone === true) || !!(ctx._steerBox && ctx._steerBox.size()),
                 wake: ctx._steerBox ? ctx._steerBox.whenAny : null,
@@ -40444,7 +40731,9 @@ app.use((req, res) => {
                 ...(secNote ? { useTheSections: secNote } : {}),
                 ...(stillRunning.length ? { stillRunning: stillRunning.map(j => ({ id: j.id, name: j.name, status: j.status })) } : {}),
                 ...(liveFindings ? { liveFindings } : {}),
-                note: (stillRunning.length && alreadyDelivered)
+                note: (settled.some(j => j.fill) && !stillRunning.some(j => j.fill))
+                    ? 'Your agents have written their parts of the report. Call fill_template with no arguments now: it delivers the report, or shows the few parts that still need you.'
+                    : (stillRunning.length && alreadyDelivered)
                     ? `${reports.length ? 'Use these, and w' : 'Nothing more has finished yet. W'}rite the answer NOW with what you have — do not wait again. The ${stillRunning.length} job(s) still running are merged into your answer automatically when they land.`
                     : stillRunning.length
                     ? `Continue the work with these now. ${stillRunning.length} job(s) still running — they reach you as they finish; do not wait on them unless you truly cannot continue.`

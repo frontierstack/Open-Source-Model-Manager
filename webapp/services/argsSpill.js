@@ -130,4 +130,64 @@ function repaired(rawArgs) {
     try { const o = JSON.parse(jsonrepair(text)); return o && typeof o === 'object' ? JSON.stringify(o) : null; } catch (_) { return null; }
 }
 
-module.exports = { makeCatcher, pairs, merge, repaired };
+// The same repair for a client that reads the model's stream itself (omp
+// through /v1): the proxy holds every line from the first tool-call chunk to
+// the end of the reply. Given those lines, returns them with the last call's
+// arguments made whole — the spilled text taken out of the reply and put into
+// the call, arguments that do not parse repaired — or null when the reply is
+// fine as it stands.
+function fixHeldSse(rawLines) {
+    const rows = rawLines.map((raw) => {
+        const line = String(raw).trimEnd();
+        if (!line.startsWith('data:')) return { raw };
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return { raw };
+        try { return { raw, obj: JSON.parse(payload) }; } catch (_) { return { raw }; }
+    });
+    const deltaOf = (r) => r.obj && r.obj.choices && r.obj.choices[0] && r.obj.choices[0].delta;
+    const calls = new Map();          // index → { id, type, name, args, first }
+    let lastIdx = null;
+    const catcher = makeCatcher();
+    const textRows = [];              // rows whose content came after a call
+    rows.forEach((r, i) => {
+        const d = deltaOf(r);
+        if (!d) return;
+        if (Array.isArray(d.tool_calls)) for (const tc of d.tool_calls) {
+            const idx = tc.index ?? 0;
+            const c = calls.get(idx) || { id: '', type: 'function', name: '', args: '', first: i };
+            if (tc.id) c.id = tc.id;
+            if (tc.type) c.type = tc.type;
+            if (tc.function && tc.function.name) c.name = tc.function.name;
+            if (tc.function && typeof tc.function.arguments === 'string') c.args += tc.function.arguments;
+            calls.set(idx, c); lastIdx = idx;
+        }
+        if (typeof d.content === 'string' && d.content && calls.size) { catcher.take(d.content); textRows.push(i); }
+    });
+    if (lastIdx === null) return null;
+    const call = calls.get(lastIdx);
+    const spill = catcher.spilled();
+    const merged = spill ? merge(call.args, spill) : null;
+    const fixedArgs = merged ? merged.arguments : repaired(call.args);
+    if (!spill && !fixedArgs) return null;
+    const out = [];
+    rows.forEach((r, i) => {
+        const d = deltaOf(r);
+        if (!d) { out.push(r.raw); return; }
+        const obj = JSON.parse(JSON.stringify(r.obj));
+        const dd = obj.choices[0].delta;
+        if (spill && textRows.includes(i)) delete dd.content;
+        if (fixedArgs && Array.isArray(dd.tool_calls)) {
+            dd.tool_calls = dd.tool_calls.filter(tc => (tc.index ?? 0) !== lastIdx);
+            if (i === call.first) dd.tool_calls.push({ index: lastIdx, id: call.id || undefined, type: call.type, function: { name: call.name, arguments: fixedArgs } });
+            if (!dd.tool_calls.length) delete dd.tool_calls;
+        }
+        // A reply that carries a call ends as a call.
+        if (obj.choices[0].finish_reason === 'stop') obj.choices[0].finish_reason = 'tool_calls';
+        const empty = !Object.keys(dd).length && !obj.choices[0].finish_reason && !obj.usage && !obj.timings;
+        if (!empty) out.push(`data: ${JSON.stringify(obj)}\n`);
+        else out.push('\n');
+    });
+    return { lines: out, name: call.name, spillChars: spill.length, added: merged ? merged.added : [], repaired: !merged && !!fixedArgs };
+}
+
+module.exports = { makeCatcher, pairs, merge, repaired, fixHeldSse };

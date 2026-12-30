@@ -476,6 +476,22 @@ function buildSearchJobs({ path, parts, ask, lines }) {
     }));
 }
 
+// The same step, tried again and again: the purposes the model gave its last
+// script runs keep naming the same thing ("Decode rotated string table",
+// "Recover final rotated strings", "Decode rotation with corrected indices").
+// Outputs need not repeat — each attempt fails in its own way — so the
+// outcome guards never see it; the wording does.
+const STEP_FILLER = new Set(['with', 'from', 'into', 'that', 'this', 'using', 'exact', 'exactly', 'again', 'after', 'before', 'then', 'only', 'correct', 'corrected', 'fixed', 'final', 'complete', 'full', 'real', 'actual', 'value', 'values', 'data', 'file', 'files', 'script', 'code', 'output', 'result', 'results', 'read', 'check', 'verify', 'inspect', 'find', 'locate', 'extract', 'recover', 'reproduce', 'compute', 'parse']);
+const stepStems = (t) => new Set((String(t || '').toLowerCase().match(/[a-z][a-z0-9]{3,}/g) || []).filter(w => !STEP_FILLER.has(w)).map(w => w.slice(0, 5)));
+function sameStepRetried(attempts, { min = 4, window = 7, share = 2 } = {}) {
+    const list = (Array.isArray(attempts) ? attempts : []).filter(a => a && a.purpose).slice(-window);
+    if (list.length < min) return null;
+    const last = stepStems(list[list.length - 1].purpose);
+    if (last.size < 2) return null;
+    const like = list.filter((a) => { let n = 0; for (const x of stepStems(a.purpose)) if (last.has(x)) n += 1; return n >= share; });
+    return like.length >= min ? { attempts: like.length, steps: like.slice(-4) } : null;
+}
+
 // The lead keeps getting the same result from one tool: a teammate with a
 // clean context takes the sub-problem and solves it another way.
 function buildFreshEyesJob({ tool, steps = [], goal = '', why = '' }) {
@@ -483,15 +499,16 @@ function buildFreshEyesJob({ tool, steps = [], goal = '', why = '' }) {
     const tried = steps.map((st, i) => `${i + 1}. ${st.purpose || `${st.tool}(${st.target || ''})`}`).join('\n');
     const last = steps[steps.length - 1] || {};
     const targets = [...new Set(steps.map(st => st.target).filter(t => t && /^\/workspace\//.test(t)))];
-    const what = clip((steps.find(st => st.purpose) || {}).purpose || `${tool} step`, 60).replace(/\.$/, '');
+    const what = clip(([...steps].reverse().find(st => st.purpose) || {}).purpose || `${tool} step`, 60).replace(/\.$/, '');
     return {
         name: `Fresh look: ${what}`,
         effort: 'low',
+        deep: true,
         task: [
             `A teammate is stuck on ONE step of a larger task and needs a second pair of eyes. Solve that step yourself, independently, with a DIFFERENT approach — do not repeat what was tried.`,
             goal ? `\nThe overall task (context only — do not do all of it): ${clip(goal, 500)}` : '',
             `\nWhat the teammate tried with ${tool}${why ? ` (${why})` : ''}:\n${tried || '(not recorded)'}`,
-            last.head ? `\nWhat every attempt returned:\n${clip(last.head, 700)}` : '',
+            last.head ? `\nWhat the last attempt returned:\n${clip(last.head, 700)}` : '',
             targets.length ? `\nFiles involved: ${targets.join(', ')}` : '',
             `\nStart by reading the real input yourself (read_file / grep_code on the files above) instead of trusting the teammate's reading of it: the usual cause is a wrong assumption about the input, the algorithm or its state between items. Test your result. The moment it works, post the key result with share_finding (important=true). Report: the result itself (exact values), the working code or method in full, and the one thing the earlier attempts got wrong.`,
         ].filter(Boolean).join('\n'),
@@ -519,6 +536,71 @@ function buildSplitTask({ ask, target, lanes, context = '', instructions = '' })
     ].join('\n');
 }
 
+// ── A report written by the team ────────────────────────────────────────────
+// The parts of a template report, in order, cut into n runs of about the same
+// size (at least two parts each): one run per agent.
+function splitParts(parts, n) {
+    const list = (Array.isArray(parts) ? parts : []).filter(p => p && p.id);
+    if (!list.length) return [];
+    const k = Math.max(1, Math.min(n | 0, Math.floor(list.length / 2) || 1));
+    const size = (p) => Math.max(400, p.chars || 1000);
+    const total = list.reduce((a, p) => a + size(p), 0);
+    const out = [];
+    let cur = [], acc = 0;
+    list.forEach((p, i) => {
+        cur.push(p); acc += size(p);
+        const left = list.length - i - 1;
+        const open = k - out.length - 1;              // runs still to start after this one
+        if (open > 0 && cur.length >= 2 && (acc >= (total / k) * (out.length + 1) || left <= open * 2)) { out.push(cur); cur = []; }
+    });
+    if (cur.length) out.push(cur);
+    return out;
+}
+// What one agent is told: its parts, how to fill them, and the findings that
+// are the ONLY source for what it writes.
+function buildFillJob({ title = '', ids = [], labels = {}, findings = '', teamReports = '', agents = 1 }) {
+    return [
+        `[REPORT JOB — you write ${ids.length} part${ids.length === 1 ? '' : 's'} of one report from the user's HTML template${agents > 1 ? '; teammates write the other parts at the same time' : ''}.]`,
+        `Report: ${title || 'the report'}`,
+        `YOUR PARTS: ${ids.map(id => (labels[id] && labels[id] !== id ? `${id} (${labels[id]})` : id)).join(', ')}`,
+        '',
+        'HOW',
+        '1. Call fill_template with no arguments: it returns the template HTML of your parts under "next" (a few at a time).',
+        '2. Send them back filled, several in one call: fill_template with parts = {"<id>": "<html>", …}. Replace every {{placeholder}} and every sample value with what the FINDINGS below say; repeat or delete sample rows to fit the real data; set the numbers the markup carries (data-count, --score, --w …). Keep every element, class, id, heading and table column exactly as it is. Text taken from files is HTML-escaped (&lt; &gt; &amp;).',
+        '3. A part that comes back under "rejected": put right exactly the points listed (edits: [{part, find, replace}] for a small slip, else send the part again), nothing else.',
+        '4. Use ONLY the findings below. What they do not cover is written as "Not observed" or "Not performed" — never an invented value, date, hash, name or address.',
+        '5. When every one of your parts is accepted, reply with one short line per part saying what you put in it. Nothing else.',
+        '',
+        'FINDINGS (everything the report rests on):',
+        String(findings || '').trim(),
+        ...(teamReports ? ['', teamReports] : []),
+    ].join('\n');
+}
+
+// Model prompt: strands of ONE task that agents can start on at once, beside
+// the lead (Swarm profile; the lookup planner had nothing to hand out).
+function buildTeamTask({ ask, lanes, material = [], context = '', instructions = '' }) {
+    return [
+        `A lead is about to work on the request below and does the MAIN LINE itself: opening, reading and analysing the material, and writing the answer. Up to ${lanes} agents can do SIDE WORK at the same time, starting right now. Name that side work, if there is any.`,
+        'You have NO tools in this step and must not answer the request.',
+        ...(context ? ['', 'CONVERSATION SO FAR (context only):', String(context).slice(0, 1200)] : []),
+        ...(String(instructions || '').trim() ? ['', 'THE USER\'S STANDING INSTRUCTIONS — they say what kind of work this is and which steps it has; side work is one of THOSE steps:', String(instructions).trim().slice(0, 3000)] : []),
+        '', 'THE REQUEST:', String(ask || '').slice(0, 2500),
+        ...(material.length ? ['', 'MATERIAL ON HAND (paths on the server):', ...material.slice(0, 24).map(m => `- ${m}`)] : []),
+        '',
+        'Rules:',
+        '- Side work is a step the lead would otherwise have to do AFTER its own analysis and that does not depend on it: finding out what OUTSIDE sources say about the material (its file hash, names, addresses, products or versions it carries, known reports about it), or working through a clearly SEPARATE part of large material (one of several files, archives or pages).',
+        '- Never the main line: no job that opens and analyses the same material the lead analyses, none that repeats the request in other words, none that re-checks another job, none that writes the report or the answer.',
+        '- Only work an agent can really do on the server with tools (read and unpack files under /workspace, run scripts, search and read the web). It cannot run or install the material on a real machine or watch it execute.',
+        '- Each job line stands alone: copy into it the exact path, address or value it works on, and anything needed to open it (a password the user gave).',
+        `- At most ${lanes} jobs. Most requests about one small file, project or page have NO side work — then give none; a made-up job only slows the lead down.`,
+        'Reply with ONLY this section:',
+        'LEGWORK',
+        '- <short name>: <what to work on, how, and what to report>',
+        'or exactly: LEGWORK\n- none',
+    ].join('\n');
+}
+
 const bare = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 // Does `ref` (a name or id a model wrote) mean this job?
 const sameName = (ref, job) => !!job && (bare(ref) === bare(job.name) || bare(ref) === bare(job.id));
@@ -541,5 +623,5 @@ module.exports = {
     sameName, findTeammate,
     createBoard, cacheKey, cacheKind, isMutating, targetOf, summarizeResult, stableStringify,
     renderForAgent, renderForLead, renderGoals, wantsSplit, fileShards, buildShardJobs, buildSplitTask,
-    wantsSearch, searchParts, numberedPart, buildSearchJobs, buildFreshEyesJob,
+    wantsSearch, searchParts, numberedPart, buildSearchJobs, buildFreshEyesJob, buildTeamTask, sameStepRetried, splitParts, buildFillJob,
 };

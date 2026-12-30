@@ -321,4 +321,32 @@ function applyContextHandoff(messages, plan, notes, { writer = 'a teammate agent
     return { messages: [...list.slice(0, first), note, ...list.slice(end)], droppedChars: dropped, noteChars: note.content.length, rounds: plan.rounds };
 }
 
-module.exports = { HANDOFF_PROMPT, planContextHandoff, applyContextHandoff, cutBigResult, condenseOldBigResults, BIG_READ_TOOLS, focusExcerpt, condenseWebResult, condenseOldWebResults, terms, WEB_NAMES };
+// What the agents reported, kept in full beside the working notes. A report
+// is the distilled result of a whole job; in the transcript the notes are
+// written from it was one "note the agent received", cut to 600 characters,
+// and the lead then asked its teammates for reports it had already been given.
+const REPORTS_HEAD = 'REPORTS FROM YOUR AGENTS (kept in full — they are finished; do not ask for them again):';
+function teamReportsBlock(reports, { perReport = 3500, total = 14000 } = {}) {
+    const list = (Array.isArray(reports) ? reports : []).filter(r => r && String(r.answer || '').trim());
+    if (!list.length) return '';
+    const each = Math.max(600, Math.min(perReport, Math.floor(total / list.length)));
+    const clip = (t) => { const x = String(t).trim(); return x.length > each ? `${x.slice(0, Math.round(each * 0.8))}\n[…]\n${x.slice(-Math.round(each * 0.2))}` : x; };
+    return `${REPORTS_HEAD}\n\n${list.map(r => `### ${r.name}\n${clip(r.answer)}`).join('\n\n')}`;
+}
+// Puts the block on the newest hand-off note and takes it off older ones.
+function attachTeamReports(messages, reports, opts) {
+    const block = teamReportsBlock(reports, opts);
+    if (!block || !Array.isArray(messages)) return messages;
+    const isNote = (m) => m && m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('[CONTEXT HAND-OFF');
+    let last = -1;
+    messages.forEach((m, i) => { if (isNote(m)) last = i; });
+    if (last < 0) return messages;
+    return messages.map((m, i) => {
+        if (!isNote(m)) return m;
+        const at = m.content.indexOf(`\n\n${REPORTS_HEAD}`);
+        const base = at >= 0 ? m.content.slice(0, at) : m.content;
+        return i === last ? { ...m, content: `${base}\n\n${block}` } : (at >= 0 ? { ...m, content: base } : m);
+    });
+}
+
+module.exports = { teamReportsBlock, attachTeamReports, HANDOFF_PROMPT, planContextHandoff, applyContextHandoff, cutBigResult, condenseOldBigResults, BIG_READ_TOOLS, focusExcerpt, condenseWebResult, condenseOldWebResults, terms, WEB_NAMES };

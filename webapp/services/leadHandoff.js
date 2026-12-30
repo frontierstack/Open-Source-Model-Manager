@@ -902,6 +902,18 @@ function buildLegworkTask({ userText, leadModel, context = '', hostNote = '', in
     ].join('\n');
 }
 
+// A quick question in one or two parts: nothing that asks for a table, a list
+// of many things, a comparison or depth. Two agents on such a question took
+// 58 s to bring what one model looked up itself in 34 s (each agent reads its
+// own instructions and tools first), so the answering model does it alone.
+const HEAVY_LOOKUP_RE = /\b(?:table|spreadsheet|chart|list (?:of|all|every|the)|compare|comparison|versus|vs\.?|all (?:the|of)|every|each of|deep|thorough|comprehensive|detailed|in[- ]depth|analy[sz]e|analysis|research|report|reviews?|prices?|pricing|ratings?|rank(?:ing|ed)?|pros and cons|options|alternatives|best|top|step[- ]by[- ]step|\d+\s*\+)\b/i;
+function isLightLookup(text) {
+    const ask = cleanAsk(String(text || '')).trim();
+    if (!ask || ask.length > 260) return false;
+    if (HEAVY_LOOKUP_RE.test(ask)) return false;
+    return wantedCount(ask) < 3;
+}
+
 // How many items a request asks for ("the three most popular", "top 5").
 const COUNT_WORDS = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
 function wantedCount(text) {
@@ -1194,12 +1206,27 @@ const JOB_RULE = 'A job is work done with web lookups, reading files or running 
 // cut a plan off at its first numbered step ("2. Research the firmware…")
 // and at any line starting with a capitalised word.
 const SECTION_HEADS = 'TASK|WHAT I FOUND|PLAN|LEGWORK|OPEN QUESTIONS?';
+// A heading whose first letters came out twice ("LEGLEGWORK", "LEGLEG",
+// "PLPLAN"): some engines repeat the opening piece of a reply. Read as the
+// heading it was meant to be — seen live, a plan of three jobs under
+// "LEGLEGWORK" counted as "no jobs proposed" and the lead worked alone.
+const STUTTER_HEADS = ['LEGWORK', 'PLAN', 'TASK'].map((w) => {
+    const pre = []; for (let i = 2; i < w.length; i++) pre.push(w.slice(0, i));
+    pre.sort((x, y) => y.length - x.length);
+    return [w, new RegExp(`^([ \\t]*(?:\\d+[.)][ \\t]*)?)(?:${pre.join('|')})+(?:${w})?(?=[ \\t]*(?:[—–:-]|$))`, 'gm')];
+});
+function unstutterHeadings(text) {
+    let out = String(text || '');
+    for (const [w, re] of STUTTER_HEADS) out = out.replace(re, `$1${w}`);
+    return out;
+}
+
 function briefSection(brief, name) {
-    const text = String(brief || '')
+    const text = unstutterHeadings(String(brief || '')
         .replace(/\*\*/g, '')
         .replace(/__/g, '')
         .replace(/`/g, '')
-        .replace(/^\s{0,3}#{1,6}\s*/gm, '');
+        .replace(/^\s{0,3}#{1,6}\s*/gm, ''));
     const titled = name.charAt(0) + name.slice(1).toLowerCase();
     // A heading at the start of a line (either case), or run into a one-line
     // brief mid-line (upper case followed by a colon or dash).
@@ -1276,7 +1303,11 @@ function parseLegwork(brief, max = 3) {
     // heading silently produced zero jobs). The heading may carry the first job
     // on ITS OWN line ("LEGWORK — - name: brief"), and a one-line brief may run
     // every section together; split on " - " job starts.
-    const section = briefSection(brief, 'LEGWORK');
+    let section = briefSection(brief, 'LEGWORK');
+    // No heading at all, only the list that was asked for ("- name: what to do").
+    if (section == null && /^\s*[-*•]\s+\S/m.test(String(brief || '')) && !new RegExp(`^[ \\t]*(?:${SECTION_HEADS})\\b`, 'm').test(String(brief || ''))) {
+        section = String(brief).split('\n').filter(l => /^\s*[-*•]\s+\S/.test(l)).join('\n');
+    }
     if (section == null) return [];
     const body = section
         .replace(/\s+-\s+(?=[^\n]{1,60}?\s*[:—–-]\s+)/g, '\n- ');
@@ -1609,6 +1640,7 @@ function buildJobPartnerLine({ partnerModel, maxJobs }) {
 }
 
 module.exports = {
+    isLightLookup,
     stripSystemNotes,
     isSingleLookup,
     parseFoundLine,

@@ -381,6 +381,7 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
     const TX = require('./templateExact');
     const FILL_REJECTS = Math.max(0, parseInt(process.env.TEMPLATE_FILL_REJECTS || '2', 10));
     const FILL_NEXT_CHARS = Math.max(2000, parseInt(process.env.TEMPLATE_FILL_NEXT_CHARS || '9000', 10) || 9000);
+    const FILL_TEAM_MIN_PARTS = Math.max(2, parseInt(process.env.TEMPLATE_FILL_TEAM_MIN_PARTS || '6', 10) || 6);
     const splitOf = (T) => (T.split || (T.split = TX.splitTemplate(T.html)));
     const hashOf = (T) => (T.hash || (T.hash = crypto.createHash('sha1').update(T.html).digest('hex').slice(0, 12)));
     const fillFile = (root, base) => path.join(root, REPORT_DIR, `${base}.fill.json`);
@@ -473,7 +474,8 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
         name: 'fill_template',
         build(ctx) {
             if (!ctx || !ctx._promptTemplate || ctx._promptTemplate.mode !== 'parts') return null;
-            if ((ctx.delegateDepth || 0) > 0) return null;
+            // Agents only when the lead handed them parts of the report.
+            if ((ctx.delegateDepth || 0) > 0 && !ctx._fillAssign) return null;
             return {
                 type: 'function',
                 function: {
@@ -484,6 +486,7 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
                         type: 'object',
                         properties: {
                             parts: { type: 'object', description: 'Filled parts: {"partId": "<the part\'s HTML, filled in>"}. Several per call is fine.' },
+                            ...(ctx._fillAssign || typeof ctx._startFillTeam !== 'function' ? {} : { findings: { type: 'string', description: 'Everything the report rests on, in plain text: each fact with its exact value, hashes, addresses, names, the timeline, what was not done. Given once, free agents write the parts side by side from it.' } }),
                             omit: { type: 'array', items: { type: 'string' }, description: 'Ids of sections that truly do not apply to this report.' },
                             fields: { type: 'object', description: 'Values for blanks outside the parts (named in the result as fieldsNeeded).' },
                             edits: { type: 'array', items: { type: 'object' }, description: 'Small corrections to parts already sent: [{find, replace}].' },
@@ -522,17 +525,24 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
             // `new` starts another report once one is finished. While one is
             // still being filled it would throw the accepted parts away, so
             // the report in progress is kept and the result says so.
-            const filling = all.find(s => !s.delivered && Object.values(s.parts || {}).some(v => v && v.ok));
-            const keptInstead = !!(args.new && filling);
-            let state = (keptInstead && filling) || (want && all.find(s => s.base === want)) || (!args.new && all.find(s => !s.delivered)) || (!args.new && acting && all[0]) || null;
+            const assign = (ctx && ctx._fillAssign) || null;                // an agent writing some of the parts
+            const mine = assign ? new Set(assign.ids || []) : null;
+            // (Only the report this reply is already filling: in a later turn
+            // `new` means a new report, as it says.)
+            const filling = ctx._fillBase ? all.find(s => s.base === ctx._fillBase && !s.delivered && Object.values(s.parts || {}).some(v => v && v.ok)) : null;
+            const keptInstead = !!(args.new && filling && !assign);
+            let state = assign ? (all.find(s => s.base === assign.base) || null)
+                : (keptInstead && filling) || (want && all.find(s => s.base === want)) || (!args.new && all.find(s => !s.delivered)) || (!args.new && acting && all[0]) || null;
+            if (assign && !state) return { success: false, error: `the report "${assign.base}" is not there any more — reply that your parts could not be written` };
             if (!state) {
-                let base = RB.fileBase(args.filename, plainText(args.title) || split.title || T.name || 'report');
+                // (A title with a slash in it — "… 149.245.192.134/777" — is not a path.)
+                let base = RB.fileBase(args.filename, plainText(args.title).replace(/[\\/]+/g, ' ') || split.title || T.name || 'report');
                 for (let n = 2; all.some(s => s.base === base); n++) base = `${base.replace(/-\d+$/, '')}-${n}`;
                 state = { base, hash, template: T.name || '', title: '', parts: {}, omitted: [], fields: {}, formats: [], delivered: false, total: split.parts.length, at: new Date().toISOString() };
             }
             ctx._fillBase = state.base;
-            if (args.title) state.title = plainText(args.title);
-            if (fields) state.fields = { ...state.fields, ...fields };
+            if (args.title && !assign) state.title = plainText(args.title);
+            if (fields && !assign) state.fields = { ...state.fields, ...fields };
             const byId = new Map(split.parts.map(p => [p.id, p]));
             for (const k of Object.keys(state.parts)) if (!byId.has(k)) delete state.parts[k];
             state.omitted = state.omitted.filter(id => byId.has(id));
@@ -542,12 +552,14 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
             for (const id of omit) {
                 const p = resolvePart(split, id, '');
                 if (!p) { problems.push(`"${id}" is not a part of the template`); continue; }
+                if (mine && !mine.has(p.id)) { problems.push(`"${p.id}" is a teammate's part — leave it`); continue; }
                 if (!p.section) { problems.push(`"${p.id}" frames the page and cannot be left out`); continue; }
                 if (!state.omitted.includes(p.id)) { state.omitted.push(p.id); delete state.parts[p.id]; changed = true; }
             }
             for (const s of sent) {
                 const p = resolvePart(split, s.id, s.html);
-                if (!p) { problems.push(`"${s.id || s.html.trim().slice(0, 40)}" matches no part of the template — the part ids are: ${split.parts.map(x => x.id).join(', ')}`); continue; }
+                if (!p) { problems.push(`"${s.id || s.html.trim().slice(0, 40)}" matches no part of the template — the part ids are: ${(mine ? [...mine] : split.parts.map(x => x.id)).join(', ')}`); continue; }
+                if (mine && !mine.has(p.id)) { problems.push(`"${p.id}" is a teammate's part — write only yours: ${[...mine].join(', ')}`); continue; }
                 const prev = state.parts[p.id] || { attempts: 0 };
                 const r = TX.checkPart(split, p, s.html);
                 const tries = (prev.attempts || 0) + 1;
@@ -607,14 +619,65 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
                 ...(problems.length ? { problems } : {}),
                 ...(notApplied.length ? { editsNotApplied: notApplied } : {}),
             };
-            if (!remaining.length && (changed || !state.delivered)) {
+            const doneCountAll = split.parts.length - remaining.length;
+            if (assign) {
+                // An agent: only its own parts, and the lead delivers.
+                const open = remaining.filter(id => mine.has(id));
+                if (!open.length) {
+                    return { success: true, ...head, progress: `all ${mine.size} of your parts are in (${doneCountAll} of ${split.parts.length} of the report)`, note: 'Every part you were given is accepted. Reply now with one short line per part saying what you put in it — nothing else. The lead delivers the report.' };
+                }
+            } else if (!remaining.length && (changed || !state.delivered)) {
                 const out = await deliverFill(state, split, ctx, formats);
                 return { ...head, ...out };
+            }
+            // The team: free agents write the parts side by side from the
+            // lead's findings (a report of 19 parts took one model ~5 minutes
+            // of typing with a second copy idle beside it).
+            const team = ctx._fillTeam || null;
+            const teamBusy = !!(team && typeof team.running === 'function' && team.running());
+            const teamCan = !assign && !team && typeof ctx._startFillTeam === 'function' && remaining.length >= FILL_TEAM_MIN_PARTS;
+            const findings = typeof args.findings === 'string' ? args.findings.trim() : '';
+            if (teamCan && findings) {
+                if (findings.length < 400) {
+                    return { success: false, ...head, error: 'findings is too short to write a report from. Give everything it rests on: each fact with its exact value (hashes, sizes, names, addresses, paths), what each file does, the timeline, the indicators, what was not done and why. The agents see ONLY that text.' };
+                }
+                state.findings = findings.slice(0, 30000);
+                await write(fillFile(root, state.base), JSON.stringify(state));
+                let started = null;
+                try {
+                    started = await ctx._startFillTeam({
+                        base: state.base, title: state.title || split.title || state.base, findings: state.findings,
+                        parts: split.parts.filter(p => remaining.includes(p.id)).map(p => ({ id: p.id, label: p.label, chars: p.chars })),
+                    });
+                } catch (e) { log(`[fill_template] team not started: ${e.message}`); }
+                if (started && Array.isArray(started.agents) && started.agents.length) {
+                    ctx._fillTeam = started;
+                    return {
+                        success: true, ...head, teamFill: true,
+                        progress: `${doneCountAll} of ${split.parts.length} parts done`,
+                        agents: started.agents.map(a => ({ name: a.name, parts: a.parts })),
+                        note: `${started.agents.length} agent${started.agents.length === 1 ? ' is' : 's are'} writing the report's parts now, from your findings. Do NOT write parts yourself. Call await_assistant now and wait for them; then call fill_template with no arguments: it delivers the report, or shows the few parts that still need you.`,
+                    };
+                }
+            }
+            // The lead is asked for the findings before anything else: twice
+            // (the first time a model asked to see the parts instead, and then
+            // wrote all nineteen alone), after that the parts are its own.
+            if (teamCan && !findings && !sent.length && !edits.length && (ctx._fillTeamOffered || 0) < 2 && (typeof ctx._startFillTeam.available !== 'function' || ctx._startFillTeam.available())) {
+                ctx._fillTeamOffered = (ctx._fillTeamOffered || 0) + 1;
+                const titles = split.parts.filter(p => remaining.includes(p.id) && p.section).map(p => p.label).filter(Boolean);
+                return {
+                    success: true, ...head, teamAvailable: true, waitingFor: 'findings',
+                    progress: `${doneCountAll} of ${split.parts.length} parts done`,
+                    ...(ctx._fillTeamOffered === 1 ? { parts: split.parts.filter(p => remaining.includes(p.id)).map(p => (p.label && p.label !== p.id ? `${p.id} (${p.label})` : p.id)) } : {}),
+                    note: `${ctx._fillTeamOffered === 1 ? 'NEXT STEP' : 'NOT STARTED YET — the template\'s markup is not handed to you; your agents get it'}: call fill_template with \`findings\` (and \`title\`). Free agents then write all the parts side by side, which is much faster than writing them yourself. \`findings\` is plain text with everything the report rests on — the agents see ONLY that text, so leave nothing out: each fact with its exact value (hashes, sizes, names, addresses, paths, dates), what each file does and how, the indicators, the timeline, what was not done and why.${titles.length ? ` It has to cover these sections: ${titles.join('; ')}.` : ''}`,
+                };
             }
             // Hand out the next parts to fill: asked-for ones first.
             const next = {};
             let budget = FILL_NEXT_CHARS;
-            const queue = [...show.map(id => resolvePart(split, id, '')).filter(Boolean), ...split.parts.filter(p => remaining.includes(p.id) && !(state.parts[p.id] && state.parts[p.id].attempts) && !(ctx._fillShown && ctx._fillShown.has(`${state.base}:${p.id}`)))];
+            const theirs = teamBusy ? new Set(team.ids || []) : null;      // parts agents are writing right now
+            const queue = [...show.map(id => resolvePart(split, id, '')).filter(p => p && (!mine || mine.has(p.id))), ...split.parts.filter(p => remaining.includes(p.id) && (!mine || mine.has(p.id)) && !(theirs && theirs.has(p.id)) && !(state.parts[p.id] && state.parts[p.id].attempts) && !(ctx._fillShown && ctx._fillShown.has(`${state.base}:${p.id}`)))];
             // A part's markup is handed out once per reply (it stays in the
             // conversation); `show` asks for it again.
             if (!ctx._fillShown) ctx._fillShown = new Set();
@@ -624,7 +687,8 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
                 next[p.id] = p.html; budget -= p.chars;
                 ctx._fillShown.add(`${state.base}:${p.id}`);
             }
-            const unseen = remaining.filter(id => !next[id] && !(state.parts[id] && state.parts[id].attempts) && !ctx._fillShown.has(`${state.base}:${id}`));
+            const scope = (id) => (!mine || mine.has(id)) && !(theirs && theirs.has(id));
+            const unseen = remaining.filter(id => scope(id) && !next[id] && !(state.parts[id] && state.parts[id].attempts) && !ctx._fillShown.has(`${state.base}:${id}`));
             const doneCount = split.parts.length - remaining.length;
             const fieldsNeeded = split.glueFields.filter(f => !/title|heading|date|yyyy|generated|today/i.test(f) && !(f in (state.fields || {})));
             const lines = [];
@@ -632,7 +696,9 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
             if (Object.keys(next).length) lines.push(`${doneCount ? 'Next' : 'Start here'}: "next" holds the template's HTML for ${Object.keys(next).join(', ')}. Send ${Object.keys(next).length > 1 ? 'them' : 'it'} back in ONE fill_template call (parts) with every {{placeholder}} and every sample value replaced by what you actually found, sample rows repeated or deleted to fit the real data, numbers set where the markup carries them (data-count, --score, --w …) — and every element, class, id, heading and table column kept exactly as it is. Text taken from files or samples is HTML-escaped (&lt; &gt; &amp;).`);
             if (!doneCount && !sent.length) lines.push('A section that truly does not apply to this case goes in `omit`; otherwise keep every block and say "None observed" inside it.');
             if (fieldsNeeded.length) lines.push(`Also pass fields: {${fieldsNeeded.map(f => `"${f}": …`).join(', ')}}.`);
-            const haveNotSent = remaining.filter(id => !next[id] && !rejected[id] && ctx._fillShown.has(`${state.base}:${id}`));
+            const haveNotSent = remaining.filter(id => scope(id) && !next[id] && !rejected[id] && ctx._fillShown.has(`${state.base}:${id}`));
+            if (theirs) lines.push(`Your agents are still writing: ${remaining.filter(id => theirs.has(id)).join(', ')}. Do not write those — call await_assistant and wait for them.`);
+            if (mine) lines.push(`Your parts still open: ${remaining.filter(id => mine.has(id)).join(', ')}.`);
             if (haveNotSent.length) lines.push(`Still to send (you already have their HTML above): ${haveNotSent.join(', ')}.`);
             if (unseen.length && !Object.keys(next).length) lines.push(`Not handed out yet: ${unseen.join(', ')} — call fill_template again (or show) for their HTML.`);
             if (keptInstead) lines.push(`"new" was not applied: the report "${state.base}" is still being filled and its accepted parts are kept. Go on with the remaining parts.`);
@@ -646,9 +712,9 @@ function createReportTools({ ensureWorkspace, runSkill, playwright = null, log =
                 success: !nothingIn && !(problems.length && !sent.length && !edits.length),
                 ...head,
                 progress: `${doneCount} of ${split.parts.length} parts done`,
-                remaining,
+                remaining: mine ? remaining.filter(id => mine.has(id)) : remaining,
                 ...(Object.keys(next).length ? { next } : {}),
-                ...(fieldsNeeded.length ? { fieldsNeeded } : {}),
+                ...(fieldsNeeded.length && !mine ? { fieldsNeeded } : {}),
                 note: lines.join(' '),
             };
         },
