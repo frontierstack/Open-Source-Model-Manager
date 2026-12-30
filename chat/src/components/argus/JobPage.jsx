@@ -6,7 +6,7 @@ import ArtifactList from '../chat/ArtifactList';
 import { StatusIcon, Status, Tag } from './bits';
 import { ApprovalCard, Head, useUI } from './parts';
 import {
-    STATUS_LABEL, addStep, dropStep, endJob, holdStep, loadJob, moveToChat, pauseJob, resumeJob, retryJob, setPersist, skipStep,
+    STATUS_LABEL, addStep, dropStep, endJob, holdStep, loadJob, moveToChat, pauseJob, replyJob, resumeJob, retryJob, setPersist, skipStep,
     span, useArgus, when,
 } from '../../utils/argus';
 
@@ -128,6 +128,41 @@ function AddStep({ jobId }) {
     );
 }
 
+/**
+ * A blocked task usually says what it is missing ("send the site addresses").
+ * This is where that is given: it stays with the task, and the step runs again.
+ */
+function ReplyBox({ job }) {
+    const ui = useUI();
+    const [text, setText] = useState('');
+    const [keep, setKeep] = useState(true);
+    const [busy, setBusy] = useState(false);
+    const onSchedule = !!job.scheduleOn;
+    const submit = (e) => {
+        e.preventDefault();
+        const t = text.trim();
+        if (!t || busy) return;
+        setBusy(true);
+        ui.run(replyJob(job.id, t, onSchedule && keep).then(() => setText('')), 'Sent. Argus is trying the step again.').finally(() => setBusy(false));
+    };
+    return (
+        <form className="ag-form ag-answer" onSubmit={submit}>
+            <label htmlFor="ag-answer">Give Argus what it needs</label>
+            <textarea id="ag-answer" className="ag-input" rows={3} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)}
+                placeholder="The addresses, the name, the choice it asked for…" />
+            <div className="ag-row">
+                <button type="submit" className={`ag-btn${text.trim() ? '' : ' is-alt'}`} disabled={busy || !text.trim()}>{busy ? 'Sending' : 'Send and retry'}</button>
+                {onSchedule && (
+                    <button type="button" className="ag-opt is-switch" aria-pressed={keep} onClick={() => setKeep(v => !v)}
+                        title="Adds your answer to the schedule's details, so the next runs have it">
+                        <Repeat strokeWidth={2} /><span>Also for the next runs</span><i aria-hidden="true" />
+                    </button>
+                )}
+            </div>
+        </form>
+    );
+}
+
 export default function JobPage({ snap, jobId }) {
     const ui = useUI();
     const held = useArgus(s => s.full[jobId]);
@@ -224,6 +259,7 @@ export default function JobPage({ snap, jobId }) {
             {job.status === 'stuck' && (
                 <section className="ag-card ag-banner is-bad">
                     <div><h2>{outOfRounds ? 'Not finished yet' : 'Blocked'}</h2><p>{job.stuck || 'This step could not be finished.'}</p></div>
+                    {!outOfRounds && <ReplyBox job={job} />}
                     <div className="ag-row">
                         <button type="button" className="ag-btn" onClick={() => ui.run(retryJob(job.id), outOfRounds ? 'Argus keeps going.' : 'Trying the step again.')}>{outOfRounds ? 'Keep going' : 'Retry step'}</button>
                         <button type="button" className="ag-btn is-alt" onClick={() => ui.run(skipStep(job.id), outOfRounds ? 'Accepted as it is.' : 'Step skipped.')}>{outOfRounds ? 'Accept as it is' : 'Skip step'}</button>
@@ -275,6 +311,20 @@ export default function JobPage({ snap, jobId }) {
                         <section className="ag-card">
                             <h2>What you asked</h2>
                             <p className="ag-goal">{job.goal}</p>
+                        </section>
+                    )}
+                    {(job.brief || (Array.isArray(job.replies) && job.replies.length > 0)) && (
+                        <section className="ag-card">
+                            <h2>Details</h2>
+                            {job.brief ? <p className="ag-goal">{job.brief}</p> : null}
+                            {Array.isArray(job.replies) && job.replies.length > 0 && (
+                                <ul className="ag-mini ag-answers">
+                                    {job.replies.map((r, i) => <li key={i}><time>{when(r.ts)}</time><span>You added: {r.t}</span></li>)}
+                                </ul>
+                            )}
+                            {job.scheduleOn && src.type === 'schedule' && (
+                                <button type="button" className="ag-sw" onClick={() => ui.go('schedules')}>Change them in Schedules</button>
+                            )}
                         </section>
                     )}
                     <button type="button" className="ag-btn is-alt" onClick={() => { ui.draft(`How is “${job.short || job.title}” going?`); ui.go('tasks'); }}>Ask about this task</button>

@@ -528,3 +528,31 @@ select.ag-input { appearance: auto; padding-right: 8px; }
     .ag-box-row, .ag-job, .ag-done, .ag-starters button, .ag-opt, .ag-opt.is-switch i, .ag-opt.is-switch i::after { transition: none; }
     .ag-tog::after, .ag-tog::before, .ag-n, .ag-seg button, .ag-sw svg { transition: none; }
 }
+
+/* ---- A schedule's task, details and design template ---- */
+.ag-sch-tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 5px 0 3px; }
+.ag-sch-what { display: grid; gap: 1px; min-width: 0; }
+.ag-sch-edit { grid-column: 1 / -1; margin-top: 4px; padding: 16px; border-radius: 12px; background: var(--ag-raise); }
+.ag-sch-edit > div > label, .ag-answer > label { display: block; margin-bottom: 6px; font-size: var(--fsm); font-weight: 500; color: var(--ag-ink2); }
+.ag-app textarea.ag-sch-details { min-height: 220px; max-height: 60vh; font-size: var(--fsm); line-height: 1.5; white-space: pre-wrap; }
+.ag-sch-hint { margin-top: 6px; }
+.ag-tpl { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border: 1px solid var(--ag-line); border-radius: 10px; background: var(--ag-paper); }
+.ag-tpl > svg { flex: none; width: 20px; height: 20px; color: var(--ag-ink2); }
+.ag-tpl-name { display: grid; flex: 1 1 auto; min-width: 0; }
+.ag-tpl-name b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-ic[aria-expanded="true"] { background: var(--ag-mist); color: var(--ag-ink) !important; }
+
+/* ---- Answering a blocked task ---- */
+.ag-banner .ag-answer { width: 100%; gap: 8px; }
+.ag-answer > .ag-row { margin-top: 2px; }
+.ag-answer .ag-opt { margin-left: auto; }
+.ag-answers { margin-top: 10px; }
+.ag-card > .ag-goal + .ag-sw, .ag-card > .ag-answers + .ag-sw { margin-top: 12px; }
+
+@screen phone {
+    .ag-sch-edit { padding: 12px; }
+    .ag-app textarea.ag-sch-details { font-size: 16px; min-height: 180px; }
+    .ag-answer .ag-opt { margin-left: 0; }
+    .ag-tpl { flex-wrap: wrap; }
+    .ag-tpl-name { flex-basis: calc(100% - 34px); }
+}

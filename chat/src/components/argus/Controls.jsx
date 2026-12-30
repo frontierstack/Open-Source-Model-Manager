@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
-import { FolderOpen, Globe, MessageSquare, MessagesSquare, Play, Plug, Send, Trash2 } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Download, FileCode2, FolderOpen, Globe, MessageSquare, MessagesSquare, Pencil, Play, Plug, Send, Trash2, Upload, X } from 'lucide-react';
 import { Tag } from './bits';
 import { Empty, Head, Seg, Toggle, useUI } from './parts';
 import {
-    T12, addSchedule, deleteSchedule, everyLabel, runSchedule, setAccess, setRule, testAccess, updateSchedule, when,
+    T12, addSchedule, deleteSchedule, everyLabel, loadTemplate, runSchedule, saveSchedule, setAccess, setRule, testAccess, updateSchedule, when,
 } from '../../utils/argus';
 
 // ---- Schedules ---------------------------------------------------------------
@@ -11,8 +11,102 @@ import {
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const REPEATS = [[0, 'Once a day'], [15, 'Every 15 min'], [30, 'Every 30 min'], [60, 'Every hour'], [120, 'Every 2 hours'], [360, 'Every 6 hours'], [720, 'Every 12 hours']];
 
+const kb = (chars) => (chars >= 1024 ? `${Math.round(chars / 102.4) / 10} KB` : `${chars} characters`);
+const DETAILS_MAX = 12000;
+
+/**
+ * What a schedule is about: the task in one line, the details every step is
+ * given (where to look, what to write), and the design its result keeps.
+ */
+function ScheduleEdit({ s, onClose }) {
+    const ui = useUI();
+    const [text, setText] = useState(s.text || '');
+    const [details, setDetails] = useState(s.details || '');
+    // undefined = as it is; null = take it away; {name, code} = a new one
+    const [tpl, setTpl] = useState(undefined);
+    const [name, setName] = useState((s.output && s.output.name) || '');
+    const [busy, setBusy] = useState(false);
+    const pick = useRef(null);
+    const shown = tpl === undefined ? s.template : tpl ? { name: tpl.name, chars: tpl.code.length } : null;
+    const dirty = text.trim() !== (s.text || '') || details.trim() !== (s.details || '') || tpl !== undefined || name.trim() !== ((s.output && s.output.name) || '');
+
+    const choose = (e) => {
+        const f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (!f) return;
+        if (f.size > 600 * 1024) { ui.say('That file is larger than 600 KB. A design template is one HTML page.', 'error'); return; }
+        f.text().then((code) => setTpl({ name: f.name, code })).catch(() => ui.say('That file could not be read.', 'error'));
+    };
+    const download = () => {
+        const save = (t) => {
+            const url = URL.createObjectURL(new Blob([t.code], { type: 'text/html' }));
+            const a = document.createElement('a');
+            a.href = url; a.download = t.name || 'template.html';
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 2000);
+        };
+        if (tpl) save(tpl); else ui.run(loadTemplate(s.id).then(save));
+    };
+    const submit = (e) => {
+        e.preventDefault();
+        if (busy || !text.trim()) return;
+        setBusy(true);
+        const body = { text: text.trim(), details: details.trim() };
+        if (tpl !== undefined) body.template = tpl;
+        if (shown) body.output = name.trim() ? { name: name.trim(), formats: (s.output && s.output.formats) || ['pdf'] } : null;
+        ui.run(saveSchedule(s.id, body).then(onClose), 'Schedule saved.').finally(() => setBusy(false));
+    };
+    return (
+        <form className="ag-form ag-sch-edit" onSubmit={submit}>
+            <div>
+                <label htmlFor={`ag-et-${s.id}`}>Task</label>
+                <input id={`ag-et-${s.id}`} className="ag-input" type="text" value={text} maxLength={400} onChange={(e) => setText(e.target.value)} />
+            </div>
+            <div>
+                <label htmlFor={`ag-ed-${s.id}`}>Details</label>
+                <textarea id={`ag-ed-${s.id}`} className="ag-input ag-sch-details" rows={10} value={details} maxLength={DETAILS_MAX}
+                    onChange={(e) => setDetails(e.target.value)}
+                    placeholder={'Where to look, what to write, how the result should look. Every step of the task is given these details.\n\nSites:\n- https://example.com/feed\n\nWrite a short summary of each new item.'} />
+                <p className="ag-soft ag-sm ag-sch-hint">
+                    Every step of the task is given these details. {details.length > DETAILS_MAX * 0.8 ? `${details.length.toLocaleString('en-US')} of ${DETAILS_MAX.toLocaleString('en-US')} characters.` : ''}
+                </p>
+            </div>
+            <div>
+                <label>Design template</label>
+                {shown ? (
+                    <div className="ag-tpl">
+                        <FileCode2 strokeWidth={1.8} aria-hidden="true" />
+                        <span className="ag-tpl-name"><b>{shown.name}</b><span className="ag-soft ag-sm">{kb(shown.chars)} · the result keeps this page's look</span></span>
+                        <button type="button" className="ag-ic" title="Download the template" aria-label="Download the template" onClick={download}><Download strokeWidth={1.9} /></button>
+                        <button type="button" className="ag-ic" title="Replace with another file" aria-label="Replace the template with another file" onClick={() => pick.current && pick.current.click()}><Upload strokeWidth={1.9} /></button>
+                        <button type="button" className="ag-ic" title="Remove the template" aria-label="Remove the template" onClick={() => setTpl(null)}><X strokeWidth={2} /></button>
+                    </div>
+                ) : (
+                    <div className="ag-row">
+                        <button type="button" className="ag-sw" onClick={() => pick.current && pick.current.click()}><Upload strokeWidth={1.9} />Add an HTML page</button>
+                        <span className="ag-soft ag-sm">Optional. The result is built into this page: its styling is kept, only the content is written new.</span>
+                    </div>
+                )}
+                <input ref={pick} type="file" accept=".html,.htm,text/html" hidden onChange={choose} />
+            </div>
+            {shown && (
+                <div>
+                    <label htmlFor={`ag-en-${s.id}`}>File name of the result</label>
+                    <input id={`ag-en-${s.id}`} className="ag-input" type="text" value={name} maxLength={80} placeholder="Report" onChange={(e) => setName(e.target.value)} />
+                    <p className="ag-soft ag-sm ag-sch-hint">A PDF. Each run adds its date to the name.</p>
+                </div>
+            )}
+            <div className="ag-row">
+                <button type="submit" className="ag-btn" disabled={busy || !text.trim() || !dirty}>{busy ? 'Saving' : 'Save'}</button>
+                <button type="button" className="ag-btn is-alt" onClick={onClose}>Cancel</button>
+            </div>
+        </form>
+    );
+}
+
 function ScheduleRow({ s }) {
     const ui = useUI();
+    const [editing, setEditing] = useState(false);
     const days = Array.isArray(s.days) ? s.days : [];
     const flip = (i) => {
         const next = days.includes(i) ? days.filter(d => d !== i) : [...days, i].sort();
@@ -31,6 +125,13 @@ function ScheduleRow({ s }) {
             </div>
             <div className="ag-sch-what">
                 <b>{s.text}</b>
+                {(s.from === 'automation' || s.details || s.template) && (
+                    <span className="ag-sch-tags">
+                        {s.from === 'automation' ? <Tag>Carried over</Tag> : null}
+                        {s.details ? <Tag>Details</Tag> : null}
+                        {s.template ? <Tag><FileCode2 strokeWidth={1.9} />Design template</Tag> : null}
+                    </span>
+                )}
                 <span className="ag-soft ag-sm">
                     {s.lastRunAt ? (
                         <>Last run {when(s.lastRunAt)}{s.lastJobId ? <> · <button type="button" className="ag-inline" onClick={() => ui.go('job', s.lastJobId)}>View task</button></> : null}</>
@@ -52,9 +153,13 @@ function ScheduleRow({ s }) {
                     onClick={() => ui.run(runSchedule(s.id).then((job) => { if (job && job.id) ui.go('job', job.id); }), 'Started.')}>
                     <Play strokeWidth={2} />
                 </button>
+                <button type="button" className="ag-ic" title="Task and details" aria-label={`Edit “${s.text}”`} aria-expanded={editing} onClick={() => setEditing(v => !v)}>
+                    <Pencil strokeWidth={1.9} />
+                </button>
                 <button type="button" className="ag-ic" title="Delete" aria-label={`Delete “${s.text}”`} onClick={remove}><Trash2 strokeWidth={1.9} /></button>
                 <Toggle on={s.on} label={s.text} onChange={(on) => ui.run(updateSchedule(s.id, { on }))} />
             </div>
+            {editing && <ScheduleEdit s={s} onClose={() => setEditing(false)} />}
         </li>
     );
 }
@@ -79,7 +184,7 @@ function NewSchedule() {
             <div className="ag-g3">
                 <div>
                     <label htmlFor="ag-sn">Task</label>
-                    <input id="ag-sn" className="ag-input" type="text" value={text} maxLength={300} onChange={(e) => setText(e.target.value)} placeholder="Check the release page and tell me what is new" />
+                    <input id="ag-sn" className="ag-input" type="text" value={text} maxLength={400} onChange={(e) => setText(e.target.value)} placeholder="Check the release page and tell me what is new" />
                 </div>
                 <div>
                     <label htmlFor="ag-st">{Number(every) ? 'Starting at' : 'Time'}</label>
@@ -94,7 +199,7 @@ function NewSchedule() {
             </div>
             <div className="ag-row">
                 <button type="submit" className="ag-btn" disabled={busy || !text.trim()}>Add schedule</button>
-                <span className="ag-soft ag-sm">Starts on weekdays and asks first. Change both in the list.</span>
+                <span className="ag-soft ag-sm">Starts on weekdays and asks first. Change both in the list, where the pencil also takes longer details.</span>
             </div>
         </form>
     );

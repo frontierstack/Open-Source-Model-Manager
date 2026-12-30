@@ -279,6 +279,8 @@ export const pauseJob = (id) => jobCall(id, 'pause');
 export const resumeJob = (id) => jobCall(id, 'resume');
 export const retryJob = (id) => jobCall(id, 'retry');
 export const skipStep = (id) => jobCall(id, 'skip');
+/** What Argus needs to go on, said to a blocked task; `keep` adds it to the schedule the task came from. */
+export const replyJob = (id, text, keep) => jobCall(id, 'reply', { text, keep: !!keep }).then((j) => { loadJob(id).catch(() => {}); return j; });
 export const addStep = (id, text) => jobCall(id, 'steps', { text }).then((j) => { loadJob(id).catch(() => {}); return j; });
 export const holdStep = (id, i, hold) => jobCall(id, `steps/${i}/hold`, { hold });
 export const dropStep = (id, i) => api('DELETE', `/jobs/${encodeURIComponent(id)}/steps/${i}`).then(takeJob).then((j) => { loadJob(id).catch(() => {}); return j; });
@@ -328,6 +330,9 @@ export const updateSchedule = (id, patch) => optimistic(
     sn => ({ ...sn, schedules: sn.schedules.map(s => (s.id === id ? { ...s, ...patch } : s)) }),
     () => api('PUT', `/schedules/${encodeURIComponent(id)}`, patch), takeSchedules,
 );
+/** The task, its details, its design template. Not shown before the server has it: a template is checked there. */
+export const saveSchedule = (id, body) => api('PUT', `/schedules/${encodeURIComponent(id)}`, body).then((r) => { patchSnap(sn => takeSchedules(sn, r)); return r; });
+export const loadTemplate = (id) => api('GET', `/schedules/${encodeURIComponent(id)}/template`);
 export const deleteSchedule = (id) => api('DELETE', `/schedules/${encodeURIComponent(id)}`).then((r) => { patchSnap(sn => takeSchedules(sn, r)); return r; });
 export const runSchedule = (id) => api('POST', `/schedules/${encodeURIComponent(id)}/run`).then(takeJob);
 
