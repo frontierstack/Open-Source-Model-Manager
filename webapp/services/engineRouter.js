@@ -54,7 +54,7 @@ const STRATA_FAMILIES = [
         ggufRe: /gsq[-_ ]?rco/i, ggufSearch: ['NemoChonk-Nano GSQ-RCO'],
         // builds: Strata's names for its .strata packs; a GSQ-RCO GGUF is "GSQ-RCO-<quant>".
         launch: { family: 'nemochonk', builds: ['Ultra', 'Compact'], defaultBuild: 'Compact', ggufBuilds: ['IQ3_S', 'IQ3_XXS', 'IQ2_S', 'IQ2_XS', 'IQ2_XXS'], ggufPrefix: 'GSQ-RCO-',
-            kv: ['bf16', 'q8_0', 'q4_0'], defaultKv: 'bf16', maxParallel: 1, maxGpus: 2, defaultContext: 131072 } },
+            kv: ['bf16', 'q8_0', 'q4_0'], defaultKv: 'bf16', maxParallel: 1, maxGpus: 2, defaultContext: 131072, drafting: 'mtp' } },
     { id: 'muse-glimmer-1.5', label: 'Muse-Glimmer 1.5 30B', re: /muse[-_ ]?glimmer/i, strataFamily: 'glimmer', search: ['Muse-Glimmer'], aliases: ['glimmer', 'muse', 'meta'] },
     { id: 'hy4-flash', label: 'Hy4.1-Flash', re: /hy[-_ ]?4(\.\d)?[-_ ]?flash/i, strataFamily: 'hy4-flash', search: ['Hy4'], aliases: ['hy4', 'hunyuan', 'tencent'] },
     { id: 'inkling-2-mini', label: 'Inkling-2-Mini', re: /inkling[-_ ]?2[-_ ]?mini/i, strataFamily: 'inkling-2-mini', search: ['Inkling-2-Mini'], aliases: ['inkling'] },

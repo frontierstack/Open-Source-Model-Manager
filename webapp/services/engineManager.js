@@ -379,7 +379,14 @@ function create(deps) {
         return {
             key: `local:${folder}/${pack.path}`, label: `${name} ${several ? '' : label}`.trim(), name, local: true,
             localDir: folder, pack: pack.path, totalGiB, expertsGiB: Math.round(totalGiB * 0.7 * 10) / 10, downloadGiB: 0,
-            singleCard: true, defaultKv: launch ? launch.defaultKv : 'int8', preset: `docker-local-${slugOf(name)}`,
+            // Strata cuts a preset's name at 50 characters: a long one gets a
+            // short hash instead of its tail, so two builds (and "-2", the
+            // second copy) never share a preset and its log.
+            singleCard: true, defaultKv: launch ? launch.defaultKv : 'int8',
+            preset: slugOf(name).length <= 32 ? `docker-local-${slugOf(name)}` : `docker-local-${slugOf(name).slice(0, 24)}-${crypto.createHash('sha1').update(`${folder}/${pack.path}`).digest('hex').slice(0, 6)}`,
+            // The family's own draft layer, when it is in the folder: named at
+            // the start, or a later start of the same preset can come up without it.
+            ...(launch && launch.drafting && files.some(f => strataFiles.roleOf(f.path) === 'mtp') ? { drafting: launch.drafting } : {}),
             ...(launch ? { launchFamily: launch.family, launchModel: build, kvModes: launch.kv, maxParallel: launch.maxParallel, maxGpus: launch.maxGpus || 1, defaultContext: launch.defaultContext } : {}),
         };
     }
@@ -562,6 +569,13 @@ function create(deps) {
             const list = hw.gpus.filter(g => !gpuDevices || gpuDevices.includes(g.index));
             const main = [...list].sort((a, b) => (b.pcieWidth || 0) - (a.pcieWidth || 0) || a.index - b.index)[0];
             if (main) singleGpu = gpuDevices ? gpuDevices.indexOf(main.index) : main.index;
+        } else if (size.launchFamily && gpuDevices && gpuDevices.length === 2) {
+            // Mistral 5 Nano on two cards. Strata 0.2.45 hands the engine the
+            // MAIN card's position as its second ("peer") card: with the main
+            // card first that is the card itself, the engine says "peer device
+            // 0 is not a second visible CUDA device" and runs on one card with
+            // more than half of the model in RAM. Main second, and both are used.
+            roles = '1=main,0=helper';
         } else roles = strataGpuRoles(hw.gpus, gpuDevices);
         if (!kvModes.includes(kv)) { const e = new Error(`Unknown KV format: ${kv}`); e.statusCode = 400; throw e; }
         // Strata's own tuner measures settings on this machine and keeps only
@@ -592,7 +606,7 @@ function create(deps) {
         // the measured one, else Strata's own choice.
         const draftingAsked = opts.drafting != null && opts.drafting !== '' ? String(opts.drafting).toLowerCase() : (measured && measured.drafting ? String(measured.drafting).toLowerCase() : null);
         if (draftingAsked && !['auto', 'mtp', 'dflash2', 'off'].includes(draftingAsked)) { const e = new Error('drafting must be auto, mtp, dflash2 or off'); e.statusCode = 400; throw e; }
-        const drafting = size.singleCard ? null : draftingAsked;
+        const drafting = size.singleCard ? (size.drafting && draftingAsked !== 'off' ? size.drafting : null) : draftingAsked;
         // Strata keeps every --set in its saved preset and merges new ones on
         // top, so a value set once (kv-resident from an A/B test) would stick
         // on every later start. State the engine default unless asked.
