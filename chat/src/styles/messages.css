@@ -131,7 +131,7 @@ button.msg-attach-chip:focus-visible, .msg-more:focus-visible, .msg-collapsed-pr
 }
 .message-assistant > * { margin-block: 0; min-width: 0; }
 .message-assistant > :not(.markdown-content, .msg-figures, .bagent-live-wrap) { max-width: var(--text); }
-.msg-thinking + :is(.msg-notes, .msg-team, .team-goals), .msg-notes + :is(.msg-team, .team-goals), .msg-team + .team-goals { margin-top: -4px; }
+.msg-thinking + :is(.msg-notes, .msg-team), .msg-notes + .msg-team { margin-top: -4px; }
 .msg-thinking-step { flex: 1; min-width: 0; white-space: pre-wrap; }
 .msg-figures { display: flex; flex-direction: column; gap: 12px; max-width: var(--text); }
 /* A draft the server swapped in place: a short tint, so it reads as an edit */

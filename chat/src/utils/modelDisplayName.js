@@ -15,3 +15,11 @@ export function modelDisplayName(name) {
     if (base.length <= 24) return base;
     return base.slice(0, 23).replace(/[-_.\s]+$/, '') + '…';
 }
+
+// A copy of a model ("Qwen4-35B-A3B-2") reads "Qwen4-35B-A3B · copy 2".
+export function modelCopyLabel(name) {
+    const n = String(name || '');
+    if (!n) return '';
+    const copy = (n.match(/-(\d)$/) || [])[1];
+    return `${modelDisplayName(copy ? n.slice(0, -2) : n) || n}${copy ? ` · copy ${copy}` : ''}`;
+}

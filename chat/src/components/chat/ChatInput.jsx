@@ -28,6 +28,7 @@ import { useToast } from '../Toast';
 import { ArgusMark } from '../argus/bits';
 import { sendTextToArgus } from '../../utils/argusSend';
 import { useChatStore } from '../../stores/useChatStore';
+import { modelCopyLabel } from '../../utils/modelDisplayName';
 const FilePreviewModal = lazyPart(() => import(/* webpackChunkName: "file-preview" */ './FilePreviewModal'));
 
 const EFFORT_LEVELS = [
@@ -821,7 +822,7 @@ export default function ChatInput({
                                     title={argusTitle}
                                 >
                                     {argusState === 'sent' ? <Check strokeWidth={2.25} aria-hidden="true" /> : <ArgusMark size={16} bare />}
-                                    <span className="composer-chip-label">{argusState === 'sending' ? 'Sending…' : argusState === 'sent' ? 'Sent to Argus' : 'Send to Argus'}</span>
+                                    <span className="composer-chip-label">{argusState === 'sending' ? 'Sending…' : argusState === 'sent' ? 'Sent' : 'Argus'}</span>
                                 </button>
                             </div>
                         </div>
@@ -834,7 +835,8 @@ export default function ChatInput({
                                     side="right"
                                     title="Model"
                                     icon={<span className={`composer-dot ${modelState}`} />}
-                                    label={selectedModel || 'Choose a model'}
+                                    // The family and size; the whole name is in the hint and the list.
+                                    label={selectedModel ? modelCopyLabel(selectedModel) : 'Choose a model'}
                                     // Outside the label, so it survives a shortened name.
                                     badge={pairSelected && <span className="composer-chip-badge">+1</span>}
                                     ariaLabel={pairSelected ? `Choose model — currently the pair ${modelPair.primary} plus ${modelPair.secondary}` : (selectedModel ? `Choose model, currently ${selectedModel}` : 'Choose model')}

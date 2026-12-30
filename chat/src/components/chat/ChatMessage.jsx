@@ -23,6 +23,7 @@ import { sendMessageToArgus } from '../../utils/argusSend';
 import { useChatStore } from '../../stores/useChatStore';
 import { splitNarration, totalToolMs } from '../../utils/narrationSegments';
 import { modelDisplayName } from '../../utils/modelDisplayName';
+import { LiveTeam, TeamRecord } from './TeamPanel';
 const FilePreviewModal = lazyPart(() => import(/* webpackChunkName: "file-preview" */ './FilePreviewModal'));
 
 // Short model names in the pairing UI; the full id always rides in title=.
@@ -281,7 +282,7 @@ function handoffRows({ handoff, toolCalls, now, startsRef }) {
             rows.push({
                 key: 'assistant',
                 model: assistant,
-                parts: [`${allJobs.length} job${allJobs.length === 1 ? '' : 's'} from ${lead || 'the lead'}`
+                parts: [`${allJobs.length} task${allJobs.length === 1 ? '' : 's'} from the lead`
                     + (done ? ` · ${done} done` : '')],
                 seconds: running.length ? since('queue') : 0,
             });
@@ -303,6 +304,7 @@ function handoffRows({ handoff, toolCalls, now, startsRef }) {
                     key: jobKey,
                     indent: true,
                     done: !isRunning,
+                    queued: isQueued,
                     failed: j.status === 'failed' || j.status === 'cancelled',
                     model: j.model || assistant,
                     parts,
@@ -321,77 +323,6 @@ function handoffRows({ handoff, toolCalls, now, startsRef }) {
     return rows;
 }
 
-// Compact, quiet live block — one line per busy model, plus an indented line
-// per background job so the queue the two models pass back and forth is
-// visible while it happens. It disappears with the turn; the durable record
-// lives on the `first_pass` / `ask_assistant` chips in the finished message.
-// What to call the team on a turn: one model running copies of itself in
-// spare slots, a pair, or several models sharing the jobs.
-function teamLabel(names, live) {
-    const n = new Set((names || []).filter(Boolean)).size;
-    const base = n <= 1 ? 'Parallel agents' : n === 2 ? 'Two models' : `${n} models`;
-    return live ? `${base} working` : base;
-}
-function handoffSummary(rows) {
-    const jobs = rows.filter(r => r.indent);
-    const running = jobs.filter(r => !r.done).length;
-    const summary = [];
-    if (jobs.length) summary.push(`${jobs.length} task${jobs.length === 1 ? '' : 's'}`);
-    if (running) summary.push(`${running} running`);
-    return summary;
-}
-function HandoffTimeline({ rows }) {
-    return (
-        <ol className="msg-turn-timeline">
-        {rows.map(r => {
-            const state = r.done ? (r.failed ? 'failed' : 'done') : 'running';
-            return (
-                <li key={r.key} className={`msg-turn-event${r.indent ? ' msg-turn-event--job' : ''}`} data-state={state}>
-                    <span className="msg-turn-dot" aria-hidden="true" />
-                    <div className="msg-turn-line">
-                        {!r.indent && <span className="msg-turn-pill" title={r.model}>{shortModel(r.model)}</span>}
-                        <span className="msg-turn-text">
-                            {r.indent
-                                ? <><span className="msg-turn-job-name">{r.parts[0]}</span>{r.parts.slice(1).length ? <span className="msg-turn-muted">{' \u00b7 ' + r.parts.slice(1).join(' \u00b7 ')}</span> : null}</>
-                                : r.parts.join(' \u00b7 ')}
-                        </span>
-                        {r.seconds >= 1 && <span className="msg-turn-meta">{r.seconds}s</span>}
-                    </div>
-                </li>
-            );
-        })}
-    </ol>
-    );
-}
-function HandoffRows({ rows, board, goals }) {
-    const [open, setOpen] = useState(false);
-    if (!rows.length) return null;
-    const label = teamLabel(rows.map(r => r.model), true);
-    const summary = handoffSummary(rows);
-    return (
-        <div className={`msg-team msg-team--live${open ? ' is-open' : ''}`} aria-live="polite">
-            <button
-                type="button"
-                className="msg-team-toggle srcx-bar bar-style"
-                onClick={() => setOpen(v => !v)}
-                aria-expanded={open}
-                aria-label={open ? 'Collapse agent activity' : 'Expand agent activity'}
-            >
-                <span className="srcx-stack"><ToolTile name="ask_assistant" ring /></span>
-                <span className="msg-turn-label">{label}</span>
-                <span className="msg-team-live" aria-hidden="true" />
-                {summary.length > 0 && <span className="msg-turn-totals">{summary.join(' \u00b7 ')}</span>}
-                <ChevronDown className="srcx-chev" strokeWidth={1.75} />
-            </button>
-            <SmoothCollapse open={open}>{() => (
-                <div className="msg-team-panel">
-                    <HandoffTimeline rows={rows} />
-                    <TeamBoard entries={board} goals={goals} live />
-                </div>
-            )}</SmoothCollapse>
-        </div>
-    );
-}
 
 // The durable record of a two-model turn, built from the hand-off chips the
 // server emits (`first_pass`, `ask_assistant`, `await_assistant`). It renders
@@ -512,85 +443,10 @@ function exchangeSteps(toolCalls, review) {
     return steps;
 }
 
-function fmtSecs(sec) {
-    if (!(sec >= 0.1)) return '';
-    if (sec < 60) return `${Math.round(sec)}s`;
-    return `${Math.floor(sec / 60)}m ${String(Math.round(sec % 60)).padStart(2, '0')}s`;
-}
-
-function ExchangeJob({ job }) {
-    const [open, setOpen] = useState(false);
-    const failed = job.status === 'failed' || job.status === 'cancelled';
-    const pending = job.status === 'running' || job.status === 'queued';
-    const state = failed ? 'failed' : pending ? 'running' : 'done';
-    const meta = [];
-    if (job.calls) meta.push(`${job.calls} call${job.calls === 1 ? '' : 's'}`);
-    if (typeof job.seconds === 'number') meta.push(fmtSecs(job.seconds));
-    if (failed) meta.push(job.status);
-    return (
-        <li className="msg-turn-job" data-state={state}>
-            <button
-                type="button"
-                className="msg-turn-job-row"
-                onClick={() => job.task && setOpen(v => !v)}
-                aria-expanded={job.task ? open : undefined}
-                title={job.model ? `Ran on ${job.model}` : undefined}
-            >
-                <span className="msg-turn-glyph" aria-hidden="true">{failed ? '\u00d7' : pending ? '\u25cc' : '\u2713'}</span>
-                <span className="msg-turn-job-name">{job.name || 'task'}</span>
-                {job.task && <span className={`msg-turn-job-task${open ? ' is-open' : ''}`}>{job.task}</span>}
-                {meta.length > 0 && <span className="msg-turn-meta">{meta.join(' \u00b7 ')}</span>}
-            </button>
-        </li>
-    );
-}
-
-function exchangeSummary(steps) {
-    // The pair: the brief's author is the assistant and its recipient the lead;
-    // a delegation runs the other way.
-    const brief = steps.find(s => s.kind === 'brief');
-    const deleg = steps.find(s => s.kind === 'delegate');
-    const lead = (brief && brief.to) || (deleg && deleg.from) || '';
-    const assistant = (brief && brief.from) || (deleg && deleg.to) || '';
-    const jobs = steps.flatMap(s => s.jobs || []);
-    const batches = steps.filter(s => s.kind === 'delegate' && (s.jobs || []).length).length;
-    const calls = jobs.reduce((n, j) => n + (Number(j.calls) || 0), 0);
-    const jobSecs = jobs.reduce((n, j) => n + (typeof j.seconds === 'number' ? j.seconds : 0), 0);
-    const totals = [];
-    if (jobs.length) totals.push(`${jobs.length} task${jobs.length === 1 ? '' : 's'} delegated${batches > 1 ? ` in ${batches} batches` : ''}`);
-    if (calls) totals.push(`${calls} call${calls === 1 ? '' : 's'}`);
-    if (jobSecs >= 1) totals.push(fmtSecs(jobSecs));
-    return { lead, assistant, totals, label: teamLabel([lead, assistant, ...jobs.map(j => j.model)]) };
-}
 function PairPill({ name, lead, assistant }) {
     if (!name) return null;
     const role = name === lead ? 'lead' : name === assistant ? 'assist' : 'other';
     return <span className={`msg-turn-pill msg-turn-pill--${role}`} title={name}>{shortModel(name)}</span>;
-}
-function ExchangeTimeline({ steps, lead, assistant }) {
-    const pill = (name) => <PairPill name={name} lead={lead} assistant={assistant} />;
-    return (
-        <ol className="msg-turn-timeline">
-        {steps.map(st => (
-            <li key={st.key} className="msg-turn-event" data-state={st.failed ? 'failed' : st.warn ? 'warn' : 'done'} data-kind={st.kind}>
-                <span className="msg-turn-dot" aria-hidden="true" />
-                <div className="msg-turn-line">
-                    {pill(st.from || '')}
-                    <span className="msg-turn-text">{st.text}</span>
-                    {(st.meta || st.seconds >= 0.1) && (
-                        <span className="msg-turn-meta">{[st.meta, fmtSecs(st.seconds)].filter(Boolean).join(' \u00b7 ')}</span>
-                    )}
-                </div>
-                {st.detail && <div className="msg-turn-detail" title={st.detail}>{st.detail}</div>}
-                {(st.jobs || []).length > 0 && (
-                    <ul className="msg-turn-jobs">
-                        {st.jobs.map((j, i) => <ExchangeJob key={`${st.key}j${i}`} job={j} />)}
-                    </ul>
-                )}
-            </li>
-        ))}
-    </ol>
-    );
 }
 // The team board: what each agent found, as it found it, and ‼ discoveries
 // one agent shared with the others. Live from the hand-off state, then from
@@ -612,224 +468,6 @@ function teamGoalsOf(toolCalls, handoff) {
         if (tc && Array.isArray(tc.teamGoals) && tc.teamGoals.length > best.length) best = tc.teamGoals;
     }
     return best;
-}
-// "Qwen4-35B-A3B-2" → "Qwen4-35B-A3B · copy 2"
-function agentModelLabel(name) {
-    const n = String(name || '');
-    if (!n) return '';
-    const copy = (n.match(/-(\d+)$/) || [])[1];
-    return `${shortModel(copy ? n.slice(0, -copy.length - 1) : n)}${copy ? ` · copy ${copy}` : ''}`;
-}
-function fmtClock(ms) {
-    if (!(ms > 0)) return '';
-    const s = Math.round(ms / 1000);
-    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
-}
-// The team's goal list: what is being worked on, by which agent, what is
-// waiting for a free agent, and what got done (with its result). `compact`
-// is the live strip shown above the folded notes while a turn runs.
-function TeamGoals({ goals, live = false, compact = false, lastMessage = null }) {
-    const list = (Array.isArray(goals) ? goals : []).filter(g => g && g.title);
-    const [showDone, setShowDone] = useState(!compact);
-    const [showDropped, setShowDropped] = useState(false);
-    const [, setTick] = useState(0);
-    const working = list.filter(g => g.status === 'claimed');
-    React.useEffect(() => {
-        if (!live || !working.length) return undefined;
-        const t = setInterval(() => setTick(x => x + 1), 1000);
-        return () => clearInterval(t);
-    }, [live, working.length]);
-    if (!list.length) return null;
-    const waiting = list.filter(g => g.status === 'open');
-    const done = list.filter(g => g.status === 'done');
-    const dropped = list.filter(g => g.status === 'dropped');
-    const total = list.length - dropped.length;
-    const pct = Math.round((done.length / Math.max(1, total)) * 100);
-    const now = Date.now();
-    const addedBy = (g) => (g.by && g.by !== 'lead' && g.by !== g.owner ? `added by ${g.by}` : '');
-    const row = (g) => {
-        const agent = agentModelLabel(g.model);
-        let meta = [];
-        if (g.status === 'claimed') meta = [agent ? `${agent} is on it` : 'an agent is on it', live && g.claimedAt ? `working ${fmtClock(now - g.claimedAt)}` : '', addedBy(g)];
-        else if (g.status === 'open') meta = ['waiting for a free agent', addedBy(g)];
-        else if (g.status === 'done') meta = [agent ? `done by ${agent}` : 'done', g.claimedAt && g.doneAt ? `in ${fmtClock(g.doneAt - g.claimedAt)}` : '', addedBy(g)];
-        else meta = [addedBy(g)];
-        return (
-            <li key={g.id} className="team-goal" data-status={g.status}>
-                <span className="team-goal-mark" aria-hidden="true">{g.status === 'done' ? '✓' : g.status === 'dropped' ? '–' : ''}</span>
-                <div className="team-goal-body">
-                    <div className="team-goal-title">{g.title}</div>
-                    {g.status === 'done' && g.result && <div className="team-goal-result">{g.result}</div>}
-                    {g.status === 'dropped' && g.result && <div className="team-goal-result">{g.result}</div>}
-                    {meta.filter(Boolean).length > 0 && <div className="team-goal-meta">{meta.filter(Boolean).join(' · ')}</div>}
-                </div>
-            </li>
-        );
-    };
-    const section = (label, items, key) => items.length > 0 && (
-        <div className="team-goal-section" key={key}>
-            <div className="team-goal-section-label">{label} <span>{items.length}</span></div>
-            <ul className="team-goal-list">{items.map(row)}</ul>
-        </div>
-    );
-    return (
-        <div className={`team-goals${compact ? ' team-goals--compact' : ''}`}>
-            <div className="team-goals-head">
-                <span className="team-goals-title">{live && <i className="team-live-dot" aria-hidden="true" />}Team goals</span>
-                <span className="team-goals-count">{done.length} of {total} done</span>
-                <span className="team-goals-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} /></span>
-            </div>
-            {compact && lastMessage && (
-                <div className="team-chat-last"><b>{personLabel(lastMessage.from)} → {personLabel(lastMessage.to)}</b> {lastMessage.text}</div>
-            )}
-            {section('In progress', working, 'w')}
-            {section('Waiting for a free agent', waiting, 'q')}
-            {done.length > 0 && (showDone ? section('Done', done, 'd') : (
-                <button type="button" className="team-goal-more" onClick={() => setShowDone(true)}>{'✓'} {done.length} done — show</button>
-            ))}
-            {dropped.length > 0 && (showDropped ? section('Dropped', dropped, 'x') : (
-                <button type="button" className="team-goal-more" onClick={() => setShowDropped(true)}>{dropped.length} dropped — show</button>
-            ))}
-        </div>
-    );
-}
-
-const personLabel = (n) => (n === 'lead' ? 'Lead' : n === 'all' ? 'everyone' : String(n || ''));
-const messagesOf = (entries) => (Array.isArray(entries) ? entries : []).filter(e => e && e.kind === 'message' && e.to);
-// What the agents wrote to each other while they worked.
-function TeamChat({ entries }) {
-    const list = messagesOf(entries);
-    const [all, setAll] = useState(false);
-    if (!list.length) return null;
-    const shown = all ? list : list.slice(-5);
-    return (
-        <div className="team-board team-chat">
-            <div className="team-board-head">
-                <span className="team-goals-title">Agent conversation</span>
-                <span className="team-goals-count">{list.length} message{list.length === 1 ? '' : 's'}</span>
-            </div>
-            {list.length > shown.length && <button type="button" className="team-goal-more" onClick={() => setAll(true)}>Show {list.length - shown.length} earlier</button>}
-            <ul className="team-feed">
-                {shown.map((e, i) => (
-                    <li key={`m${e.at || 0}-${i}`} className="team-msg" data-lead={e.from === 'lead' ? 'true' : undefined}>
-                        <div className="team-msg-who"><b>{personLabel(e.from)}</b> to {personLabel(e.to)}{e.question ? <span className="team-msg-tag">question</span> : e.reply ? <span className="team-msg-tag">reply</span> : null}</div>
-                        <div className="team-msg-text">{e.text}</div>
-                    </li>
-                ))}
-            </ul>
-        </div>
-    );
-}
-
-// One readable label for what a board entry did.
-function hostPath(u) {
-    try { const x = new URL(u); const p = x.pathname.replace(/\/$/, ''); return `${x.hostname.replace(/^www\./, '')}${p.length > 32 ? `${p.slice(0, 30)}…` : p}`; } catch (_) { return String(u || ''); }
-}
-function boardAction(e) {
-    if (e.kind === 'discovery') return 'Found';
-    if (e.kind === 'report') return 'Finished';
-    const t = String(e.target || '');
-    const isUrl = /^https?:\/\//i.test(t);
-    const clip = (v, n = 60) => (v.length > n ? `${v.slice(0, n - 1)}…` : v);
-    switch (e.tool) {
-        case 'web': case 'fetch_url': return isUrl ? `Read ${hostPath(t)}` : `Searched “${clip(t)}”`;
-        case 'web_search': return `Searched “${clip(t)}”`;
-        case 'read_file': case 'head_file': case 'tail_file': return `Read ${clip(t.split('/').pop() || t, 50)}`;
-        case 'grep_code': return `Searched code for ${clip(t)}`;
-        case 'list_directory': return `Listed ${clip(t.split('/').filter(Boolean).pop() || t, 40)}`;
-        default: return `${String(e.tool || 'Tool').replace(/_/g, ' ')}${t ? ` ${clip(isUrl ? hostPath(t) : t, 50)}` : ''}`;
-    }
-}
-function BoardEntry({ e }) {
-    const [open, setOpen] = useState(false);
-    const text = String(e.text || '').replace(/\s+/g, ' ').trim();
-    const long = text.length > 220;
-    return (
-        <li className="team-feed-item" data-kind={e.kind}>
-            <div className="team-feed-line">
-                <span className="team-feed-agent">{e.from === 'lead' ? 'Lead' : e.from}</span>
-                <span className="team-feed-action">{boardAction(e)}</span>
-            </div>
-            {text && (
-                <div className={`team-feed-text${long && !open ? ' is-clamped' : ''}`}>{text}</div>
-            )}
-            {long && <button type="button" className="team-feed-toggle" onClick={() => setOpen(v => !v)}>{open ? 'less' : 'more'}</button>}
-        </li>
-    );
-}
-function TeamBoard({ entries, goals, live = false }) {
-    const [open, setOpen] = useState(false);
-    const list = Array.isArray(entries) ? entries.filter(e => e && e.from && e.kind !== 'task' && e.kind !== 'message') : [];
-    const disc = list.filter(e => e.kind === 'discovery');
-    const feed = list.filter(e => e.kind !== 'discovery');
-    const agents = new Set(list.map(e => e.from));
-    const shownFeed = open ? feed : feed.slice(-4);
-    return (
-        <>
-            <TeamGoals goals={goals} live={live} />
-            <TeamChat entries={entries} />
-            {list.length > 0 && (
-                <div className="team-board">
-                    <div className="team-board-head">
-                        <span className="team-goals-title">Shared findings</span>
-                        <span className="team-goals-count">{list.length} from {agents.size} agent{agents.size === 1 ? '' : 's'}{disc.length ? ` · ${disc.length} key finding${disc.length === 1 ? '' : 's'}` : ''}</span>
-                    </div>
-                    {disc.length > 0 && (
-                        <ul className="team-discoveries">
-                            {disc.map((e, i) => (
-                                <li key={`d${e.at || 0}-${i}`} className="team-discovery">
-                                    <div className="team-discovery-label">Key finding · shared by {e.from === 'lead' ? 'the lead' : e.from}</div>
-                                    <div className="team-discovery-text">{e.text}</div>
-                                </li>
-                            ))}
-                        </ul>
-                    )}
-                    {feed.length > 0 && (
-                        <>
-                            <ul className="team-feed">
-                                {shownFeed.map((e, i) => <BoardEntry key={`${e.at || 0}-${i}`} e={e} />)}
-                            </ul>
-                            {feed.length > shownFeed.length && (
-                                <button type="button" className="team-goal-more" onClick={() => setOpen(true)}>Show all {feed.length} updates</button>
-                            )}
-                            {open && feed.length > 4 && (
-                                <button type="button" className="team-goal-more" onClick={() => setOpen(false)}>Show fewer</button>
-                            )}
-                        </>
-                    )}
-                </div>
-            )}
-        </>
-    );
-}
-
-function ExchangePanel({ steps, board, goals }) {
-    const [open, setOpen] = useState(false);
-    if (!steps.length) return null;
-    const { lead, assistant, totals, label } = exchangeSummary(steps);
-    return (
-        <section className={`msg-team${open ? ' is-open' : ''}`} aria-label={`${label} on this turn`}>
-            <button
-                type="button"
-                className="msg-team-toggle srcx-bar bar-style"
-                onClick={() => setOpen(v => !v)}
-                aria-expanded={open}
-                aria-label={open ? 'Collapse agent details' : 'Expand agent details'}
-            >
-                <span className="srcx-stack"><ToolTile name="ask_assistant" ring /></span>
-                <span className="msg-turn-label">Agents</span>
-                <span className="msg-team-count">{label}</span>
-                {totals.length > 0 && <span className="msg-turn-totals">{totals.join(' \u00b7 ')}</span>}
-                <ChevronDown className="srcx-chev" strokeWidth={1.75} />
-            </button>
-            <SmoothCollapse open={open}>{() => (
-                <div className="msg-team-panel">
-                    <ExchangeTimeline steps={steps} lead={lead} assistant={assistant} />
-                    <TeamBoard entries={board} goals={goals} />
-                </div>
-            )}</SmoothCollapse>
-        </section>
-    );
 }
 function PairPills({ lead, assistant }) {
     if (!lead && !assistant) return null;
@@ -1308,9 +946,9 @@ export default React.memo(function ChatMessage({
                     )}
 
                     {/* Working notes, then the agents of this turn (live rows while
-                        it runs, the record of who did what afterwards). Live team
-                        goals stay visible while the notes are folded, so goals
-                        being claimed and ticked off can be watched. */}
+                        it runs, the record of who did what afterwards). Goals,
+                        messages and findings are inside that one bar; its
+                        folded line shows how many goals are done. */}
                     {notesLayout && (
                         <WorkingNotes
                             segments={split.segments}
@@ -1322,14 +960,11 @@ export default React.memo(function ChatMessage({
                             chips={false}
                         />
                     )}
-                    {isStreaming && handoffActive && liveRows.length > 0 && (
-                        <HandoffRows rows={liveRows} board={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} />
+                    {isStreaming && (
+                        <LiveTeam rows={handoffActive ? liveRows : []} board={teamBoardOf(toolCalls, handoff)} goals={teamGoalsOf(toolCalls, handoff)} />
                     )}
                     {!isStreaming && (
-                        <ExchangePanel steps={exchangeSteps(toolCalls, review)} board={teamBoardOf(toolCalls, null)} goals={teamGoalsOf(toolCalls, null)} />
-                    )}
-                    {isStreaming && notesLayout && teamGoalsOf(toolCalls, handoff).length > 0 && (
-                        <TeamGoals goals={teamGoalsOf(toolCalls, handoff)} live compact lastMessage={messagesOf(teamBoardOf(toolCalls, handoff)).slice(-1)[0] || null} />
+                        <TeamRecord steps={exchangeSteps(toolCalls, review)} board={teamBoardOf(toolCalls, null)} goals={teamGoalsOf(toolCalls, null)} />
                     )}
                     {/* browser_agent: the browser view sits in the reply itself, live
                         while it runs and kept afterwards (the notes are folded), so

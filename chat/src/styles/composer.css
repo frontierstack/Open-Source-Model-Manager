@@ -107,7 +107,7 @@ body.font-size-large .composer-text { --c-line: 26px; font-size: 17px; }
 .composer-chip[aria-expanded="true"] > .composer-chip-caret { transform: rotate(180deg); }
 .composer-chip-label { display: var(--words, block); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .composer-chip-badge { flex-shrink: 0; font-weight: 600; color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
-.composer-chip-persona { max-width: 190px; }
+.composer-chip-persona { max-width: 240px; }
 .composer-chip-model { max-width: 236px; }
 .composer-chip.is-set { background: color-mix(in oklab, var(--accent) 13%, transparent); color: color-mix(in oklab, var(--accent) 72%, var(--ink)); }
 .composer-attach:focus-visible, .composer-chip[aria-expanded="true"] { background: var(--ctl-hover); color: var(--ink); }
@@ -271,7 +271,11 @@ button.composer-file-open { cursor: pointer; }
 /* ── A narrow box ──────────────────────────────────────────────────────────
    Persona and effort shrink to their icon, tinted when something is chosen.
    The model keeps its name as long as it can. */
-@container composer (max-width: 650px) {
+@container composer (max-width: 700px) {
+    /* The two names get the room: effort is its icon until a level is chosen. */
+    .composer-chip-effort:not(.is-set) { --width: var(--c-chip); --side: 0; --icon: 17px; --words: none; }
+}
+@container composer (max-width: 600px) {
     .composer-chip-argus { --width: var(--c-chip); --side: 0; --icon: 18px; --words: none; }
 }
 @container composer (max-width: 540px) {
