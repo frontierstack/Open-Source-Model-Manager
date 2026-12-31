@@ -1072,6 +1072,50 @@ function extractAgenticQuery(textContent) {
     return { queryPart: '', contentPart: textContent };
 }
 
+// The text in a picture, read by the sandbox image's msocr library (PP-OCR
+// with Tesseract behind it; see sandbox-runtime/msocr). The picture is staged
+// read-only for one run without network. Resolves to msocr's result plus `ms`,
+// or to null when the sandbox image has no msocr (the caller falls back).
+const UPLOAD_OCR_TIMEOUT_MS = parseInt(process.env.UPLOAD_OCR_TIMEOUT_MS, 10) || 60000;
+let uploadOcrUnavailableUntil = 0;
+async function readImageTextInSandbox(buf, ext, userId) {
+    if (process.env.UPLOAD_OCR_SANDBOX === '0' || Date.now() < uploadOcrUnavailableUntil) return null;
+    if (!Buffer.isBuffer(buf) || buf.length < 16) return null;
+    const sandbox = require('./services/sandboxRunner');
+    const safeExt = String(ext || 'png').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'png';
+    const name = `picture.${safeExt}`;
+    const t0 = Date.now();
+    const run = await sandbox.runPythonSkill({
+        code: '# cmd mode',
+        files: { [name]: buf },
+        cmd: ['python3', '-m', 'msocr', `/work/${name}`],
+        network: 'none',
+        workspace: false,
+        timeoutMs: UPLOAD_OCR_TIMEOUT_MS,
+        memory: '2g',
+        cpus: '3.0',
+        toolName: 'upload-ocr',
+        userId,
+    });
+    sandbox.cleanupRun(run.runId).catch(() => {});
+    if (run.timedOut) return { success: false, error: `timed out after ${Math.round(UPLOAD_OCR_TIMEOUT_MS / 1000)} s` };
+    const line = String(run.stdout || '').trim().split('\n').filter(l => l.startsWith('{')).pop();
+    if (!line) {
+        // An image built before msocr existed: do not start a container for
+        // every upload until it has been rebuilt.
+        if (/No module named ['"]?msocr/.test(String(run.stderr || ''))) {
+            uploadOcrUnavailableUntil = Date.now() + 10 * 60 * 1000;
+            console.warn('[Chat Upload] The sandbox image has no msocr library (rebuild sandbox-runtime); using Tesseract for uploads.');
+            return null;
+        }
+        return { success: false, error: String(run.stderr || 'no output').trim().slice(-300) };
+    }
+    let out;
+    try { out = JSON.parse(line); } catch (_) { return { success: false, error: 'unreadable result' }; }
+    out.ms = Date.now() - t0;
+    return out;
+}
+
 // Upload-OCR upscale policy (see the /api/chat/upload image branch).
 const OCR_UPSCALE_TARGET = parseInt(process.env.OCR_UPSCALE_TARGET_PX, 10) || 1800;
 const OCR_UPSCALE_MAX = parseInt(process.env.OCR_UPSCALE_MAX_FACTOR, 10) || 3;
@@ -18133,7 +18177,26 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                 }
             }
 
-            // Attempt OCR text extraction via Tesseract CLI
+            // Read the text in the picture. First with the sandbox image's
+            // reader (msocr: finds each line and reads it, handwriting and
+            // photos of paper included, camera rotation applied) — the same
+            // one the ocr_image tool uses, so the model sees one reading.
+            // Tesseract here is the fallback when the sandbox cannot run.
+            let ocrInfo = null;
+            try {
+                const read = await readImageTextInSandbox(fileBuf, ext || (mimeType.split('/')[1] || 'png'), req.userId || null);
+                if (read && read.success) {
+                    ocrInfo = read;
+                    ocrText = String(read.text || '').trim();
+                    console.log(`[Chat Upload] Read ${ocrText.length} chars from ${filename} (${read.engine}, confidence ${read.confidence}, ${read.lines} lines, ${read.ms} ms)`);
+                } else if (read) {
+                    console.warn(`[Chat Upload] Sandbox reader gave no result for ${filename}: ${read.error || 'unknown'}`);
+                }
+            } catch (readErr) {
+                console.warn(`[Chat Upload] Sandbox reader failed for ${filename}:`, readErr.message);
+            }
+
+            if (!ocrInfo)
             try {
                 const { execFile } = require('child_process');
                 const { promisify } = require('util');
@@ -18159,8 +18222,14 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                 try {
                     const dims = imageDimensions(imgBuffer, imageMimeType || mimeType);
                     const longEdge = dims ? Math.max(dims.width, dims.height) : 0;
-                    if (longEdge > 0 && longEdge < OCR_UPSCALE_TARGET) {
-                        ocrScale = Math.min(OCR_UPSCALE_MAX, Math.max(2, Math.ceil(OCR_UPSCALE_TARGET / longEdge)));
+                    // A photo straight from a camera: Jimp applies the recorded
+                    // rotation (tesseract reads the stored pixels, i.e. a phone
+                    // photo on its side) and very large ones are shrunk.
+                    const isJpeg = imgBuffer[0] === 0xFF && imgBuffer[1] === 0xD8;
+                    if (longEdge > 0 && (longEdge < OCR_UPSCALE_TARGET || isJpeg)) {
+                        ocrScale = longEdge < OCR_UPSCALE_TARGET
+                            ? Math.min(OCR_UPSCALE_MAX, Math.max(2, Math.ceil(OCR_UPSCALE_TARGET / longEdge)))
+                            : Math.min(1, 3200 / longEdge);
                         const { Jimp } = require('jimp');
                         const im = await Jimp.read(imgBuffer);
                         im.scale({ f: ocrScale, mode: 'bicubicInterpolation' }).greyscale();
@@ -18206,7 +18275,23 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
 
             // If OCR extracted text, include it so the model can use it
             if (ocrText) {
-                const ocrContent = `[OCR extracted text from ${filename}]\n${ocrText}`;
+                // What the reader was unsure of travels with the text, so the
+                // model does not present a doubtful name or number as fact.
+                let ocrTail = '';
+                if (ocrInfo?.unreliable) {
+                    ocrTail = '\n[Reader\'s note: most of this picture could not be read with confidence. Treat the text above as fragments, not as a transcript.]';
+                } else if (Array.isArray(ocrInfo?.uncertain) && ocrInfo.uncertain.length) {
+                    ocrTail = '\n[Reader\'s note: these lines may hold a misread character: '
+                        + ocrInfo.uncertain.slice(0, 6).map(u => JSON.stringify(String(u.text || '').slice(0, 80))).join('; ') + ']';
+                }
+                // "line reader" in the heading is how the chat stream knows this
+                // text came from the reader ocr_image also uses (see the image
+                // pre-flight): the page sends back only the content.
+                const ocrHead = ocrInfo
+                    ? `[OCR extracted text from ${filename} — line reader, confidence ${Math.round((ocrInfo.confidence || 0) * 100)}%]`
+                    : `[OCR extracted text from ${filename}]`;
+                const ocrContent = `${ocrHead}\n${ocrText}${ocrTail}`;
+                if (ocrInfo) { result.ocrEngine = ocrInfo.engine; result.ocrConfidence = ocrInfo.confidence; }
                 result.ocrText = ocrText;
                 result.content = ocrContent;
                 result.charCount = ocrContent.length;
@@ -22806,16 +22891,26 @@ const chatStreamHandlerInner = async (req, res) => {
                 .filter(Boolean);
             if (imageNames.length && latestUserMsgIdx >= 0) {
                 const ocrAvailable = fullToolCatalog.some(t => t?.function?.name === 'ocr_image');
-                if (ocrAvailable) preflightForcedTools.add('ocr_image');
+                // Every picture already carries its reading: nothing to gain
+                // from the tool, so it is not pushed at the model.
+                const imagesWithText = atts.filter(a => a && a.type === 'image').every(a =>
+                    typeof a.content === 'string' && /^\[OCR extracted text from [^\n]* line reader, confidence \d+%\]\n\s*\S/.test(a.content)
+                    && !a.content.includes("[Reader's note: most of this picture could not be read"));
+                if (ocrAvailable && !imagesWithText) preflightForcedTools.add('ocr_image');
                 const editAvailable = fullToolCatalog.some(t => t?.function?.name === 'generate_image');
                 if (editAvailable) preflightForcedTools.add('generate_image');
                 const paths = imageNames.map(n => `/workspace/uploads/${sanitizeUploadName(n)}`).join(', ');
                 const imgNote =
                     `[SYSTEM: The user attached ${imageNames.length === 1 ? 'an image' : imageNames.length + ' images'} (${imageNames.join(', ')}). ` +
-                    'This model has NO vision — you cannot see the picture; the automatic OCR text in the FILE block (if any) is all that was read from it, and OCR of small UI text is often garbled. ' +
+                    'This model has NO vision — you cannot see the picture. ' +
+                    (imagesWithText
+                        ? 'The text in the FILE block above was already read from it (print and handwriting, turned upright); work from that text. '
+                        : 'A FILE block above, if there is one, holds all that could be read from it; with a reader\'s note the reading is unreliable, so say what is unclear instead of guessing. ') +
                     `The file is on disk at ${paths}. ` +
                     (ocrAvailable
-                        ? 'For a cleaner text read call ocr_image on that path (it auto-upscales and preprocesses) — do NOT re-implement OCR/upscaling yourself in run_python. '
+                        ? (imagesWithText
+                            ? 'ocr_image uses the same reader, so calling it on this picture returns the same text: do not call it again, and do not enlarge, rotate or re-read the picture in run_python. '
+                            : 'To read text in it call ocr_image on that path once — do NOT re-implement OCR/upscaling yourself in run_python. ')
                         : '') +
                     (editAvailable ? 'To change, restyle or extend the picture itself, call generate_image with images set to that path and the change as the prompt; it sees the picture, so nothing has to be read from it first. ' : '') +
                     'Never write output files into /workspace/uploads/ (that is the user\'s input); save anything you create under /workspace/artifacts/. ' +
@@ -22828,7 +22923,7 @@ const chatStreamHandlerInner = async (req, res) => {
                     if (tIdx >= 0) um.content[tIdx].text = imgNote + um.content[tIdx].text;
                     else um.content.unshift({ type: 'text', text: imgNote });
                 }
-                console.log(`[Chat Stream] Image pre-flight: ${imageNames.length} image(s), ocr_image ${ocrAvailable ? 'forced' : 'not in catalog'}`);
+                console.log(`[Chat Stream] Image pre-flight: ${imageNames.length} image(s), ocr_image ${!ocrAvailable ? 'not in catalog' : imagesWithText ? 'not needed (text read at upload)' : 'forced'}`);
             }
         } catch (e) {
             console.warn('[Chat Stream] image pre-flight failed:', e.message);

@@ -491,6 +491,15 @@ RUN cd /opt/msweb && HOME=/tmp npm_config_cache=/tmp/npm npm ci --no-audit --no-
     && rm -rf /tmp/npm /tmp/.npm && chmod -R a+rX /opt/msweb \
     && MSWEB=1 node -e "['vite','three','react','tailwindcss3','sass'].forEach(p=>require.resolve('/opt/msweb/node_modules/'+p+'/package.json'));console.log('front-end libraries OK')"
 
+# Reading text in pictures (the ocr_image skill and the chat's upload step, both
+# through msocr below): RapidOCR with the PP-OCRv6 models, which sit inside the
+# wheel, so nothing is fetched when it runs. It reads handwriting and photos of
+# paper, where Tesseract returns noise; Tesseract stays for other scripts.
+# --no-deps: numpy, OpenCV, Pillow, Shapely and onnxruntime are already here and
+# must not move.
+RUN pip install --no-cache-dir --no-deps rapidocr==3.10.1 pyclipper==1.4.0 omegaconf==2.4.0 colorlog==6.12.0 \
+    && python3 -c "import rapidocr, os; d=os.path.join(os.path.dirname(rapidocr.__file__),'models'); f=sorted(os.listdir(d)); print('rapidocr', f); assert any('det' in x for x in f) and any('rec' in x for x in f)"
+
 # msre: the library behind disassemble / decompile / binary_info /
 # extract_strings / hex_dump / unpack_binary / gdb_batch (the skills in
 # webapp/default-skills.json are thin wrappers over it), and mscompile, the one
@@ -501,7 +510,10 @@ COPY msre /usr/local/lib/python3.12/site-packages/msre
 COPY msweb/__init__.py msweb/build.mjs msweb/next.mjs msweb/serve.py msweb/catalog.txt msweb/check.py /usr/local/lib/python3.12/site-packages/msweb/
 COPY msweb/recipes /usr/local/lib/python3.12/site-packages/msweb/recipes
 COPY msweb/next /usr/local/lib/python3.12/site-packages/msweb/next
+COPY msocr /usr/local/lib/python3.12/site-packages/msocr
 RUN python3 /usr/local/lib/python3.12/site-packages/msweb/check.py
+# A real reading, so a missing model or library fails the build here.
+RUN python3 -c "from PIL import Image, ImageDraw, ImageFont; import glob, msocr; f=ImageFont.truetype(glob.glob('/usr/share/fonts/truetype/**/DejaVuSans.ttf', recursive=True)[0], 40); im=Image.new('RGB',(900,200),'white'); ImageDraw.Draw(im).text((40,70),'Invoice 4521 is due on Friday',font=f,fill='black'); im.save('/tmp/ocrcheck.png'); r=msocr.read_image('/tmp/ocrcheck.png'); print('msocr', msocr.VERSION, r); assert r['engine']=='ppocr' and 'Invoice 4521' in r['text']" && rm -f /tmp/ocrcheck.png
 RUN python3 -c "import msre; from msre import core, gosym, native, managed, info, strings, unpack, gdb; print('msre', msre.VERSION); import mscompile; print('mscompile', mscompile.VERSION)"
 
 USER sandbox
