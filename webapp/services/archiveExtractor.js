@@ -163,6 +163,8 @@ const HANDLERS = [
         strategies: [{ bin: 'unzip', args: ['-qq', '-o', '__FILE__', '-d', '__DIR__'], pw: (p) => (p ? ['-P', p] : []) }, S7Z, BSDTAR, UNAR] },
     { name: 'zipx',     ext: /\.zipx$/i,                     strategies: [S7Z, UNAR, BSDTAR] },
     { name: '7z',       ext: /\.7z$/i,                       strategies: [S7Z, UNAR, BSDTAR] },
+    // Electron app archive; read by asarStep above (no tool here knows it).
+    { name: 'asar',     ext: /\.asar$/i,                     strategies: [{ run: asarStep, bin: 'node' }] },
     { name: 'rar',      ext: /\.(rar|cbr)$/i,
         strategies: [UNAR, { bin: 'unrar-free', args: ['-x', '__FILE__', '__DIR__/'], pw: (p) => (p ? ['-p', p] : []) }, BSDTAR, S7Z] },
     // Microsoft Cabinet (+ .msu Windows update packages, which are cabs).
@@ -219,7 +221,7 @@ const FALLBACK = {
 
 // Human list for errors and the tool description.
 const SUPPORTED_FORMATS_TEXT =
-    'zip (+ jar/war/apk/whl/nupkg/vsix/epub/ipa/appx/msix), zipx, 7z, rar, cab/msu (MSZIP, LZX, Quantum), InstallShield cab, ' +
+    'zip (+ jar/war/apk/whl/nupkg/vsix/epub/ipa/appx/msix), zipx, 7z, rar, Electron app.asar, cab/msu (MSZIP, LZX, Quantum), InstallShield cab, ' +
     'MS-DOS SZDD compressed files (setup.ex_), msi/msp, tar and every compressed tar (tar.gz/tgz, tar.bz2, tar.xz, tar.zst, tar.lz4, tar.lz, tar.lzma, tar.lzo, tar.Z, tar.br), ' +
     'single-file gz, bz2, xz, lzma, zst, lz4, lz, lzo, br, Z, deb/ipk, rpm, cpio, ar, xar/pkg, iso/udf, dmg, wim/esd, chm, arj, lzh/lha, ' +
     'squashfs/snap, cramfs, disk images (vhd/vhdx/vmdk/vdi/qcow2/img), NSIS / 7z / RAR self-extracting .exe, Inno Setup installers, ' +
@@ -304,6 +306,118 @@ async function rpm2cpioStep(file, dir, { timeout, maxBytes }) {
     try {
         await execExtractor('cpio', ['-idmu', '--no-absolute-filenames', '--quiet', '-F', payload], dir, { cwd: dir, timeout });
     } finally { await rmrf(payload); }
+}
+
+// Electron application archives (app.asar): an 8-byte size pickle, a JSON
+// header pickle that lists every file with its offset and size, then the file
+// bytes. No tool on this image reads them, and an Electron program's own code
+// is nowhere else, so they are read here. Entries marked "unpacked" live
+// beside the archive in <name>.asar.unpacked and links are left out.
+async function readAsarHeader(fd) {
+    const pre = Buffer.alloc(16);
+    await fd.read(pre, 0, 16, 0);
+    if (pre.readUInt32LE(0) !== 4) throw new Error('not an asar archive (no size pickle)');
+    const headerSize = pre.readUInt32LE(4);
+    const jsonSize = pre.readUInt32LE(12);
+    if (!headerSize || jsonSize > headerSize || jsonSize > 64 * 1024 * 1024) throw new Error('not an asar archive (bad header size)');
+    const json = Buffer.alloc(jsonSize);
+    await fd.read(json, 0, jsonSize, 16);
+    let header;
+    try { header = JSON.parse(json.toString('utf8')); } catch (_) { throw new Error('not an asar archive (header is not JSON)'); }
+    if (!header || typeof header.files !== 'object') throw new Error('not an asar archive (no file table)');
+    return { header, base: 8 + headerSize };
+}
+
+function isAsarHead(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 24) return false;
+    if (buf.readUInt32LE(0) !== 4) return false;
+    const headerSize = buf.readUInt32LE(4);
+    const jsonSize = buf.readUInt32LE(12);
+    return headerSize > 8 && jsonSize > 0 && jsonSize <= headerSize && buf.subarray(16, 26).toString('latin1').startsWith('{"files":');
+}
+
+async function asarStep(file, dir, { maxBytes } = {}) {
+    const fd = await fs.promises.open(file, 'r');
+    try {
+        const { header, base } = await readAsarHeader(fd);
+        const root = path.resolve(dir);
+        let total = 0;
+        let count = 0;
+        const walk = async (node, rel) => {
+            for (const [name, ent] of Object.entries(node.files || {})) {
+                if (!name || name === '.' || name === '..' || /[\\/\0]/.test(name)) continue;
+                const r = rel ? `${rel}/${name}` : name;
+                const dest = path.resolve(root, r);
+                if (!dest.startsWith(root + path.sep)) continue;
+                if (ent && typeof ent.files === 'object') {
+                    await fs.promises.mkdir(dest, { recursive: true });
+                    await walk(ent, r);
+                    continue;
+                }
+                if (!ent || ent.link || ent.unpacked || ent.offset == null) continue;
+                const size = Number(ent.size) || 0;
+                total += size;
+                if (maxBytes && total > maxBytes) {
+                    const e = new Error(`expands past the ${maxBytes}-byte extraction ceiling`);
+                    e.sizeExceeded = true;
+                    throw e;
+                }
+                if (++count > MAX_WALK_ENTRIES) return;
+                await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+                const out = await fs.promises.open(dest, 'w');
+                try {
+                    let pos = base + Number(ent.offset);
+                    let left = size;
+                    const chunk = Buffer.alloc(Math.min(1 << 20, Math.max(size, 1)));
+                    while (left > 0) {
+                        const { bytesRead } = await fd.read(chunk, 0, Math.min(chunk.length, left), pos);
+                        if (!bytesRead) throw new Error(`asar entry ${r} runs past the end of the archive`);
+                        await out.write(chunk, 0, bytesRead);
+                        pos += bytesRead;
+                        left -= bytesRead;
+                    }
+                } finally { await out.close(); }
+            }
+        };
+        await walk(header, '');
+        if (!count) throw new Error('the asar archive holds no packed files');
+    } finally { await fd.close(); }
+}
+
+// An Electron program unpacked from its installer still hides its own code in
+// resources/app.asar. Open every .asar in the tree next to itself
+// (<name>.asar.extracted/) and say where the program starts.
+async function unpackAsars(extractDir, opts = {}) {
+    const found = [];
+    const scan = async (dir, depth) => {
+        if (depth > 6 || found.length >= 4) return;
+        for (const ent of await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+            const full = path.join(dir, ent.name);
+            if (ent.isDirectory()) { if (!/^node_modules$|\.asar\.(unpacked|extracted)$/i.test(ent.name)) await scan(full, depth + 1); }
+            else if (ent.isFile() && /\.asar$/i.test(ent.name)) found.push(full);
+        }
+    };
+    await scan(extractDir, 0);
+    const done = [];
+    for (const file of found) {
+        const dest = `${file}.extracted`;
+        try {
+            const st = await fs.promises.stat(file);
+            if (st.size > 512 * 1024 * 1024) continue;
+            await fs.promises.mkdir(dest, { recursive: true });
+            await asarStep(file, dest, { maxBytes: opts.maxBytes });
+            let main = null;
+            try {
+                const pkg = JSON.parse(await fs.promises.readFile(path.join(dest, 'package.json'), 'utf8'));
+                if (pkg && typeof pkg.main === 'string') main = pkg.main.replace(/^\.\//, '');
+            } catch (_) { /* no manifest */ }
+            if (!main) for (const guess of ['index.js', 'main.js']) {
+                if (await fs.promises.stat(path.join(dest, guess)).then(() => true, () => false)) { main = guess; break; }
+            }
+            done.push({ asar: path.relative(extractDir, file).split(path.sep).join('/'), dir: path.relative(extractDir, dest).split(path.sep).join('/'), main });
+        } catch (_) { await rmrf(dest); }
+    }
+    return done;
 }
 
 /** Whether bytes begin with a tar header: the "ustar" marker, or none at all
@@ -495,6 +609,7 @@ function sniffFormat(buf) {
 }
 
 function sniffStrong(buf) {
+    if (isAsarHead(buf)) return 'asar';
     if (asciiAt(buf, 0, 'MSCF') && bytesAt(buf, 4, [0, 0, 0, 0])) return 'cab';
     if (asciiAt(buf, 0, 'ISc(')) return 'installshield-cab';
     if (bytesAt(buf, 0, [0x53, 0x5A, 0x44, 0x44, 0x88, 0xF0, 0x27, 0x33]) ||   // SZDD
@@ -1161,6 +1276,11 @@ async function extractArchive(buffer, filename, opts = {}) {
         const unwrapped = unwrapping
             ? await unwrapContainer(used.handler.unwrap, extractDir, opts).catch(() => [])
             : [];
+        // Electron programs: open app.asar where it lies, so the listing below
+        // already shows the program's own JavaScript.
+        const electronApps = (used.handler?.name !== 'asar' && (opts._depth || 0) < 2)
+            ? await unpackAsars(extractDir, { maxBytes: MAX_EXTRACTED_BYTES }).catch(() => [])
+            : [];
 
         // Persist mode hands these files to a sandboxed reader (uid 1000); the
         // archive's stored modes/owner may not grant it read/traversal, so
@@ -1233,6 +1353,7 @@ async function extractArchive(buffer, filename, opts = {}) {
             tool: handler.tool,
             ...(unwrapped.length ? { unwrapped } : {}),
             ...(handler.innerArchive ? { innerFormat: handler.innerArchive } : {}),
+            ...(electronApps.length ? { electronApps } : {}),
             archiveBytes: size,
             entryCount: files.length,
             extractedBytes,
@@ -1247,6 +1368,7 @@ async function extractArchive(buffer, filename, opts = {}) {
                 truncated ? `Listing shows the first ${maxEntries} of ${files.length}${walked.capped ? '+' : ''} files; \`topLevel\` summarizes every top-level directory (file count + bytes). Use list_directory / scan_source_files on a subdirectory to see the rest.` : '',
                 walked.droppedSymlinks.length ? `${walked.droppedSymlinks.length} symlink(s) pointing outside the extraction directory were removed.` : '',
                 unwrapped.length ? `Nested package payloads were unpacked in place: ${unwrapped.join(', ')}.` : '',
+                electronApps.length ? `ELECTRON APPLICATION: its own code is JavaScript inside ${electronApps.map(e => e.asar).join(', ')}, already unpacked to ${electronApps.map(e => `${e.dir}/${e.main ? ` (starts at ${e.main})` : ''}`).join(', ')}. Analyse that JavaScript first; the large .exe and the .dll/.pak files beside it are the stock Electron runtime.` : '',
                 handler.innerArchive ? `The decompressed file is itself a ${handler.innerArchive} archive — call extract_archive again with path set to that entry to open it.` : '',
                 passwordWarning || '',
                 lockedEntries.length

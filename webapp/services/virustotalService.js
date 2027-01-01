@@ -276,6 +276,17 @@ async function scrapeLookup(resource, type, view, timeout) {
     for (const a of attempts) {
         try {
             const r = await a.run();
+            // The page must be about THIS resource. Without a session the
+            // GUI often shows its landing page or other files' records; passed
+            // on as a result, that read as "telemetry" about the sample.
+            const body = String(r?.content || '');
+            const needle = String(resource).toLowerCase().replace(/^https?:\/\//, '').replace(/\/$/, '');
+            const about = body.toLowerCase().includes(needle) || (type === 'file' && body.toLowerCase().includes(needle.slice(0, 32)));
+            const hasData = /last_analysis|malicious|undetected|harmless|suspicious|security vendors?|detections?/i.test(body);
+            if (r?.success && body.length > 200 && !(about && hasData)) {
+                lastErr = `the public page did not show this ${type.replace('_', ' ')}'s record (no API key is configured, and without one the site returns its start page or unrelated records)`;
+                continue;
+            }
             if (r?.success && (r.content || '').length > 200) {
                 return {
                     success: true,
@@ -298,7 +309,8 @@ async function scrapeLookup(resource, type, view, timeout) {
         success: false,
         resource,
         resource_type: type,
-        error: `all scrape engines failed — last error: ${lastErr}`,
+        error: `No VirusTotal result: ${lastErr}`,
+        note: 'This is NOT a finding about the resource: it says nothing about whether it is detected. Report the lookup as not possible. (An administrator can set VIRUSTOTAL_API_KEY for real detection data.)',
         gui_url: guiUrl,
     };
 }

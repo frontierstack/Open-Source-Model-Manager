@@ -196,8 +196,14 @@ def _sections_table(rows):
 
 @core.guarded
 def binary_info(params):
-    path = core.locate(params)
+    from . import triage
+    path, is_dir = triage.resolve_target(params)
+    if is_dir:
+        return triage.describe_folder(path, params)
     det = core.detect(path)
+    if det['kind'] not in ('elf', 'pe', 'dotnet', 'macho', 'dos'):
+        # Scripts, documents, shortcuts, archives, Java, data: one description each.
+        return triage.describe_file(path)
     cap = number(params, 'max_items', 'maxItems', 'limit', default=250, lo=10, hi=5000)
     size = det['size']
     with open(path, 'rb') as f:

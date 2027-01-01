@@ -348,6 +348,7 @@ const selfCorrect = require('./services/selfCorrect');
 const skillTimeout = require('./services/skillTimeout');
 const assistantQueue = require('./services/assistantQueue');
 const swarmBoard = require('./services/swarmBoard');
+const indicatorPivot = require('./services/indicatorPivot');
 const reportBuilder = require('./services/reportBuilder');
 // Templates attached to a system prompt, and the engine that keeps an HTML
 // one exactly as its author made it.
@@ -18383,7 +18384,7 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                 || (head4[0] === 0x4d && head4[1] === 0x5a)                                                           // MZ / PE / .NET
                 || [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe].includes(buffer.length >= 4 ? buffer.readUInt32BE(0) : 0)
                 || head4.toString('latin1') === 'dex\n'
-                || /\.(exe|dll|sys|scr|ocx|cpl|elf|so|dylib|ko|efi|apk|jar|dex|class|pyc|pyd)$/i.test(String(filename || ''));
+                || /\.(exe|dll|sys|scr|ocx|cpl|elf|so|dylib|ko|efi|apk|jar|dex|class|pyc|pyd|lnk|asar|hta|docm|xlsm|pptm|one)$/i.test(String(filename || ''));
             // Name the parser that is ALREADY in the sandbox: without this the
             // model web-searched for one and pip-installed inside its script.
             const hint = isAudio
@@ -18395,7 +18396,7 @@ app.post('/api/chat/upload', requireAuth, chatUploadRawBody, async (req, res) =>
                         : isPcap
                             ? `Parse with run_python — dpkt is preinstalled (dpkt.pcap.Reader / dpkt.pcapng.Reader). Use the path EXACTLY as written above.`
                             : isProgram
-                                ? `This is a program file. Start with binary_info(path="${onDisk}") — it says what it is (format, compiler/language, packer) and which tool to use next: unpack_binary if it is packed, decompile for its code (native, .NET, Java/Android, Python), extract_strings for its text. Do not parse it by hand in run_python. Use the path EXACTLY as written above.`
+                                ? `Start with binary_info(path="${onDisk}") — it says what the file is (program, shortcut, document with macros, script, archive) and which tool to use next: unpack_binary if it is packed, decompile for its code (native, .NET, Java/Android, Python), deobfuscate_script for scripts, extract_archive for installers and archives. Do not parse it by hand in run_python. Use the path EXACTLY as written above.`
                                 : `Read with run_python (open(..., 'rb')) or other sandbox skills. Use the path EXACTLY as written above.`;
             const marker =
                 `[Binary file uploaded: ${filename} (${finalMime}, ${buffer.length} bytes). ` +
@@ -22624,7 +22625,7 @@ const chatStreamHandlerInner = async (req, res) => {
             const lastText = typeof lastUser?.content === 'string' ? lastUser.content
                 : Array.isArray(lastUser?.content) ? lastUser.content.map(p => (p && p.text) || '').join('\n') : '';
             if (/Start with binary_info\(path=/.test(lastText)) {
-                for (const n of ['binary_info', 'decompile', 'unpack_binary', 'extract_strings', 'disassemble', 'hex_dump']) preflightForcedTools.add(n);
+                for (const n of ['binary_info', 'decompile', 'unpack_binary', 'deobfuscate_script', 'extract_strings', 'disassemble', 'hex_dump']) preflightForcedTools.add(n);
             }
         } catch (_) { /* best effort */ }
 
@@ -23641,6 +23642,67 @@ const chatStreamHandlerInner = async (req, res) => {
                 return true;
             } catch (e) { console.warn('[Swarm] fresh eyes skipped:', e.message); return false; }
         };
+        // ── Addresses found INSIDE the material are followed ───────────────
+        // Nothing is looked up about a sample before its content was read.
+        // When an analysis step names an address (a C2, a download URL, a
+        // webhook), a teammate follows it while the lead keeps analysing; with
+        // no free teammate the lead is told to do it as its next step.
+        const pivotSeen = new Set();
+        let pivotBatches = 0;
+        // Only on a turn that takes a sample apart: set by the first
+        // reverse-engineering call, so a config file or web page that merely
+        // contains links never starts a lookup.
+        let sampleTurn = false;
+        // A follow-up in a chat that is already such an analysis (the persona
+        // says so, or the planner read the turn as security work) counts from
+        // its first call: the sample was opened in an earlier turn.
+        try { sampleTurn = /\b(?:malware|reverse engineer|threat (?:research|analyst)|incident respon)/i.test(String(userInstructionText || '').slice(0, 4000)) || /security or forensics/i.test(String((handoff && handoff.reason) || '')); } catch (_) { /* stays off */ }
+        const callIndicatorPivot = (texts, where) => {
+            try {
+                if (process.env.INDICATOR_PIVOT === '0' || req.delegate || req.sidecar || (req.argus && req.argus.mode)) return false;
+                if (!toolCtx || handoff.toolsForbidden || turnEnded || streamAbortController.signal.aborted) return false;
+                const found = [];
+                for (const t of texts) for (const f of indicatorPivot.extract(t)) found.push(f);
+                if (!found.length) return false;
+                const news = indicatorPivot.fresh(found, pivotSeen, { askText: `${latestUserText || ''}\n${userInstructionText || ''}` });
+                if (!news.length || pivotBatches >= INDICATOR_PIVOT_MAX) return false;
+                if (webSearchBanned(`${userInstructionText || ''}\n${latestUserText || ''}`)) return false;
+                pivotBatches += 1;
+                const shown = news.slice(0, 8).map(n => n.value).join(', ');
+                const jobs = toolCtx._assistantJobs;
+                const canTeam = jobs && toolCtx.assistantModel && !(modelRoles && modelRoles.mode === 'off') && !(handoff.engaged && !handoff.legwork)
+                    && !assistantDraining && !assistantRevising && jobs.size < (toolCtx.assistantMaxJobs || ASSISTANT_MAX_JOBS);
+                if (!canTeam) {
+                    if (!pendingJobsNote) pendingJobsNote = { role: 'system', content: `[The material itself names ${news.length === 1 ? 'an address' : 'addresses'}: ${shown}. Follow ${news.length === 1 ? 'it' : 'them'} as soon as the step you are on is done: dns_lookup, virustotal_lookup, then read the exact address with web (a read only). If it serves a file, download_file it into /workspace/stages/ and analyse that as the next stage. Then come back to the remaining analysis.]` };
+                    console.log(`[Chat Stream] Indicator pivot: ${news.length} address(es) from ${where} — told ${targetModel} to follow them (${shown.slice(0, 160)})`);
+                    return true;
+                }
+                const assistant = toolCtx.assistantModel;
+                const item = indicatorPivot.buildJob(news, { goal: (toolCtx._handoffGoal && toolCtx._handoffGoal.userText) || leadHandoff.cleanAsk(latestUserText), where });
+                const chip = openHandoffChip({
+                    type: 'native_tool_call', label: 'ask_assistant', model: targetModel,
+                    purpose: `A teammate follows ${news.length === 1 ? 'the address' : `${news.length} addresses`} found in the material`,
+                    query: item.name.slice(0, 60),
+                    args: { requests: [{ name: item.name, task: item.task }], pivot: true },
+                    contentOffset: Math.max(0, Math.min(lastToolContentOffset, fullResponse.length)),
+                    _startedAt: Date.now(),
+                });
+                const view = Object.create(toolCtx);
+                view._assistantChipId = chip.toolCallId;
+                const started = startAssistantJobs(view, [item], assistant, { origin: 'lead' });
+                if (!started.length) { closeHandoffChip(chip, { purpose: 'No teammate was free to follow the addresses', result: { jobs: [] } }); pivotBatches -= 1; return false; }
+                console.log(`[Swarm] indicator pivot: ${news.length} address(es) from ${where} — "${item.name}" (${shown.slice(0, 160)})`);
+                logChatActivity(`Team: ${where} named ${news.length === 1 ? 'an address' : `${news.length} addresses`} — a teammate is following ${news.length === 1 ? 'it' : 'them'} (${shown.slice(0, 120)})`);
+                if (!pendingJobsNote) pendingJobsNote = { role: 'system', content: `[A teammate is now following the address${news.length === 1 ? '' : 'es'} your analysis found (${shown}): DNS, reputation, what answers there, and any file it serves (saved under /workspace/stages/). Do NOT look these up yourself. Keep analysing the material; its report is delivered to you, and a file it brings back is your next stage.]` };
+                const promises = started.map(d => (jobs.get(d.id) || {}).promise).filter(Boolean);
+                Promise.allSettled(promises).then(() => {
+                    const rows = started.map(d => jobs.get(d.id)).filter(Boolean).map(j => ({ id: j.id, name: j.name, model: j.model || assistant, status: j.status, calls: j.calls || 0, ...(typeof j.seconds === 'number' ? { seconds: j.seconds } : {}), ...(j.error ? { error: j.error } : {}) }));
+                    chip.assistantJobs = rows;
+                    closeHandoffChip(chip, { purpose: `A teammate followed the address${news.length === 1 ? '' : 'es'} found in the material${rows[0] && rows[0].status === 'done' ? '' : ' (not finished)'}`, result: { model: assistant, requestedBy: targetModel, jobs: rows } });
+                }).catch(() => {});
+                return true;
+            } catch (e) { console.warn('[Swarm] indicator pivot skipped:', e.message); return false; }
+        };
         // ── The report, written by the team ───────────────────────────────
         // fill_template was given the findings: the parts are cut into runs,
         // one agent each, and every free copy writes (the lead's own too,
@@ -23664,11 +23726,13 @@ const chatStreamHandlerInner = async (req, res) => {
             const labels = Object.fromEntries(parts.map(p => [p.id, p.label]));
             const told = [...jobs.values()].filter(j => j.status === 'done' && !j.duplicateOf && !j.fill && j.result && j.result.answer).map(j => ({ name: j.name, answer: j.result.answer }));
             const teamReports = told.length ? `WHAT THE TEAM REPORTED DURING THE WORK (more detail on the same findings):\n\n${told.map(r => `### ${r.name}\n${String(r.answer).trim().slice(0, 2500)}`).join('\n\n').slice(0, 9000)}` : '';
+            let fillSteps = [];
+            try { fillSteps = swarmBoard.stepTrail([...earlierChips, ...persistedToolChips]); } catch (_) { /* the findings still carry it */ }
             const items = groups.map(g => ({
                 name: `Report parts ${g[0].id} to ${g[g.length - 1].id}`.slice(0, 58),
                 effort: 'off',
                 fill: { base, ids: g.map(p => p.id) },
-                task: swarmBoard.buildFillJob({ title, ids: g.map(p => p.id), labels, findings, teamReports, agents: groups.length }),
+                task: swarmBoard.buildFillJob({ title, ids: g.map(p => p.id), labels, findings, teamReports, agents: groups.length, steps: fillSteps }),
             }));
             const chip = openHandoffChip({
                 type: 'native_tool_call', label: 'ask_assistant', model: targetModel,
@@ -28872,6 +28936,21 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             if (!extracted) leadFileWorkCalls = 0;
                         }
                     }
+                    // Addresses an analysis step found inside the material.
+                    try {
+                        const bodies = [];
+                        const names = [];
+                        for (const c of safeToolCalls) {
+                            const nm = c && c.function && c.function.name;
+                            if (!nm) continue;
+                            if (SAMPLE_TOOL_RE.test(nm)) sampleTurn = true;
+                            if (!sampleTurn || !indicatorPivot.ANALYSIS_TOOLS.has(nm)) continue;
+                            const tr = toolResultMessages.find(m => m && m.tool_call_id === c.id);
+                            const body = tr && typeof tr.content === 'string' ? tr.content : '';
+                            if (body && !/^\s*\{\s*"(?:error|success"\s*:\s*false)/.test(body)) { bodies.push(body); names.push(nm); }
+                        }
+                        if (bodies.length) callIndicatorPivot(bodies, [...new Set(names)].join(' / '));
+                    } catch (_) { /* advisory */ }
                     const jobsNote = pendingJobsNote;
                     pendingJobsNote = null;
                     // What teammates found since this agent's last round: a job
@@ -30835,7 +30914,7 @@ const LEGWORK_SALVAGE_EVIDENCE_CHARS = Math.max(2000, parseInt(process.env.LEGWO
 // own file-analysis calls (see scheduleArtifactLegwork).
 const ARTIFACT_PRODUCER_RE = /^(?:extract_archive|tar_extract|unzip_file|git_clone_shallow|download_file)$/;
 const ARTIFACT_FILE_WORK_RE = /^(?:run_python|run_node|run_bash|grep_code|read_file|list_directory|extract_strings|hex_dump|outline_file|scan_source_files|search_files|extract_archive|tar_extract|unzip_file|read_pdf)$/;
-const LEGWORK_TOOLS = ['share_finding', 'message_teammate', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_binary'];
+const LEGWORK_TOOLS = ['share_finding', 'message_teammate', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_binary', 'deobfuscate_script', 'dns_lookup', 'virustotal_lookup'];
 // Output cap for a background job's report round.
 const JOB_REPORT_MAX_TOKENS = Math.max(256, parseInt(process.env.JOB_REPORT_MAX_TOKENS || '900', 10) || 900);
 const ASSISTANT_AWAIT_AFTER_DELIVERY_MS = Math.max(0, parseInt(process.env.ASSISTANT_AWAIT_AFTER_DELIVERY_MS || '20000', 10) || 0);
@@ -30853,6 +30932,8 @@ const HANDOFF_AUTO_JOBS = Math.max(0, parseInt(process.env.HANDOFF_AUTO_JOBS || 
 const SWARM_SPLIT_MAX = Math.max(2, parseInt(process.env.SWARM_SPLIT_MAX || '6', 10) || 6);
 const SWARM_SPLIT_SHARD_LINES = Math.max(120, parseInt(process.env.SWARM_SPLIT_SHARD_LINES || '700', 10) || 700);
 const SWARM_SPLIT_MIN_LINES = Math.max(60, parseInt(process.env.SWARM_SPLIT_MIN_LINES || '250', 10) || 250);
+const SAMPLE_TOOL_RE = /^(?:binary_info|deobfuscate_script|decompile|disassemble|unpack_binary|unpack_upx|inspect_msi|extract_strings|gdb_batch)$/;
+const INDICATOR_PIVOT_MAX = Math.max(0, parseInt(process.env.INDICATOR_PIVOT_MAX || '3', 10) || 0);
 const FRESH_EYES_MAX = Math.max(0, parseInt(process.env.SWARM_FRESH_EYES_MAX || '2', 10) || 0);
 const SWARM_SEARCH_HUGE_LINES = Math.max(1000, parseInt(process.env.SWARM_SEARCH_HUGE_LINES || '6000', 10) || 6000);
 const SWARM_SEARCH_MIN_LINES = Math.max(400, parseInt(process.env.SWARM_SEARCH_MIN_LINES || '1500', 10) || 1500);
@@ -40080,7 +40161,22 @@ app.use((req, res) => {
                         msiNote = ` WINDOWS INSTALLER: ${uniq.join(', ')} — call inspect_msi(path="${uniq[0]}") to get its custom actions, the EXE/DLL payloads they run (carved to disk with hashes, PE facts and IOC strings), registry/persistence and installed files in ONE call. Do not parse the MSI by hand in run_python.`;
                     }
                 } catch (_) { /* advisory */ }
-                const isSourceTree = (result.entryCount || 0) >= 15;
+                // A sample, not a source tree: programs, installers, droppers or
+                // an Electron app came out. One binary_info call on the folder
+                // ranks the author's own files, names the stock runtime to skip
+                // and gives the call for each (the model otherwise ran strings
+                // over a 220 MB Electron runtime and an unopened app.asar).
+                let sampleNote = '';
+                try {
+                    const names = ((result && result.entries) || []).map(e => String((e && (e.path || e.name)) || ''));
+                    const strong = names.filter(n => /\.(exe|dll|scr|sys|ocx|cpl|jar|apk|dex|lnk|hta|asar|pyc|elf|so|dylib|docm|xlsm|pptm|iso|img|vhd|enc)$/i.test(n)).length;
+                    const droppers = names.filter(n => /\.(vbs|vbe|jse|wsf|ps1|bat|cmd|js)$/i.test(n)).length;
+                    if ((result.electronApps && result.electronApps.length) || strong || (droppers && (result.entryCount || 0) < 15)) {
+                        if (ctx && ctx._forcedToolNames instanceof Set) for (const n of ['binary_info', 'deobfuscate_script', 'decompile', 'grep_code', 'read_file']) ctx._forcedToolNames.add(n);
+                        sampleNote = ` NEXT: binary_info(path="/workspace/archives/${dirName}") looks at this whole folder in one call: which files are the author's own and in what order to read them, which are only a stock runtime to skip, which data is encrypted, and the exact tool for each.`;
+                    }
+                } catch (_) { /* advisory */ }
+                const isSourceTree = (result.entryCount || 0) >= 15 && !sampleNote;
                 if (isSourceTree && ctx && ctx._forcedToolNames instanceof Set) {
                     ctx._forcedToolNames.add('scan_source_files');
                     ctx._forcedToolNames.add('grep_code');
@@ -40099,7 +40195,7 @@ app.use((req, res) => {
                             : '') +
                         (isSourceTree
                             ? `Extracted ${result.entryCount} files into the conversation workspace under archives/${dirName}/. This is a whole source tree — survey it with ONE scan_source_files call (dirPath="archives/${dirName}", paged: repeat with the returned startIndex) and use grep_code / outline_file for targeted questions. Do NOT read_file every file one at a time: at this breadth whole-file reads flood your context window and evict earlier findings. Reserve read_file for the handful of files that actually matter.`
-                            : `Files extracted into the conversation workspace. Each entry's \`path\` is workspace-relative — pass it to read_file to inspect contents (e.g. read_file(filePath="${result.entries?.[0]?.path || 'archives/.../foo'}")).`) + msiNote,
+                            : `Files extracted into the conversation workspace. Each entry's \`path\` is workspace-relative — pass it to read_file to inspect contents (e.g. read_file(filePath="${result.entries?.[0]?.path || 'archives/.../foo'}")).`) + msiNote + sampleNote,
                 };
             } catch (e) {
                 return { error: e.message || String(e) };

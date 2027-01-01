@@ -473,6 +473,16 @@ function userDemandsResearch(text) {
     if (toolsForbidden) return false; // "no web searches" wins
     return USER_RESEARCH_DIRECTIVE_RE.test(ask);
 }
+const FILE_LINK_RE = /https?:\/\/[^\s<>"')]+?\.(?:exe|dll|msi|scr|sys|zip|7z|rar|tar|gz|tgz|bz2|xz|iso|img|vhdx?|jar|apk|dex|bin|elf|dmg|pkg|deb|rpm|ps1|vbs|vbe|jse?|hta|lnk|bat|cmd|wsf|docm?|docx|xls[xmb]?|ppt[xm]?|rtf|one|pcap(?:ng)?|evtx|pyc?|sh|asar|vsix|whl|nupkg|cab|appx|msix|dat|enc|eml|msg|svg|chm)(?=[?#]|$)/i;
+// Every link in the ask points at a file, and nothing in the words asks for research.
+function isFileLinkAsk(text) {
+    const ask = String(text || '');
+    const urls = ask.match(/https?:\/\/[^\s<>"')]+/gi) || [];
+    if (!urls.length || !urls.every(u => FILE_LINK_RE.test(u))) return false;
+    const rest = ask.replace(/https?:\/\/[^\s<>"')]+/gi, ' ');
+    return !USER_RESEARCH_DIRECTIVE_RE.test(rest) && !RESEARCH_RE.test(rest) && !LOOKUP_NEED_RE.test(rest);
+}
+
 function needsLookup(text) {
     const raw = cleanAsk(text);
     if (!raw) return false;
@@ -484,6 +494,11 @@ function needsLookup(text) {
     // lead tried to hand the one page off (refused as read_it_yourself — a
     // wasted round and a failed chip).
     if (isSingleReadAsk(ask)) return false;
+    // A link to a FILE (a program, archive, document or script to fetch and
+    // take apart) is material, not a question for the web: a lookup planned
+    // before anyone opened it searched for the file name and downloaded the
+    // file a second time beside the lead.
+    if (isFileLinkAsk(ask)) return false;
     if (URL_RE.test(ask)) return true;
     if (BUILD_OBJ.test(ask) && !RESEARCH_RE.test(ask) && !LOOKUP_NEED_RE.test(ask)) return false;
     // One current fact (a score, a price, the weather, a date) is one search
@@ -1640,6 +1655,7 @@ function buildJobPartnerLine({ partnerModel, maxJobs }) {
 }
 
 module.exports = {
+    isFileLinkAsk,
     isLightLookup,
     stripSystemNotes,
     isSingleLookup,

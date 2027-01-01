@@ -2802,7 +2802,7 @@
   },
   {
     "name": "binary_info",
-    "description": "First look at an unknown executable: type, compiler, packer, what it can do, addresses and URLs in it, and the next step. ELF, PE, .NET, Mach-O; Go, Rust and Python bundles recognised; also names JAR/APK/pyc/archives and the tool that opens them.",
+    "description": "First look at ANY unknown file or folder: what it is, what it can do, the addresses in it, and the exact next tool. Programs (ELF, PE, .NET, Mach-O, Go, Rust), scripts, Office documents, PDFs, shortcuts, Java/Android, archives, encrypted data. On a folder (an unpacked installer or archive) it says where to start and which files are only a stock runtime.",
     "type": "tool",
     "parameters": {
       "path": "string",
@@ -2810,19 +2810,41 @@
       "full": "boolean?",
       "max_items": "number?"
     },
-    "systemPrompt": "binary_info is the first call on any unknown executable: binary_info(path=...). ONE call answers: what it is (type, architecture, language/compiler: C/C++, Go with version, Rust, .NET, Delphi, PyInstaller, Nuitka, AutoIt), static/stripped and security flags, sections with entropy and flags (HIGH-ENTROPY, WRITABLE+EXECUTABLE, EMPTY-ON-DISK), the packer or protector (UPX incl. altered headers, commercial protectors, installers, .NET obfuscators), what the imports enable (network, injection, persistence, anti-debug, encryption...), TLS callbacks, signer, resources, appended data, embedded files, hashes (sha256/sha1/md5/imphash) - AND where it points: `indicators` (URLs, IPs, domains, paths, registry keys, commands) and `hiddenStrings` (strings hidden with a one-byte XOR, already decoded - usually the C2 and config). So do not call extract_strings just to get indicators, and do not repeat binary_info on the same file. Follow its `next` field: it names the exact tool for this file (unpack_binary if packed, decompile for code, extract_archive for installers). Options: symbols=true lists symbol names; full=true shows every section; max_items raises the import cap.",
+    "systemPrompt": "binary_info is the first call on any unknown file, and on any folder an archive or installer unpacked into: binary_info(path=...). FOLDER: returns whatThisIs (e.g. an Electron app, a Java program with its own runtime), stockRuntimeSkipped (files that are a stock runtime: do not analyse them), startHere (the author's own files in the order to read them, each with its exact next call), encryptedData (blobs whose key is in the code beside them) and indicatorsInScripts. Work down startHere. PROGRAM: type, architecture, language/compiler (C/C++, Go, Rust, .NET, Delphi, PyInstaller, Nuitka, AutoIt), sections with entropy, packer or protector, what the imports enable, signer, resources, appended data, hashes, `indicators` (URLs, IPs, domains, paths, registry keys, commands) and `hiddenStrings` (XOR-hidden strings, already decoded). SCRIPT / HTML: language, signs of obfuscation, indicators, the lines that download, run, persist or send data. SHORTCUT (.lnk): the command it really runs. OFFICE: macros saved as files, auto-run and suspicious keywords, remote templates. PDF: script, launch and open actions, links. DATA: entropy and what is embedded. Follow the `next` field: it names the tool for this file (unpack_binary, decompile, deobfuscate_script, extract_archive, inspect_msi). Do not call extract_strings just for indicators and do not repeat binary_info on the same path. Options: symbols=true, full=true, max_items.",
+    "enabled": true,
+    "sandbox": true,
+    "workspace": true,
+    "network": "none",
+    "timeoutMs": 240000,
+    "code": "def execute(params):\n    \"\"\"Thin wrapper: the work is in the sandbox image's msre package (sandbox-runtime/msre).\"\"\"\n    try:\n        from msre import info\n    except ImportError as e:\n        return {'success': False, 'error': 'the binary-analysis library is missing from the sandbox image (%s). Rebuild it: sudo ./update.sh --no-pull --force sandbox-runtime' % e}\n    return info.binary_info(params)\n",
+    "memory": "2g",
+    "cpus": "2.0",
+    "hints": {
+      "path": "file or folder under /workspace",
+      "symbols": "true lists symbol names",
+      "full": "true shows every section"
+    }
+  },
+  {
+    "name": "deobfuscate_script",
+    "description": "Make an obfuscated script readable: JavaScript, PowerShell, VBScript/VBA, batch, Python, HTML/HTA. Peels base64, gzip, hex, character-code and -EncodedCommand layers and replaces JavaScript string-decoder calls with their strings (only the decoder is run, never the script). Returns the readable file, recovered strings, indicators and what the script does.",
+    "type": "tool",
+    "parameters": {
+      "path": "string",
+      "max_chars": "number?"
+    },
+    "systemPrompt": "deobfuscate_script(path=...) is the step between \"this script is obfuscated\" and reading it. It writes the readable script to `readableFile` (read_file / grep_code that, and quote its line numbers), lists `stringDecoders` (JavaScript decoder functions whose calls were replaced), `layers` (each encoding that was removed and what came out), `payloads` (programs or archives that were hidden inside, saved as files: run binary_info on them), `indicators` and `whatItDoes` (the lines that download, run, persist, decrypt or send data). Use it instead of re-writing a decoder in run_python. If it says nothing could be removed, read the decoding routine and reproduce only that routine in run_python, or run only the decoder function with run_node; never run the whole script. Keys and passwords it reveals are the way into the next stage: an encrypted file beside the script is opened with them.",
     "enabled": true,
     "sandbox": true,
     "workspace": true,
     "network": "none",
     "timeoutMs": 180000,
-    "code": "def execute(params):\n    \"\"\"Thin wrapper: the work is in the sandbox image's msre package (sandbox-runtime/msre).\"\"\"\n    try:\n        from msre import info\n    except ImportError as e:\n        return {'success': False, 'error': 'the binary-analysis library is missing from the sandbox image (%s). Rebuild it: sudo ./update.sh --no-pull --force sandbox-runtime' % e}\n    return info.binary_info(params)\n",
     "memory": "2g",
     "cpus": "2.0",
+    "code": "def execute(params):\n    \"\"\"Thin wrapper: the work is in the sandbox image's msre package (sandbox-runtime/msre).\"\"\"\n    try:\n        from msre import script\n    except ImportError as e:\n        return {'success': False, 'error': 'the script de-obfuscator is missing from the sandbox image (%s). Rebuild it: sudo ./update.sh --no-pull --force sandbox-runtime' % e}\n    return script.deobfuscate_script(params)\n",
     "hints": {
-      "path": "file under /workspace",
-      "symbols": "true lists symbol names",
-      "full": "true shows every section"
+      "path": "script or text file under /workspace",
+      "max_chars": "leave out"
     }
   },
   {

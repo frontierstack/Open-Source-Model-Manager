@@ -16,7 +16,7 @@ import struct
 import subprocess
 import time
 
-VERSION = '2.0'
+VERSION = '2.1'
 WORKSPACE = '/workspace'
 CACHE_DIR = os.path.join(WORKSPACE, '.cache', 're')
 OUT_DIR = os.path.join(WORKSPACE, 'decompiled')

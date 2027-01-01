@@ -569,6 +569,44 @@ def java(path, det, params):
         res['entryPoint'] = entry_class
         res['entryPointFile'] = src_file
         _show_source(res, open(src_file, errors='replace').read(), None, int(budget * 0.6), src_file, 'file')
+    # Commercial Java obfuscators (Allatori, Zelix, Stringer) replace every
+    # string by a call to a decryptor; some key it on the CALLER's class and
+    # method name. Say so up front, with what is still readable: the model
+    # otherwise spends the turn re-implementing the decryptor by hand.
+    try:
+        own_dir = os.path.dirname(src_file) if src_file else None
+        if own_dir and os.path.isdir(own_dir):
+            enc_files, caller_keyed, consts, methods = 0, False, [], set()
+            names = sorted(n for n in os.listdir(own_dir) if n.endswith('.java'))[:80]
+            for n in names:
+                try:
+                    t = open(os.path.join(own_dir, n), errors='replace').read(600000)
+                except OSError:
+                    continue
+                calls = len(re.findall(r'\b[A-Za-z_$][\w$]{0,24}\(-?\d{4,}, -?\d{4,}\)', t))
+                if calls >= 12:
+                    enc_files += 1
+                    if 'getStackTrace' in t:
+                        caller_keyed = True
+                for m in re.finditer(r'static\s+final\s+String\s+(\w+)\s*=\s*"((?:[^"\\\n]|\\.){3,200})"', t):
+                    if len(consts) < 25 and re.search(r'[A-Za-z]{3}', m.group(2)):
+                        consts.append('%s.%s = "%s"' % (n[:-5], m.group(1), m.group(2)))
+                for m in re.finditer(r'(?:public|private|protected)\s+(?:static\s+)?[\w<>\[\], ]+\s+([a-z][A-Za-z0-9]{5,40})\s*\(', t):
+                    if re.search(r'[a-z][A-Z]', m.group(1)):
+                        methods.add(m.group(1))
+            if enc_files:
+                res['stringEncryption'] = ('%d of %d classes in the author\'s package hide their strings behind a decryptor call with two numbers%s. '
+                                           'Do not try to decode them all: at most ONE attempt, and only for the class that holds the network code. '
+                                           'What the program does is still readable without them: the method names (not renamed), the order of calls in main, '
+                                           'the libraries it uses and the constants below.' % (
+                                               enc_files, len(names),
+                                               ', and the key depends on the calling class and method (it reads the stack trace), so the routine gives wrong text when it is called or re-implemented without the caller\'s names' if caller_keyed else ''))
+                if consts:
+                    res['plainConstants'] = consts
+                if methods:
+                    res['methodNames'] = ', '.join(sorted(methods)[:120])
+    except Exception:  # noqa: BLE001 — advisory only
+        pass
     res['next'] = ('The full source is in %s: grep_code(directory=..., pattern="http|exec\\(|Cipher|DexClassLoader|getDeviceId|sendTextMessage|Base64") '
                    'finds the interesting parts; decompile(path, function="pkg.Class") or "Class.method" shows one.') % res['sourceDir']
     return res

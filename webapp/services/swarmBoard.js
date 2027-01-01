@@ -558,7 +558,42 @@ function splitParts(parts, n) {
 }
 // What one agent is told: its parts, how to fill them, and the findings that
 // are the ONLY source for what it writes.
-function buildFillJob({ title = '', ids = [], labels = {}, findings = '', teamReports = '', agents = 1 }) {
+// The investigation as it was actually done, from the turn's tool record: one
+// line per step, in order, failures included. A report part that says how the
+// findings were reached is written from this, so it cannot drift into steps
+// that never ran or leave out the attempts that failed.
+const TRAIL_SKIP = new Set(['first_pass', 'await_assistant', 'fill_template', 'context_handoff', 'team_board', 'share_finding', 'message_teammate', 'find_tools', 'escalate']);
+function stepTrail(chips, { max = 70 } = {}) {
+    const lines = [];
+    const short = (v, n) => { const t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
+    for (const c of Array.isArray(chips) ? chips : []) {
+        if (!c || !c.label || TRAIL_SKIP.has(c.label)) continue;
+        const a = (c.args && typeof c.args === 'object') ? c.args : {};
+        if (c.label === 'ask_assistant') {
+            if (a.teamFill) continue;
+            const names = (Array.isArray(a.requests) ? a.requests : []).map(r => r && r.name).filter(Boolean);
+            lines.push(`teammate job${names.length === 1 ? '' : 's'}: ${short(names.join('; ') || c.purpose, 160)}${a.pivot ? ' (following addresses found in the material)' : a.freshEyes ? ' (a second, independent attempt at a step that kept failing)' : ''}`);
+            continue;
+        }
+        const target = a.path || a.filePath || a.url || a.directory || a.dirPath || a.codeFile || a.resource || a.domain || a.query || a.pattern || a.archiveId || (Array.isArray(a.urls) ? a.urls[0] : '') || '';
+        const crashed = /^run_(?:python|node)$/.test(c.label) && /Traceback \(most recent|"returncode":\s*[1-9]|SyntaxError|NameError/.test(String(c.preview || ''));
+        const failed = c.status === 'failed' || c.status === 'error' || !!c.error || crashed;
+        const secs = typeof c.durationMs === 'number' && c.durationMs >= 1000 ? `, ${Math.round(c.durationMs / 1000)} s` : '';
+        lines.push(`${c.label}${target ? ` on ${short(target, 110)}` : ''}${c.purpose ? ` — ${short(c.purpose, 140)}` : ''} [${failed ? `FAILED${c.error ? `: ${short(c.error, 90)}` : ''}` : 'ok'}${secs}]`);
+    }
+    // Runs of the same tool on the same thing (ten tries at one decoder) fold into one line.
+    const folded = [];
+    for (const l of lines) {
+        const key = l.replace(/ — .*$/, '').replace(/ \[.*$/, '');
+        const last = folded[folded.length - 1];
+        if (last && last.key === key) { last.n += 1; last.fail += /\[FAILED/.test(l) ? 1 : 0; last.line = l; } else folded.push({ key, n: 1, fail: /\[FAILED/.test(l) ? 1 : 0, line: l });
+    }
+    const out = folded.map(f => (f.n > 1 ? `${f.line} (${f.n} attempts in a row${f.fail ? `, ${f.fail} failed` : ''})` : f.line));
+    const kept = out.length > max ? [...out.slice(0, Math.floor(max * 0.6)), `… ${out.length - max} steps left out …`, ...out.slice(-(max - Math.floor(max * 0.6)))] : out;
+    return kept.map((l, i) => `${i + 1}. ${l}`);
+}
+
+function buildFillJob({ title = '', ids = [], labels = {}, findings = '', teamReports = '', agents = 1, steps = [] }) {
     return [
         `[REPORT JOB — you write ${ids.length} part${ids.length === 1 ? '' : 's'} of one report from the user's HTML template${agents > 1 ? '; teammates write the other parts at the same time' : ''}.]`,
         `Report: ${title || 'the report'}`,
@@ -573,6 +608,7 @@ function buildFillJob({ title = '', ids = [], labels = {}, findings = '', teamRe
         '',
         'FINDINGS (everything the report rests on):',
         String(findings || '').trim(),
+        ...(steps && steps.length ? ['', 'STEPS TAKEN, IN ORDER (the tool record of this investigation; the purpose after each dash is the analyst\'s own note). A part that describes HOW the findings were reached — the path, method or trail of the investigation — is written from this list together with the findings: what was examined, with which technique, what it showed, and what that led to next. Say it in analyst terms (unpacked the installer, decoded the string table, decrypted the payload), name failed attempts as such, and never add a step that is not in this list.', ...steps] : []),
         ...(teamReports ? ['', teamReports] : []),
     ].join('\n');
 }
@@ -589,7 +625,8 @@ function buildTeamTask({ ask, lanes, material = [], context = '', instructions =
         ...(material.length ? ['', 'MATERIAL ON HAND (paths on the server):', ...material.slice(0, 24).map(m => `- ${m}`)] : []),
         '',
         'Rules:',
-        '- Side work is a step the lead would otherwise have to do AFTER its own analysis and that does not depend on it: finding out what OUTSIDE sources say about the material (its file hash, names, addresses, products or versions it carries, known reports about it), or working through a clearly SEPARATE part of large material (one of several files, archives or pages).',
+        '- Side work is a step that does not depend on the lead\'s own analysis: working through a clearly SEPARATE part of large material (one of several files, archives or pages), or finding out what OUTSIDE sources say about something the REQUEST ITSELF names in words (a product, a version, a vulnerability id, a package, a company).',
+        '- A file, sample or link that nobody has opened yet is NOT something to research: no job that searches the web for its file name, its hash or its download address, and none that downloads it a second time. What is inside it decides what is worth looking up; addresses and names found during the analysis are followed then, automatically.',
         '- Never the main line: no job that opens and analyses the same material the lead analyses, none that repeats the request in other words, none that re-checks another job, none that writes the report or the answer.',
         '- Only work an agent can really do on the server with tools (read and unpack files under /workspace, run scripts, search and read the web). It cannot run or install the material on a real machine or watch it execute.',
         '- Each job line stands alone: copy into it the exact path, address or value it works on, and anything needed to open it (a password the user gave).',
@@ -623,5 +660,5 @@ module.exports = {
     sameName, findTeammate,
     createBoard, cacheKey, cacheKind, isMutating, targetOf, summarizeResult, stableStringify,
     renderForAgent, renderForLead, renderGoals, wantsSplit, fileShards, buildShardJobs, buildSplitTask,
-    wantsSearch, searchParts, numberedPart, buildSearchJobs, buildFreshEyesJob, buildTeamTask, sameStepRetried, splitParts, buildFillJob,
+    wantsSearch, searchParts, numberedPart, buildSearchJobs, buildFreshEyesJob, buildTeamTask, stepTrail, sameStepRetried, splitParts, buildFillJob,
 };

@@ -980,6 +980,7 @@ const RESOLVABLE_READ_PATH_ARGS = {
     hex_dump: ['path'],
     gdb_batch: ['path'],
     unpack_binary: ['path'],
+    deobfuscate_script: ['path'],
     unpack_upx: ['path'],
     inspect_msi: ['path'],
     // Reads the source, writes only its build output.
