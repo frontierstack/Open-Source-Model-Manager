@@ -1003,6 +1003,8 @@ export default async function (ompApi: ExtensionAPI) {
                 return { summary: data.summary, model: String(data.model || ""), seconds: Number(data.seconds) || 0 };
             };
 
+            // Under omp's 30 s limit for an extension handler (see session_before_compact).
+            const COMPACT_BUDGET_MS = Math.min(28000, Math.max(5000, Number(process.env.MODELSERVER_COMPACT_BUDGET_MS) || 24000));
             const PRESUMMARIZE_AT = Math.min(0.95, Math.max(0.1, Number(process.env.MODELSERVER_PRESUMMARIZE_AT) || 0.5));
             // Below this much new (serialized) text a background update is not
             // worth a model call: Pi's own compaction of it takes seconds anyway.
@@ -1101,11 +1103,25 @@ export default async function (ompApi: ExtensionAPI) {
                     thresholdPercent: prep.settings.thresholdPercent,
                     thresholdTokens: prep.settings.thresholdTokens,
                 };
-                const signal: AbortSignal | undefined = event.signal;
                 const started = Date.now();
+                // omp ends an extension handler after 30 s ("handler timed out
+                // after 30000ms") and the compaction with it. This one gets a
+                // budget under that: when the summary is not there in time, it
+                // steps aside and omp compacts by itself.
+                const budget = new AbortController();
+                const budgetTimer = setTimeout(() => budget.abort(), COMPACT_BUDGET_MS);
+                const outer: AbortSignal | undefined = event.signal;
+                const onOuter = () => budget.abort();
+                if (outer) { if (outer.aborted) budget.abort(); else outer.addEventListener("abort", onOuter, { once: true }); }
+                const signal: AbortSignal = budget.signal;
+                const inBudget = <T,>(p: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+                    if (signal.aborted) { reject(new Error("time budget used up")); return; }
+                    signal.addEventListener("abort", () => reject(new Error("time budget used up")), { once: true });
+                    p.then(resolve, reject);
+                });
                 try {
                     // A background run that is nearly done is worth a short wait.
-                    if (bgRun) await Promise.race([bgRun, new Promise((r) => setTimeout(r, 20000))]);
+                    if (bgRun) await Promise.race([bgRun, new Promise((r) => setTimeout(r, Math.min(6000, COMPACT_BUDGET_MS / 3)))]);
                     const msgs: any[] = Array.isArray(prep.messagesToSummarize) ? prep.messagesToSummarize : [];
                     const prefixMsgs: any[] = prep.isSplitTurn && Array.isArray(prep.turnPrefixMessages) ? prep.turnPrefixMessages : [];
                     const custom = typeof event.customInstructions === "string" && event.customInstructions.trim() ? event.customInstructions : undefined;
@@ -1114,7 +1130,7 @@ export default async function (ompApi: ExtensionAPI) {
                     // turn, so the background summary mostly covers the latter.
                     const all = [...msgs, ...prefixMsgs];
                     const models = new Set<string>();
-                    const run = (body: any) => summarizeRemote(body, signal).then((r) => { models.add(r.model); return r.summary; });
+                    const run = (body: any) => inBudget(summarizeRemote(body, signal)).then((r) => { models.add(r.model); return r.summary; });
                     let summary: string;
                     let reused = 0;
                     if (!custom && bg && bg.base === prep.previousSummary && bg.keys.length && coversPrefix(all, bg.keys)) {
@@ -1167,9 +1183,16 @@ export default async function (ompApi: ExtensionAPI) {
                         },
                     };
                 } catch (e: any) {
-                    if (signal?.aborted) return undefined;
+                    if (outer?.aborted) return undefined;
+                    if (budget.signal.aborted) {
+                        try { if (ctx?.hasUI) ctx.ui.notify(`The fast summary was not ready within ${Math.round(COMPACT_BUDGET_MS / 1000)}s; omp is compacting by itself`, "info"); } catch { /* status only */ }
+                        return undefined;
+                    }
                     console.error(`[modelserver] fast compaction failed (${e?.message || e}); using omp's own compaction`);
                     return undefined;
+                } finally {
+                    clearTimeout(budgetTimer);
+                    try { outer?.removeEventListener("abort", onOuter); } catch { /* gone */ }
                 }
             });
         } catch (e) {

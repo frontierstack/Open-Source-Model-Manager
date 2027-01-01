@@ -127,7 +127,61 @@ function repaired(rawArgs) {
     const text = String(rawArgs || '');
     if (!text.trim()) return null;
     try { JSON.parse(text); return null; } catch (_) { /* needs repair */ }
-    try { const o = JSON.parse(jsonrepair(text)); return o && typeof o === 'object' ? JSON.stringify(o) : null; } catch (_) { return null; }
+    const o = lenientParse(text);
+    return o && typeof o === 'object' ? JSON.stringify(o) : null;
+}
+
+// jsonrepair gives up on two slips models make inside long argument lists: a
+// key written with `=` instead of `:`, and a key with no value at all
+// ("status"} or "b", ). Each is put right where the parser stopped (`=` → `:`;
+// a key without a value is dropped, so the tool reports the missing field by
+// name instead of "arguments are not valid JSON") and the repair is tried again.
+function lenientParse(input) {
+    let text = String(input || '');
+    // `"key" = value`: a string that closes and is followed by `=` is never
+    // valid JSON, and jsonrepair reads it as a key with no value.
+    {
+        let out = '';
+        let inStr = false;
+        for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            out += ch;
+            if (inStr) { if (ch === '\\') { out += text[++i] ?? ''; } else if (ch === '"') {
+                inStr = false;
+                let j = i + 1;
+                while (j < text.length && /\s/.test(text[j])) j++;
+                if (text[j] === '=') { out += ':'; i = j + (text[j + 1] === '>' ? 1 : 0); }
+            } } else if (ch === '"') inStr = true;
+        }
+        text = out;
+    }
+    for (let i = 0; i < 12; i++) {
+        try { return JSON.parse(jsonrepair(text)); } catch (e) {
+            const m = /Colon expected at position (\d+)/.exec(String(e && e.message));
+            if (!m) return null;
+            let at = Number(m[1]);
+            while (at < text.length && /\s/.test(text[at])) at++;
+            if (text[at] === '=') {
+                text = text.slice(0, at) + ':' + text.slice(at + (text[at + 1] === '>' ? 2 : 1));
+                continue;
+            }
+            // The key is the string that ends just before `at`.
+            let end = at - 1;
+            while (end >= 0 && /\s/.test(text[end])) end--;
+            if (text[end] !== '"') return null;
+            let start = end - 1;
+            while (start >= 0 && !(text[start] === '"' && text[start - 1] !== '\\')) start--;
+            if (start < 0) return null;
+            let cut = start;
+            let before = cut - 1;
+            while (before >= 0 && /\s/.test(text[before])) before--;
+            if (text[before] === ',') cut = before;                       // drop the comma that led to it
+            let rest = at;
+            if (cut === start && text[rest] === ',') rest++;               // first key of the object: drop the comma after it
+            text = text.slice(0, cut) + text.slice(rest);
+        }
+    }
+    return null;
 }
 
 // The same repair for a client that reads the model's stream itself (omp
@@ -168,7 +222,11 @@ function fixHeldSse(rawLines) {
     const spill = catcher.spilled();
     const merged = spill ? merge(call.args, spill) : null;
     const fixedArgs = merged ? merged.arguments : repaired(call.args);
-    if (!spill && !fixedArgs) return null;
+    // Earlier calls of the same reply (several tools in one step) get the same repair.
+    const fixes = new Map();
+    if (fixedArgs) fixes.set(lastIdx, fixedArgs);
+    for (const [idx, c] of calls) if (idx !== lastIdx) { const f = repaired(c.args); if (f) fixes.set(idx, f); }
+    if (!spill && !fixes.size) return null;
     const out = [];
     rows.forEach((r, i) => {
         const d = deltaOf(r);
@@ -176,9 +234,12 @@ function fixHeldSse(rawLines) {
         const obj = JSON.parse(JSON.stringify(r.obj));
         const dd = obj.choices[0].delta;
         if (spill && textRows.includes(i)) delete dd.content;
-        if (fixedArgs && Array.isArray(dd.tool_calls)) {
-            dd.tool_calls = dd.tool_calls.filter(tc => (tc.index ?? 0) !== lastIdx);
-            if (i === call.first) dd.tool_calls.push({ index: lastIdx, id: call.id || undefined, type: call.type, function: { name: call.name, arguments: fixedArgs } });
+        if (fixes.size && Array.isArray(dd.tool_calls)) {
+            dd.tool_calls = dd.tool_calls.filter(tc => !fixes.has(tc.index ?? 0));
+            for (const [idx, args] of fixes) {
+                const c = calls.get(idx);
+                if (i === c.first) dd.tool_calls.push({ index: idx, id: c.id || undefined, type: c.type, function: { name: c.name, arguments: args } });
+            }
             if (!dd.tool_calls.length) delete dd.tool_calls;
         }
         // A reply that carries a call ends as a call.
@@ -187,7 +248,7 @@ function fixHeldSse(rawLines) {
         if (!empty) out.push(`data: ${JSON.stringify(obj)}\n`);
         else out.push('\n');
     });
-    return { lines: out, name: call.name, spillChars: spill.length, added: merged ? merged.added : [], repaired: !merged && !!fixedArgs };
+    return { lines: out, name: [...fixes.keys()].map(i => calls.get(i).name).filter(Boolean).join(', ') || call.name, spillChars: spill.length, added: merged ? merged.added : [], repaired: !merged && fixes.size > 0 };
 }
 
-module.exports = { makeCatcher, pairs, merge, repaired, fixHeldSse };
+module.exports = { makeCatcher, pairs, merge, repaired, lenientParse, fixHeldSse };
