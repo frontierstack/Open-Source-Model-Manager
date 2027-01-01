@@ -37629,45 +37629,91 @@ app.use((req, res) => {
             const max = Math.min(5, Math.max(1, parseInt(args?.count || 3, 10) || 3));
             const url = placePhotoSvc.mapUrl(place);
             const t0 = Date.now();
-            const shot = await playwrightService.capturePage(url, { waitFor: 4500, timeout: 30000, collectImages: placePhotoSvc.COLLECT_SOURCE });
-            if (!shot || !shot.success) {
-                const why = (shot && shot.error) || 'the map did not open';
-                console.log(`[place_photo] ${place} failed after ${Date.now() - t0}ms: ${String(why).slice(0, 160)}`);
-                return {
-                    success: false, place, error: `The map could not be opened (${String(why).slice(0, 160)}).`,
-                    hint: 'Search the web for the address, then show a page that pictures the building (a property listing, the owner\'s site) with take_screenshot on its URL, or pass that page to find_image in urls.',
-                };
+            // 1) The map's data without the map app: the page's HTML preloads one
+            //    data request whose answer holds the panel's pictures and facts
+            //    (two plain requests, under a second; the app in a browser took
+            //    11-25 s). 2) The browser, when that gives nothing usable.
+            let facts = null, found = null, shot = null, via = 'data';
+            try {
+                const H = { 'Accept-Encoding': 'gzip, deflate', 'Accept-Language': 'en-US,en;q=0.9', 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' };
+                const page1 = await axios.get(url, { timeout: 7000, headers: H, validateStatus: st => st === 200, responseType: 'text', transformResponse: x => x });
+                const dataUrl = placePhotoSvc.dataUrlFromHtml(page1.data);
+                if (dataUrl) {
+                    const ans = await axios.get(dataUrl, { timeout: 7000, headers: { ...H, Referer: url }, validateStatus: st => st === 200, responseType: 'text', transformResponse: x => x });
+                    const d = placePhotoSvc.parseMapData(ans.data, place);
+                    if (d && d.lines.length) {
+                        if (d.list) {
+                            return { success: false, place, error: 'The map lists several places for this, not one.', onTheMap: d.lines.join(' | ').slice(0, 600),
+                                hint: 'Call again with one exact place: the full street address (number, street, city, state), or the exact name with its city.' };
+                        }
+                        if (!placePhotoSvc.matchesQuery(place, d)) {
+                            return { success: false, place, error: 'The map has no exact match for this place; it offered another one instead.', mapOffered: d.lines.slice(0, 5).join(' | '),
+                                hint: 'Do not show that other place as this one. Check the address (number, street, city, state) and call again, or tell the user the map does not know it.' };
+                        }
+                        if (placePhotoSvc.pickPhotos(d.images, max).length) {
+                            found = d.images;
+                            facts = { name: '', address: d.address, lines: d.lines };
+                        }
+                    }
+                }
+            } catch (e) {
+                console.log(`[place_photo] data route failed for ${place}: ${String(e.message).slice(0, 100)} — opening the map in the browser`);
             }
-            const facts = placePhotoSvc.panelFacts(shot.text, shot.title);
-            if (facts.notFound) {
-                return { success: false, place, error: 'The map does not know this place as written.', hint: 'Call again with the full address (number, street, city, state) or the exact name and city.' };
+            if (!found) {
+                via = 'browser';
+                // Ready as soon as the panel shows the place with a picture.
+                shot = await playwrightService.capturePage(url, {
+                    timeout: 30000, collectImages: placePhotoSvc.COLLECT_SOURCE, shotIfNoImages: true,
+                    readyWhen: placePhotoSvc.READY_EXPR, readyMaxMs: 12000, readyGraceMs: 500,
+                });
+                if (!shot || !shot.success) {
+                    const why = (shot && shot.error) || 'the map did not open';
+                    console.log(`[place_photo] ${place} failed after ${Date.now() - t0}ms: ${String(why).slice(0, 160)}`);
+                    return {
+                        success: false, place, error: `The map could not be opened (${String(why).slice(0, 160)}).`,
+                        hint: 'Search the web for the address, then show a page that pictures the building (a property listing, the owner\'s site) with take_screenshot on its URL, or pass that page to find_image in urls.',
+                    };
+                }
+                facts = placePhotoSvc.panelFacts(shot.text, shot.title);
+                if (facts.notFound) {
+                    return { success: false, place, error: 'The map does not know this place as written.', hint: 'Call again with the full address (number, street, city, state) or the exact name and city.' };
+                }
+                const onePlace = /\/maps\/place\//.test(String(shot.finalUrl || '')) && !facts.partial && !facts.list && placePhotoSvc.matchesQuery(place, facts);
+                if (!onePlace) {
+                    return {
+                        success: false, place,
+                        error: facts.list ? 'The map lists several places for this, not one.' : 'The map has no exact match for this place.',
+                        onTheMap: facts.lines.join(' | ').slice(0, 600),
+                        hint: 'Call again with one exact place: the full street address (number, street, city, state), or the exact name with its city. Do not show a picture of a different place as this one.',
+                    };
+                }
+                found = shot.images;
             }
-            const onePlace = /\/maps\/place\//.test(String(shot.finalUrl || '')) && !facts.partial && !facts.list;
-            if (!onePlace) {
-                return {
-                    success: false, place,
-                    error: facts.list ? 'The map lists several places for this, not one.' : 'The map has no exact match for this place.',
-                    onTheMap: facts.lines.join(' | ').slice(0, 600),
-                    hint: 'Call again with one exact place: the full street address (number, street, city, state), or the exact name with its city. Do not show a picture of a different place as this one.',
-                };
-            }
-            const picks = placePhotoSvc.pickPhotos(shot.images, max);
-            const files = [];
-            for (const p of picks) {
+            const tFound = Date.now();
+            const picks = placePhotoSvc.pickPhotos(found, max);
+            // All pictures at once (each one leaves through the web route).
+            const fetched = await Promise.all(picks.map(async (p) => {
                 for (const src of [p.large, p.src]) {
                     try {
-                        const r = await axios.get(src, { responseType: 'arraybuffer', timeout: 12000, maxContentLength: 12 * 1024 * 1024,
+                        const r = await axios.get(src, { responseType: 'arraybuffer', timeout: 10000, maxContentLength: 12 * 1024 * 1024,
                             headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', Referer: 'https://www.google.com/maps/' }, validateStatus: st => st === 200 });
                         const type = String(r.headers['content-type'] || '');
                         const buf = Buffer.from(r.data);
                         if (!/^image\//i.test(type) || buf.length < 3000) continue;
-                        files.push({ buf, ext: /png/i.test(type) ? 'png' : /webp/i.test(type) ? 'webp' : 'jpg', kind: p.kind });
-                        break;
+                        return { buf, ext: /png/i.test(type) ? 'png' : /webp/i.test(type) ? 'webp' : 'jpg', kind: p.kind };
                     } catch (_) { /* the smaller original next */ }
                 }
+                return null;
+            }));
+            const files = fetched.filter(Boolean);
+            const tFetched = Date.now();
+            // Nothing could be fetched and no screenshot was taken for it: take the map now.
+            if (!files.length && !(shot && shot.buffer)) {
+                const again = await playwrightService.capturePage((shot && shot.finalUrl) || url, { timeout: 30000, waitFor: 2500 }).catch(() => null);
+                if (again && again.success) shot = { ...(shot || {}), buffer: again.buffer, finalUrl: again.finalUrl };
             }
             const mapOnly = !files.length;
-            if (mapOnly && shot.buffer) files.push({ buf: shot.buffer, ext: 'png', kind: 'map' });
+            if (mapOnly && shot && shot.buffer) files.push({ buf: shot.buffer, ext: 'png', kind: 'map' });
             const artifacts = [];
             const saved = [];
             try {
@@ -37692,14 +37738,14 @@ app.use((req, res) => {
             } catch (e) {
                 console.warn('[place_photo] save failed:', e.message);
             }
-            console.log(`[place_photo] ${place} → ${mapOnly ? 'map only' : files.length + ' photo(s)'} (${(shot.images || []).length} on the page) in ${Date.now() - t0}ms`);
+            console.log(`[place_photo] ${place} → ${mapOnly ? 'map only' : files.length + ' photo(s)'} via ${via} (${(found || []).length} offered) in ${Date.now() - t0}ms (map ${tFound - t0}, pictures ${tFetched - tFound})`);
             if (!artifacts.length) return { success: false, place, error: 'No picture of this place could be fetched or saved.', onTheMap: facts.lines.join(' | ').slice(0, 600) };
             return {
                 success: true,
                 place,
                 name: facts.name || undefined,
                 address: facts.address || undefined,
-                mapUrl: shot.finalUrl || url,
+                mapUrl: (shot && shot.finalUrl) || url,
                 pictures: saved,
                 shownToUser: true,
                 onTheMap: facts.lines.join(' | ').slice(0, 900),

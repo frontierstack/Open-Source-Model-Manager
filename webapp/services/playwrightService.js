@@ -4493,9 +4493,12 @@ async function capturePageOnce(url, options = {}) {
         maxFullHeight = 6000,
     } = options;
     let poolEntry = null, context = null, page = null;
+    const marks = [['start', Date.now()]];
+    const mark = (n) => marks.push([n, Date.now()]);
     const lease = armDeadline('capturePage', url, hardDeadlineFor(timeout, 20000));
     try {
         poolEntry = await getBrowser(lease, options._persona || personaFor(url));
+        mark('browser');
         const base = { ...getStealthContextOptions(poolEntry.mode), ...await pageProxy(url) };
         const mobile = device === 'mobile';
         const viewport = mobile ? { width: 390, height: 844 } : { width: 1366, height: 860 };
@@ -4513,7 +4516,9 @@ async function capturePageOnce(url, options = {}) {
         else await applyStealthPatches(page, poolEntry.mode);
         await restoreChecks(context, url);
         if (page.__msIdentity) await page.__msIdentity.send('Emulation.setScrollbarsHidden', { hidden: true }).catch(() => {}); // a window shows them, a picture need not
+        mark('page');
         const opened = await openPage(page, url, { timeout, ...(options.light ? { checkWaitMs: 2000 } : {}) });
+        mark('opened');
         const status = opened.status;
         if (opened.wall) {
             if (opened.wall.kind === 'check') return { success: false, aborted: 'challenge', error: 'the site answered with a bot-check page instead of the content', wall: opened.wall, httpStatus: status, url };
@@ -4521,29 +4526,55 @@ async function capturePageOnce(url, options = {}) {
             return { success: false, error: `HTTP ${st}${st === 403 || st === 406 || st === 429 ? ' (the site refused this automated browser)' : ''}`, httpStatus: st, wall: opened.wall, url, pageText: opened.wall.text };
         }
         await rememberChecks(context, url);
-        await settlePage(page, { maxMs: 7000 });
-
-        const CHALLENGE = /just a moment|checking your browser|verify you are human|are you a robot|attention required|request blocked|press (&|and) hold/i;
-        const blocked = async () => {
-            try {
-                return await page.evaluate((src) => new RegExp(src, 'i').test(((document.title || '') + ' ' + (document.body ? document.body.innerText || '' : '')).slice(0, 700)), CHALLENGE.source);
-            } catch (_) { return false; }
-        };
-        if (await blocked()) {
-            await page.waitForTimeout(5000);
-            if (await blocked()) return { success: false, aborted: 'challenge', error: 'the site answered with a bot-check page instead of the content', url };
-        }
+        const tOpen = Date.now();
         let dismissed = [];
-        try { const d = await dismissOverlays(page); dismissed = Array.isArray(d) ? d : ((d && d.dismissed) || []); } catch (_) {}
+        // `readyWhen`: the caller knows what it came for (an expression that
+        // turns true in the page). Polled instead of the general waiting below
+        // (settle, painted content, a fixed pause), which costs 10+ s on an
+        // app that never goes quiet, such as a map.
+        let readyFast = false;
+        if (options.readyWhen) {
+            const maxMs = Math.min(options.readyMaxMs || 12000, 20000);
+            let consentTried = false;
+            while (Date.now() - tOpen < maxMs) {
+                if (lease.expired) break;
+                let ok = false;
+                try { ok = await page.evaluate(String(options.readyWhen)); } catch (_) { /* navigating */ }
+                if (ok) { readyFast = true; break; }
+                // A consent page in front of it (other countries' routes).
+                if (!consentTried && /consent\./i.test(page.url())) {
+                    consentTried = true;
+                    try { const d = await dismissOverlays(page); dismissed = Array.isArray(d) ? d : ((d && d.dismissed) || []); } catch (_) {}
+                }
+                await page.waitForTimeout(150);
+            }
+            if (readyFast && options.readyGraceMs) await page.waitForTimeout(Math.min(options.readyGraceMs, 3000));
+        }
+        if (!readyFast) {
+            await settlePage(page, { maxMs: 7000 });
 
-        if (typeof waitFor === 'number' && waitFor > 0) await page.waitForTimeout(Math.min(waitFor, 15000));
-        else if (typeof waitFor === 'string' && waitFor.trim()) {
-            try { await page.getByText(waitFor.trim(), { exact: false }).first().waitFor({ timeout: 12000 }); } catch (_) {}
-        } else await page.waitForTimeout(1200);
-        // Script-built pages (vendor support sites, SPAs) can still be empty at
-        // this point: wait until something is actually drawn.
-        await waitForPaintedContent(page, 12000);
+            const CHALLENGE = /just a moment|checking your browser|verify you are human|are you a robot|attention required|request blocked|press (&|and) hold/i;
+            const blocked = async () => {
+                try {
+                    return await page.evaluate((src) => new RegExp(src, 'i').test(((document.title || '') + ' ' + (document.body ? document.body.innerText || '' : '')).slice(0, 700)), CHALLENGE.source);
+                } catch (_) { return false; }
+            };
+            if (await blocked()) {
+                await page.waitForTimeout(5000);
+                if (await blocked()) return { success: false, aborted: 'challenge', error: 'the site answered with a bot-check page instead of the content', url };
+            }
+            try { const d = await dismissOverlays(page); dismissed = Array.isArray(d) ? d : ((d && d.dismissed) || []); } catch (_) {}
 
+            if (typeof waitFor === 'number' && waitFor > 0) await page.waitForTimeout(Math.min(waitFor, 15000));
+            else if (typeof waitFor === 'string' && waitFor.trim()) {
+                try { await page.getByText(waitFor.trim(), { exact: false }).first().waitFor({ timeout: 12000 }); } catch (_) {}
+            } else await page.waitForTimeout(1200);
+            // Script-built pages (vendor support sites, SPAs) can still be empty at
+            // this point: wait until something is actually drawn.
+            await waitForPaintedContent(page, 12000);
+        }
+
+        mark('ready');
         // Lazy images below the fold only paint once scrolled to.
         if (fullPage) {
             try {
@@ -4665,7 +4696,15 @@ async function capturePageOnce(url, options = {}) {
             width = vp.width; height = vp.height;
             // A caller that came for the page's pictures (collectImages) still
             // gets them when the page will not hold still for a screenshot.
-            if (options.collectImages) buffer = await page.screenshot({ timeout: 6000 }).catch(() => null);
+            if (options.collectImages) {
+                // The pictures are what was asked for; the screenshot is only the
+                // fallback when the page shows none (shotIfNoImages).
+                let have = 0;
+                if (options.shotIfNoImages) {
+                    have = await page.evaluate((src) => { const re = new RegExp(src, 'i'); return [...document.querySelectorAll('img')].filter(i => re.test(i.currentSrc || i.src) && i.getBoundingClientRect().width >= 90).length; }, String(options.collectImages)).catch(() => 0);
+                }
+                buffer = have ? null : await page.screenshot({ timeout: 6000 }).catch(() => null);
+            }
             else buffer = await page.screenshot({ timeout: 15000 });
         }
         // A one-colour image means the page had not drawn yet: wait and take it
@@ -4685,6 +4724,7 @@ async function capturePageOnce(url, options = {}) {
                 return { success: false, blank: true, error: 'the page rendered blank (nothing was drawn in the browser)', url, finalUrl, title, pageText };
             }
         }
+        mark('shot');
         // What the screenshot shows, as text — the model has no vision.
         const text = await page.evaluate((sel) => {
             const root = sel ? document.querySelector(sel) : document.body;
@@ -4711,7 +4751,8 @@ async function capturePageOnce(url, options = {}) {
                 return out.slice(0, 60);
             }, String(options.collectImages)).catch(() => []);
         }
-        return { success: true, url, finalUrl, title, buffer, width, height, text, dismissed, adsBlocked: stats.adsBlocked || 0, ...(images ? { images } : {}) };
+        return { success: true, url, finalUrl, title, buffer, width, height, text, dismissed, adsBlocked: stats.adsBlocked || 0, ...(images ? { images } : {}),
+            timing: marks.concat([['end', Date.now()]]).slice(1).map((m, i) => `${m[0]} ${m[1] - marks[i][1]}`).join(', ') };
     } catch (error) {
         const msg = lease.errorOf(error);
         return { success: false, error: msg, ...(/^Could not connect to/.test(msg) ? { unreachable: true } : {}), url };
