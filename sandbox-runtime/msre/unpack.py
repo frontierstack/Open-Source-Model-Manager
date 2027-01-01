@@ -451,6 +451,51 @@ def unpack_upx(params):
     return upx(path, params)
 
 
+DE4DOT = '/opt/de4dot/de4dot.dll'
+
+
+def dotnet_clean(path):
+    """A .NET assembly through de4dot: the obfuscator is named, and its
+    string encryption, proxy calls, control-flow mangling and junk names are
+    undone as far as de4dot knows that obfuscator. Static: the assembly is
+    rewritten, never run."""
+    if not os.path.isfile(DE4DOT):
+        raise ToolError('this is a .NET assembly — its code decompiles to source directly',
+                        hint='decompile(path=...) writes it as C# source and saves embedded resources. (The .NET de-obfuscator is not in this sandbox image.)')
+    env = dict(os.environ)
+    home = os.path.join(core.WORKSPACE, '.cache', 'home')
+    os.makedirs(home, exist_ok=True)
+    env.update(DOTNET_ROLL_FORWARD='LatestMajor', DOTNET_CLI_TELEMETRY_OPTOUT='1', HOME=home, DOTNET_NOLOGO='1', COMPlus_EnableDiagnostics='0',
+               DOTNET_gcHeapHardLimit='0x60000000', TMPDIR=os.path.join(core.WORKSPACE, '.cache'))
+    dotnet = '/opt/dotnet/dotnet' if os.path.isfile('/opt/dotnet/dotnet') else 'dotnet'
+    det = subprocess.run([dotnet, DE4DOT, '-d', path], capture_output=True, text=True, timeout=120, env=env, errors='replace')
+    m = re.search(r'Detected (.+?) \(', det.stdout or '')
+    name = (m.group(1).strip() if m else 'Unknown Obfuscator')
+    out_dir = os.path.join(core.WORKSPACE, 'stages')
+    os.makedirs(out_dir, exist_ok=True)
+    stem, ext = os.path.splitext(re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.basename(path)))
+    out = os.path.join(out_dir, '%s-cleaned%s' % (stem, ext or '.exe'))
+    run = subprocess.run([dotnet, DE4DOT, path, '-o', out], capture_output=True, text=True, timeout=300, env=env, errors='replace')
+    log = [ln.strip() for ln in (run.stdout or '').splitlines() if ln.strip() and not ln.startswith(('de4dot v', 'Latest version'))]
+    known = 'unknown' not in name.lower()
+    if not os.path.isfile(out):
+        res = {'success': True, 'file': path, 'obfuscator': name if known else 'none recognised',
+               'note': 'de4dot could not rewrite this assembly (%s). Decompile it as it is.' % (' '.join(log[-2:])[:240] or 'no output'),
+               'next': 'decompile(path="%s") writes it as C# source and saves embedded resources.' % path}
+        return res
+    res = {'success': True, 'file': path, 'obfuscator': name if known else 'none recognised',
+           'cleanedFile': out, 'size': os.path.getsize(out), 'sha256': core.sha256_of(out)}
+    if known:
+        res['note'] = ('%s was recognised and undone as far as it can be done statically: encrypted strings decrypted, proxy calls and control-flow mangling removed, '
+                       'unreadable names replaced by plain ones. Analyse the cleaned file; cite the ORIGINAL file\'s hash for the sample.' % name)
+    else:
+        res['note'] = ('No known obfuscator was recognised. The cleaned copy only has unreadable names replaced; if binary_info showed no obfuscator, the original decompiles just as well.')
+    if log:
+        res['log'] = log[-8:]
+    res['next'] = 'decompile(path="%s") writes the cleaned assembly as C# source and saves its embedded resources.' % out
+    return res
+
+
 @core.guarded
 def unpack(params):
     return _unpack(params)
@@ -473,9 +518,7 @@ def _unpack(params):
         raise ToolError('this file is an archive, not a packed executable',
                         hint='extract_archive(path=...) opens it; for a jar or apk, decompile(path=...) gives its source directly.')
     if kind == 'dotnet':
-        raise ToolError('this is a .NET assembly — there is nothing to unpack, its code decompiles to source directly',
-                        hint='decompile(path=...) writes the whole assembly as C# source AND saves every embedded resource (where .NET droppers keep their payload) '
-                             'into the source folder, listing embedded executables first. If binary_info shows an obfuscator, names and strings are scrambled but the logic is readable.')
+        return dotnet_clean(path)
     if kind in ('pyc', 'java-class', 'dex'):
         raise ToolError('this file is bytecode, not a packed executable', hint='decompile(path=...) turns it into source.')
     inst = installer_kind(path) if kind in ('pe', 'dos') else None

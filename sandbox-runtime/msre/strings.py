@@ -109,6 +109,9 @@ def _quality(s):
     return 0.6 + min(0.4, len(s) / 100) - (0.1 if classes > 1 and switches > 3 else 0)
 
 
+_DOS_COM = re.compile(r'^(?:command|win|edit|edlin|format|more|mode|chcp|tree|debug|diskcopy|loadfix|ntvdm|doskey|keyb|sys|choice|deltree|fdisk|label)\.com$', re.I)
+
+
 def find_iocs(strings):
     """{category: [unique values]} from (offset, kind, text) tuples or texts."""
     out = {}
@@ -121,6 +124,8 @@ def find_iocs(strings):
                 v = m.group(0).rstrip('.,;:)]}\'"')
                 if name == 'domains' and (v.lower().endswith(('.dll', '.exe', '.so', '.sys', '.py', '.js', '.go', '.c', '.h')) or v.count('.') == 0 or len(v) < 5):
                     continue
+                if name == 'domains' and _DOS_COM.match(v):
+                    continue                       # command.com is a program, not a host
                 if name == 'ipAddresses' and (v.startswith(('0.', '1.0.', '2.0.', '3.0.', '4.0.', '5.0.', '6.0.', '127.0.0.1')) and ':' not in v or re.fullmatch(r'\d\.\d\.\d\.\d', v)):
                     continue                       # version numbers look like addresses
                 if name == 'unixPaths' and re.search(r'[a-z0-9][A-Z][A-Za-z0-9]?$', v):
@@ -434,6 +439,28 @@ def extract_strings(params):
         res['truncated'] = cut + (' Every string is in %s — grep_code it.' % full_path if full_path else '')
     if show_off:
         res['columns'] = 'file offset (hex), a = ASCII / w = UTF-16, text'
+    # Strings built on the stack or decoded by the program's own routines:
+    # found by emulating those routines (FLOSS). Only when decoding was asked
+    # for, since it takes from seconds to minutes.
+    if path and asked_decode and decode and not filt:
+        try:
+            from . import flare
+            fl = flare.floss_strings(path, timeout=int(number(params, 'timeout', 'timeoutSeconds', default=240, lo=30, hi=1200)))
+            if fl:
+                if fl.get('note'):
+                    res['decodingNote'] = fl['note']
+                for key, label in (('decoded', 'decodedByItsOwnRoutines'), ('stack', 'builtOnTheStack'), ('tight', 'builtInLoops')):
+                    vals = [v for v in (fl.get(key) or []) if _quality(v) >= 0.35 or NOTABLE_RE.search(v)]
+                    if vals:
+                        res[label] = vals[:150]
+                extra = find_iocs((fl.get('decoded') or []) + (fl.get('stack') or []) + (fl.get('tight') or []))
+                if extra:
+                    res['indicatorsInDecodedStrings'] = extra
+                if any(fl.get(k) for k in ('decoded', 'stack', 'tight')):
+                    res['decodingNote'] = ('These strings are not in the file as text: the program builds or decrypts them when it runs, and they were recovered by emulating those routines. '
+                                           'They are usually the configuration.')
+        except Exception:  # noqa: BLE001
+            pass
     if res.get('xorKeys'):
         res['xorNote'] = 'Strings hidden with a one-byte XOR were found and decoded (xorDecoded). They are what the author did not want read: treat them as the configuration.'
     return res

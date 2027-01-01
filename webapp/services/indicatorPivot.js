@@ -9,14 +9,14 @@
 
 // Tools whose results describe the CONTENT of supplied material.
 const ANALYSIS_TOOLS = new Set([
-    'binary_info', 'deobfuscate_script', 'decompile', 'disassemble', 'extract_strings', 'unpack_binary', 'unpack_upx', 'inspect_msi',
+    'binary_info', 'deobfuscate_script', 'capabilities', 'emulate', 'decompile', 'disassemble', 'extract_strings', 'unpack_binary', 'unpack_upx', 'inspect_msi',
     'run_python', 'run_node', 'read_file', 'grep_code', 'scan_source_files', 'base64_decode', 'xor_bytes', 'hex_dump', 'read_email_file', 'read_pdf', 'ocr_image',
 ]);
 
 // Hosts every toolchain, runtime and document leaves behind; never a lead.
 const BENIGN = new RegExp('(?:^|\\.)(?:' + [
     'w3\\.org', 'microsoft\\.com', 'windows\\.com', 'windowsupdate\\.com', 'live\\.com', 'office\\.com', 'msdn\\.com', 'visualstudio\\.com', 'azure\\.com',
-    'google\\.com', 'googleapis\\.com', 'gstatic\\.com', 'chromium\\.org', 'mozilla\\.org', 'apple\\.com', 'adobe\\.com', 'oracle\\.com', 'java\\.com', 'sun\\.com',
+    'google\\.com', 'googleapis\\.com', 'gstatic\\.com', 'recaptcha\\.net', 'googleusercontent\\.com', 'youtube\\.com', 'gvt1\\.com', 'chromium\\.org', 'mozilla\\.org', 'apple\\.com', 'adobe\\.com', 'oracle\\.com', 'java\\.com', 'sun\\.com',
     'github\\.com', 'githubusercontent\\.com', 'gitlab\\.com', 'npmjs\\.com', 'npmjs\\.org', 'nodejs\\.org', 'electronjs\\.org', 'python\\.org', 'pypi\\.org',
     'golang\\.org', 'go\\.dev', 'rust-lang\\.org', 'crates\\.io', 'apache\\.org', 'gnu\\.org', 'openssl\\.org', 'kernel\\.org', 'debian\\.org', 'ubuntu\\.com',
     'digicert\\.com', 'verisign\\.com', 'symantec\\.com', 'sectigo\\.com', 'globalsign\\.com', 'letsencrypt\\.org', 'usertrust\\.com', 'thawte\\.com', 'comodoca\\.com',
@@ -47,7 +47,14 @@ function hostOf(url) {
 }
 
 /** Indicators in a piece of text: [{value, kind: 'url'|'domain'|'ip'|'drop', host}] */
-function extract(text) {
+// Tools whose output is code or rule text: identifiers there read like host
+// names (command.com, str.update.net), so only full addresses count.
+const CODE_TOOLS = new Set(['decompile', 'disassemble', 'capabilities', 'run_python', 'run_node', 'grep_code', 'scan_source_files', 'hex_dump']);
+// DOS programs end in .com too.
+const DOS_COM = /^(?:command|win|edit|edlin|format|more|mode|chcp|tree|debug|diskcopy|graftabl|loadfix|kb16|ntvdm|doskey|keyb|sys|choice|deltree|fdisk|label|mscdex|unformat)\.com$/i;
+
+function extract(text, { tool = '' } = {}) {
+    const bareDomains = !CODE_TOOLS.has(tool);
     const s = refang(String(text || '')).slice(0, 400000);
     const out = [];
     const seen = new Set();
@@ -76,8 +83,9 @@ function extract(text) {
         if ([...seen].some(k => k.includes(ip.split(':')[0]))) continue;
         add(ip, 'ip', ip.split(':')[0]);
     }
-    for (const m of s.matchAll(DOMAIN_RE)) {
+    for (const m of (bareDomains ? s.matchAll(DOMAIN_RE) : [])) {
         const d = m[0].toLowerCase();
+        if (DOS_COM.test(d) || /^(?:str|sym|obj|fcn|loc|sub|imp|reloc|section)\./.test(d)) continue;
         if (/\.(?:dll|exe|sys|js|json|py|so|md|txt|html?|css|png|jpg|class|java|jar|zip|dat|bin|log|lnk|bat|ps1|vbs)$/.test(d)) continue;
         if ([...seen].some(k => k.includes(d))) continue;
         // Java / .NET package names read like domains backwards (com.sun.jna).
@@ -137,4 +145,4 @@ function buildJob(list, { goal = '', where = '' } = {}) {
     };
 }
 
-module.exports = { ANALYSIS_TOOLS, extract, fresh, buildJob, defang, refang };
+module.exports = { CODE_TOOLS, ANALYSIS_TOOLS, extract, fresh, buildJob, defang, refang };

@@ -310,7 +310,7 @@ async function scrapeLookup(resource, type, view, timeout) {
         resource,
         resource_type: type,
         error: `No VirusTotal result: ${lastErr}`,
-        note: 'This is NOT a finding about the resource: it says nothing about whether it is detected. Report the lookup as not possible. (An administrator can set VIRUSTOTAL_API_KEY for real detection data.)',
+        note: 'This is NOT a finding about the resource: it says nothing about whether it is detected. Report the lookup as not possible. (With an API key for this service — added under Settings → Connections with the host www.virustotal.com, or VIRUSTOTAL_API_KEY on the server — the lookup returns real detection data.)',
         gui_url: guiUrl,
     };
 }
@@ -342,7 +342,8 @@ async function lookup(resource, options = {}) {
     }
     const normalizedView = ['detection', 'community', 'full'].includes(view) ? view : 'detection';
 
-    const apiKey = process.env.VIRUSTOTAL_API_KEY && process.env.VIRUSTOTAL_API_KEY.trim();
+    // A key the caller supplies (the account's own connection for this host) comes first.
+    const apiKey = (typeof options.apiKey === 'string' && options.apiKey.trim()) || (process.env.VIRUSTOTAL_API_KEY && process.env.VIRUSTOTAL_API_KEY.trim());
     if (apiKey) {
         return apiLookup(r, type, normalizedView, apiKey, timeout);
     }

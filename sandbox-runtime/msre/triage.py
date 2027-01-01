@@ -232,8 +232,209 @@ def _pdf(path):
     return {'keywords': counts, 'links': uris[:25]}, findings
 
 
+def _pdf_deep(path, out_dir, limit=40000):
+    """What a keyword count cannot see: script text, embedded files and links
+    inside compressed object streams (pypdf decodes them)."""
+    info, findings = {}, []
+    try:
+        import logging
+        logging.getLogger('pypdf').setLevel(logging.CRITICAL)
+        from pypdf import PdfReader
+        from pypdf.generic import IndirectObject
+        reader = PdfReader(path, strict=False)
+        if reader.is_encrypted:
+            try:
+                reader.decrypt('')
+            except Exception:  # noqa: BLE001
+                info['encrypted'] = 'the PDF is password-protected; its objects could not be read'
+                return info, findings
+        size = int(reader.trailer.get('/Size', 0) or 0)
+    except Exception as e:  # noqa: BLE001
+        return {'objectScan': 'could not be parsed (%s)' % str(e)[:100]}, findings
+    scripts, uris, launches, files = [], [], [], []
+
+    def text_of(v):
+        try:
+            v = v.get_object() if hasattr(v, 'get_object') else v
+            if hasattr(v, 'get_data'):
+                return v.get_data().decode('latin1', 'replace')
+            return str(v)
+        except Exception:  # noqa: BLE001
+            return ''
+    for n in range(1, min(size, limit)):
+        try:
+            obj = reader.get_object(IndirectObject(n, 0, reader))
+        except Exception:  # noqa: BLE001
+            continue
+        if not hasattr(obj, 'get'):
+            continue
+        try:
+            if '/JS' in obj:
+                t = text_of(obj['/JS'])
+                if t.strip() and t not in scripts:
+                    scripts.append(t)
+            if '/URI' in obj and not hasattr(obj['/URI'], 'keys'):
+                u = str(obj['/URI'])
+                if u not in uris:
+                    uris.append(u)
+            if str(obj.get('/S', '')) == '/Launch':
+                launches.append(str(obj.get('/F', obj.get('/Win', '')))[:300])
+            if '/EF' in obj:
+                name = str(obj.get('/UF', obj.get('/F', 'embedded')))
+                ef = obj['/EF'].get_object() if hasattr(obj['/EF'], 'get_object') else obj['/EF']
+                stream = ef.get('/F') or ef.get('/UF')
+                data = stream.get_object().get_data() if stream is not None else b''
+                if data:
+                    os.makedirs(os.path.join(out_dir, 'embedded'), exist_ok=True)
+                    safe = re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.basename(name))[:80] or 'embedded'
+                    fp = os.path.join(out_dir, 'embedded', safe)
+                    with open(fp, 'wb') as f:
+                        f.write(data)
+                    files.append({'name': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'savedTo': fp})
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        for name, blobs in (reader.attachments or {}).items():
+            for data in (blobs if isinstance(blobs, list) else [blobs]):
+                digest = hashlib.sha256(data).hexdigest()
+                if not data or any(f['sha256'] == digest for f in files):
+                    continue
+                os.makedirs(os.path.join(out_dir, 'embedded'), exist_ok=True)
+                safe = re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.basename(str(name)))[:80] or 'embedded'
+                fp = os.path.join(out_dir, 'embedded', safe)
+                with open(fp, 'wb') as f:
+                    f.write(data)
+                files.append({'name': str(name), 'size': len(data), 'sha256': digest, 'savedTo': fp})
+    except Exception:  # noqa: BLE001
+        pass
+    if scripts:
+        os.makedirs(out_dir, exist_ok=True)
+        saved = []
+        for i, t in enumerate(scripts[:20], 1):
+            fp = os.path.join(out_dir, 'pdf-script-%d.js' % i)
+            with open(fp, 'w', encoding='utf-8') as f:
+                f.write(t)
+            saved.append({'file': fp, 'chars': len(t), 'starts': t.strip()[:160]})
+        info['scripts'] = saved
+        findings.append('%d JavaScript action%s (saved as files)' % (len(scripts), '' if len(scripts) == 1 else 's'))
+    if uris:
+        info['links'] = uris[:40]
+    if launches:
+        info['launchActions'] = launches[:10]
+        findings.append('Launch action: the document asks the viewer to start a program')
+    if files:
+        info['embeddedFiles'] = files[:20]
+        findings.append('%d embedded file%s (saved)' % (len(files), '' if len(files) == 1 else 's'))
+    return info, findings
+
+
+def _onenote(path, out_dir):
+    """Files embedded in a OneNote section (.one): each sits in a
+    FileDataStoreObject, a GUID followed by its length and the bytes."""
+    guid = bytes.fromhex('e716e3bd65261145a4c48d4d0b7a9eac')
+    with open(path, 'rb') as f:
+        b = f.read(256 << 20)
+    out, pos = [], 0
+    while len(out) < 60:
+        i = b.find(guid, pos)
+        if i < 0:
+            break
+        pos = i + 16
+        try:
+            size = struct.unpack_from('<Q', b, i + 16)[0]
+        except struct.error:
+            break
+        data = b[i + 36:i + 36 + size]
+        if not (0 < size <= len(b)) or len(data) != size:
+            continue
+        os.makedirs(out_dir, exist_ok=True)
+        head = data[:8]
+        ext = ('exe' if head[:2] == b'MZ' else 'png' if head[:4] == b'\x89PNG' else 'jpg' if head[:3] == b'\xff\xd8\xff' else 'zip' if head[:2] == b'PK' else
+               'lnk' if head[:4] == b'\x4c\0\0\0' else 'hta' if b'<hta' in data[:400].lower() or b'<script' in data[:400].lower() else
+               'txt' if sum(1 for c in data[:400] if 32 <= c < 127 or c in (9, 10, 13)) > 0.9 * min(len(data), 400) else 'bin')
+        fp = os.path.join(out_dir, 'embedded-%d.%s' % (len(out) + 1, ext))
+        with open(fp, 'wb') as f:
+            f.write(data)
+        kind, label = classify(fp, size=size)
+        out.append({'file': fp, 'size': size, 'sha256': hashlib.sha256(data).hexdigest(), 'type': label, 'kind': kind})
+    return out
+
+
+def _rtf(path, out_dir):
+    info, findings = {}, []
+    try:
+        from oletools.rtfobj import RtfObjParser
+        with open(path, 'rb') as f:
+            data = f.read(64 << 20)
+        rp = RtfObjParser(data)
+        rp.parse()
+    except Exception as e:  # noqa: BLE001
+        return {'objectScan': 'could not be parsed (%s)' % str(e)[:100]}, findings
+    objs = []
+    for i, o in enumerate(rp.objects[:40], 1):
+        entry = {'offset': hex(o.start)}
+        raw = None
+        if getattr(o, 'is_package', False):
+            entry.update(kind='embedded file (OLE Package)', name=str(o.filename), sourcePath=str(getattr(o, 'src_path', '')), tempPath=str(getattr(o, 'temp_path', '')))
+            raw = o.olepkgdata
+        elif getattr(o, 'is_ole', False):
+            cname = o.class_name.decode('latin1', 'replace') if isinstance(o.class_name, bytes) else str(o.class_name)
+            entry.update(kind='OLE object', className=cname)
+            raw = o.oledata
+            if re.search(r'equation', cname, re.I):
+                findings.append('an Equation Editor object: the classic exploit carrier (CVE-2017-11882 / CVE-2018-0802); its data is shellcode, not a formula')
+            if getattr(o, 'clsid', None):
+                entry['clsid'] = str(o.clsid)
+                if getattr(o, 'clsid_desc', None):
+                    entry['clsidMeans'] = str(o.clsid_desc)[:160]
+        else:
+            entry.update(kind='object data (not a well-formed OLE object)')
+            raw = getattr(o, 'rawdata', None)
+        if raw:
+            os.makedirs(out_dir, exist_ok=True)
+            safe = re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.basename(str(entry.get('name') or 'object-%d.bin' % i).replace('\\', '/')))[:80]
+            fp = os.path.join(out_dir, safe)
+            with open(fp, 'wb') as f:
+                f.write(raw)
+            entry.update(savedTo=fp, size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+        objs.append(entry)
+    if objs:
+        info['objects'] = objs
+        if any(e.get('kind', '').startswith('embedded file') for e in objs):
+            findings.append('carries embedded files (saved): run binary_info on them')
+    return info, findings
+
+
 def _office(path, out_dir):
     info, findings = {}, []
+    # Password-protected documents: Excel's built-in default password opens
+    # most "protected" malicious workbooks; a password the user gave is tried too.
+    try:
+        import msoffcrypto
+        with open(path, 'rb') as f:
+            of = msoffcrypto.OfficeFile(f)
+            if of.is_encrypted():
+                opened = None
+                for pw in [x for x in (_office_password, 'VelvetSweatshop', 'infected', 'malware', '1234', '123456', 'password') if x]:
+                    try:
+                        of.load_key(password=pw)
+                        os.makedirs(out_dir, exist_ok=True)
+                        dec = os.path.join(out_dir, 'decrypted-' + re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.basename(path)))
+                        with open(dec, 'wb') as o:
+                            of.decrypt(o)
+                        opened = (pw, dec)
+                        break
+                    except Exception:  # noqa: BLE001
+                        continue
+                if opened:
+                    info['encrypted'] = 'password-protected; opened with the password "%s"; decrypted copy: %s' % opened
+                    path = opened[1]
+                else:
+                    info['encrypted'] = 'password-protected and none of the usual passwords opened it'
+                    findings.append('the document is encrypted: call binary_info again with password="…" when the password is known (it is often in the e-mail or page that delivered the file)')
+                    return info, findings
+    except Exception:  # noqa: BLE001 — not an OLE/OOXML container msoffcrypto reads
+        pass
     try:
         from oletools.olevba import VBA_Parser
         vp = VBA_Parser(path)
@@ -272,6 +473,30 @@ def _office(path, out_dir):
             vp.close()
         except Exception:  # noqa: BLE001
             pass
+    # Excel 4.0 macro sheets: the formulas are run through an emulator that
+    # resolves CHAR()/FORMULA()/concatenation chains into the calls they make.
+    try:
+        xlm = '/opt/retools/bin/xlmdeobfuscator'
+        if os.path.isfile(xlm) and (info.get('xlmMacros') or re.search(r'\.(?:xls[mb]?|xlt[mx]?|slk)$', path, re.I)):
+            import subprocess
+            env = dict(os.environ)
+            env['HOME'] = os.path.join(core.WORKSPACE, '.cache', 'home')
+            os.makedirs(env['HOME'], exist_ok=True)
+            r = subprocess.run([xlm, '--file', path, '--no-indent', '--timeout', '60', '--output-formula-format', '[[CELL-ADDR]] [[INT-FORMULA]]'],
+                               capture_output=True, text=True, timeout=120, env=env, errors='replace')
+            lines = [ln.strip() for ln in (r.stdout or '').splitlines() if re.match(r'^\$?[A-Z]{1,3}\$?\d+\b|^[A-Z]+\d+ ', ln.strip())]
+            if lines:
+                os.makedirs(out_dir, exist_ok=True)
+                fp = os.path.join(out_dir, 'xlm-macros-deobfuscated.txt')
+                with open(fp, 'w', encoding='utf-8') as f:
+                    f.write('\n'.join(lines))
+                info['xlmDeobfuscated'] = {'file': fp, 'formulas': len(lines), 'calls': [ln[:220] for ln in lines if re.search(r'\b(?:EXEC|CALL|REGISTER|URLDownloadToFile|ShellExecute|RUN|FOPEN|FWRITE|HALT)\b', ln, re.I)][:25]}
+                findings.append('Excel 4.0 macros, resolved to the calls they make (%d formulas)' % len(lines))
+                iocs = S.find_iocs(lines)
+                if iocs:
+                    info['indicatorsInMacros'] = sorted(set((info.get('indicatorsInMacros') or []) + [v for vals in iocs.values() for v in vals]))[:40]
+    except Exception:  # noqa: BLE001
+        pass
     # External relationships (remote template injection) in OOXML.
     try:
         import zipfile
@@ -296,6 +521,9 @@ def _office(path, out_dir):
     return info, findings
 
 
+_office_password = None
+
+
 def _text_of(path, limit=TEXT_SCAN):
     with open(path, 'rb') as f:
         raw = f.read(limit)
@@ -303,8 +531,10 @@ def _text_of(path, limit=TEXT_SCAN):
     return _as_text(raw) or raw.decode('latin1')
 
 
-def describe_file(path):
+def describe_file(path, params=None):
     """binary_info for a file that is not a native program."""
+    global _office_password
+    _office_password = core.pick(params or {}, 'password', 'pass') or None
     size = os.path.getsize(path)
     kind, label = classify(path, size=size)
     h = {n: hashlib.new(n) for n in ('md5', 'sha1', 'sha256')}
@@ -342,7 +572,34 @@ def describe_file(path):
     elif kind == 'pdf':
         fields, findings = _pdf(path)
         info.update(fields)
-        nxt.append('read_pdf(path) for the text and links. For script or embedded files inside, run_python with pypdf / pymupdf (both installed) to write the streams out, then binary_info on what comes out.')
+        deep, more = _pdf_deep(path, core.out_dir_for(path))
+        for k, v in deep.items():
+            if k == 'links':
+                info['links'] = sorted(set((info.get('links') or []) + v))[:40]
+            else:
+                info[k] = v
+        findings = list(dict.fromkeys(findings + more))
+        if deep.get('scripts'):
+            nxt.append('deobfuscate_script(path="%s") for the script inside the PDF.' % deep['scripts'][0]['file'])
+        if deep.get('embeddedFiles'):
+            nxt.append('binary_info(path="%s") for the file embedded in the PDF.' % deep['embeddedFiles'][0]['savedTo'])
+        nxt.append('read_pdf(path) for the visible text (what the reader is told to do: a link to click, a password, a QR code).')
+    elif kind == 'office' and label == 'OneNote document':
+        emb = _onenote(path, os.path.join(core.out_dir_for(path), 'embedded'))
+        info['embeddedFiles'] = [{k: v for k, v in e.items() if k != 'kind'} for e in emb]
+        risky = [e for e in emb if e['kind'] in ('script', 'html', 'lnk', 'program', 'dotnet', 'archive', 'msi')]
+        if risky:
+            findings.append('%d embedded file%s that run when the reader double-clicks the "button" on the page (the pictures only hide them)' % (len(risky), '' if len(risky) == 1 else 's'))
+            nxt.append('binary_info(path="%s") for the embedded file.' % risky[0]['file'])
+        elif not emb:
+            nxt.append('extract_strings(path) for its text: no embedded file was found.')
+    elif kind == 'office' and label == 'RTF document':
+        fields, findings = _rtf(path, os.path.join(core.out_dir_for(path), 'objects'))
+        info.update(fields)
+        saved = [o['savedTo'] for o in (fields.get('objects') or []) if o.get('savedTo')]
+        if saved:
+            nxt.append('binary_info(path="%s") for the object inside; for an Equation Editor object, emulate(path=…, shellcode=true, arch="x86") or disassemble it.' % saved[0])
+        nxt.append('extract_strings(path) for URLs and commands in the document text.')
     elif kind == 'office':
         fields, findings = _office(path, os.path.join(core.out_dir_for(path), 'macros'))
         info.update(fields)
@@ -380,6 +637,14 @@ def describe_file(path):
             findings.append('entropy %.2f of 8: encrypted or compressed. The key and the method are in the code that READS this file, not in the file' % ent)
             nxt.append('grep_code for "%s" in the code beside it to find the routine that opens it, then reproduce that routine in run_python (pycryptodome, cryptography, brotli, zlib and lzma are installed).' % os.path.basename(path))
         nxt.append('hex_dump(path) shows the header; extract_strings(path) the readable text.')
+    try:
+        from . import flare
+        hits = flare.yara_lines(path) if size <= (64 << 20) else None
+        if hits:
+            info['knownAs'] = hits
+            findings.append('matches %d detection rule%s for known malware or tools (knownAs): a lead to confirm, not a verdict by itself' % (len(hits), '' if len(hits) == 1 else 's'))
+    except Exception:  # noqa: BLE001
+        pass
     if findings:
         info['findings'] = findings
     info['next'] = nxt

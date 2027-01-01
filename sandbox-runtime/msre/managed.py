@@ -5,6 +5,7 @@ These decompile to real source. A whole file is written once to
 /workspace/decompiled/<name>/ and reused, so grep_code / read_file work on it
 and later calls answer from disk.
 """
+import json
 import os
 import re
 import shutil
@@ -607,8 +608,117 @@ def java(path, det, params):
                     res['methodNames'] = ', '.join(sorted(methods)[:120])
     except Exception:  # noqa: BLE001 — advisory only
         pass
+    # Strings behind decryptor calls: ask the program's own decryptors (and only
+    # those) for every constant call, and write the answers into the source.
+    try:
+        if kind == 'jar' and flag(params, 'decrypt_strings', 'decryptStrings', default=True):
+            dec = decrypt_java_strings(path, out)
+            if dec:
+                res.update(dec)
+                if dec.get('decryptedStrings') and res.get('stringEncryption'):
+                    res['stringEncryption'] = ('The program hides its strings behind decryptor calls; %d of %d were recovered by running only those decryptors '
+                                               'and are now written in place in the source.' % (dec['decryptedStrings'], dec.get('encryptedCallSites') or dec['decryptedStrings']))
+                    if src_file:
+                        _show_source(res, open(src_file, errors='replace').read(), None, int(budget * 0.6), src_file, 'file')
+    except Exception as e:  # noqa: BLE001 — the decompiled source stands without it
+        res['stringDecryptionNote'] = 'could not run the decryptors: %s' % str(e)[:160]
     res['next'] = ('The full source is in %s: grep_code(directory=..., pattern="http|exec\\(|Cipher|DexClassLoader|getDeviceId|sendTextMessage|Base64") '
                    'finds the interesting parts; decompile(path, function="pkg.Class") or "Class.method" shows one.') % res['sourceDir']
+    return res
+
+
+JAVA_HARNESS = '/opt/msre-java'
+
+
+def decrypt_java_strings(jar_path, out_dir, timeout=150):
+    """Run StringHarness over a jar and write the recovered strings into the
+    jadx sources. Returns result fields, or None when there is nothing to do."""
+    if not os.path.isfile(os.path.join(JAVA_HARNESS, 'StringHarness.class')):
+        return None
+    marker = os.path.join(out_dir, '.strings-done.json')
+    if os.path.isfile(marker):
+        try:
+            with open(marker) as f:
+                return json.load(f) or None
+        except (OSError, ValueError):
+            pass
+    tmp = os.path.join(out_dir, '.harness.json')
+    env = dict(os.environ)
+    env['JAVA_TOOL_OPTIONS'] = '-Djava.io.tmpdir=%s' % os.path.join(core.WORKSPACE, '.cache')
+    try:
+        subprocess.run(['java', '-Xmx1200m', '-Xss4m', '-Djava.security.manager=allow', '-Djava.awt.headless=true', '-cp',
+                        '%s/asm.jar:%s' % (JAVA_HARNESS, JAVA_HARNESS), 'StringHarness', jar_path, tmp, str(timeout - 30)],
+                       capture_output=True, timeout=timeout, env=env, check=False)
+        with open(tmp, encoding='utf-8') as f:
+            data = json.load(f)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return {'stringDecryptionNote': 'the decryptors did not answer in time'}
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    sites = data.get('strings') or []
+    if not sites:
+        with open(marker, 'w') as f:
+            f.write('{}')
+        return None
+    good = [x for x in sites if isinstance(x.get('s'), str)]
+    src_root = os.path.join(out_dir, 'sources')
+    # per source file: (fn, a, b) -> string; a key with two different answers is left alone
+    per_file = {}
+    for x in good:
+        rel = x['class'].split('$')[0] + '.java'
+        key = (x['fn'], x['a'], x.get('b'))
+        d = per_file.setdefault(rel, {})
+        d[key] = x['s'] if key not in d or d[key] == x['s'] else None
+    replaced = 0
+    for rel, table in per_file.items():
+        fp = os.path.join(src_root, rel)
+        if not os.path.isfile(fp):
+            continue
+        try:
+            text = open(fp, encoding='utf-8', errors='replace').read()
+        except OSError:
+            continue
+        count = 0
+        for (fn, a, b), val in table.items():
+            if val is None:
+                continue
+
+            def lit(v):
+                return re.escape(json.dumps(v)) if isinstance(v, str) else r'\(?%s\)?' % re.escape(str(v))
+            pat = r'(?<![\w$])(?:[\w$.]+\.)?%s\(\s*%s%s\s*\)' % (re.escape(fn), lit(a), ('' if b is None else r'\s*,\s*' + lit(b)))
+            new_text, n = re.subn(pat, lambda _m, v=val: json.dumps(v, ensure_ascii=False), text)
+            if n:
+                text, count = new_text, count + n
+        if count:
+            with open(fp, 'w', encoding='utf-8') as f:
+                f.write(text)
+            replaced += count
+    uniq, seen = [], set()
+    for x in good:
+        if x['s'] not in seen and x['s'].strip():
+            seen.add(x['s'])
+            uniq.append(x)
+    listing = os.path.join(out_dir, 'decrypted-strings.txt')
+    with open(listing, 'w', encoding='utf-8') as f:
+        for x in good:
+            f.write('%s.%s: %s\n' % (x['class'].replace('/', '.'), x['method'], x['s'].replace('\n', '\\n')))
+    from . import strings as S
+    res = {'encryptedCallSites': len(sites), 'decryptedStrings': len(good), 'writtenIntoSource': replaced, 'decryptedStringsFile': listing}
+    iocs = S.find_iocs([x['s'] for x in uniq])
+    if iocs:
+        res['indicatorsInDecryptedStrings'] = {k: v[:30] for k, v in iocs.items()}
+    telling = [x['s'] for x in uniq if S.NOTABLE_RE.search(x['s']) or re.search(r'[/\\.]\w+|\s', x['s'])]
+    res['decryptedSample'] = [s if len(s) <= 160 else s[:160] + '…' for s in telling[:60]]
+    skipped = sum(1 for x in sites if 'cannot be reproduced' in str(x.get('error')))
+    failed = len(sites) - len(good) - skipped
+    if skipped or failed:
+        res['notDecrypted'] = '%d call sites in class initialisers could not be reproduced%s' % (skipped, '; %d failed (%s)' % (
+            failed, next((str(x.get('error')) for x in sites if x.get('error') and 'cannot be reproduced' not in str(x.get('error'))), '')[:120]) if failed else '')
+    with open(marker, 'w') as f:
+        json.dump(res, f)
     return res
 
 
@@ -623,6 +733,19 @@ def pyc_source(pyc_path, timeout=60):
     src = r.stdout or ''
     bad = bool(re.search(r'Unsupported (opcode|Node type)|# WARNING: Decompyle incomplete|Bad MAGIC|Error decompyling', src + r.stderr)) or not src.strip() or r.returncode != 0
     constants = None
+    if bad:
+        # A second opinion for Python up to 3.8, where these decompilers are complete.
+        for tool in ('uncompyle6', 'decompyle3'):
+            exe = os.path.join('/opt/retools/bin', tool)
+            if not os.path.isfile(exe):
+                continue
+            try:
+                r2 = _run([exe, pyc_path], timeout)
+            except Exception:  # noqa: BLE001
+                continue
+            alt = r2.stdout or ''
+            if alt.strip() and r2.returncode == 0 and not re.search(r'# (?:Parse error|Decompile failed|Unsupported|Can.t uncompile)|Unsupported Python version|^# file .* # Deparsing stopped', alt, re.M):
+                return alt, True, None
     if bad:
         d = _run(['pycdas', pyc_path], timeout)
         seen, out = set(), []

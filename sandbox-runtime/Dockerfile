@@ -500,6 +500,46 @@ RUN cd /opt/msweb && HOME=/tmp npm_config_cache=/tmp/npm npm ci --no-audit --no-
 RUN pip install --no-cache-dir --no-deps rapidocr==3.10.1 pyclipper==1.4.0 omegaconf==2.4.0 colorlog==6.12.0 \
     && python3 -c "import rapidocr, os; d=os.path.join(os.path.dirname(rapidocr.__file__),'models'); f=sorted(os.listdir(d)); print('rapidocr', f); assert any('det' in x for x in f) and any('rec' in x for x in f)"
 
+# ---------------------------------------------------------------------------
+# Malware-analysis tools, each in its own environment so that their pinned
+# dependencies never touch the packages above (2027-01):
+#   /opt/flare      capa (capabilities + the code that has them), FLOSS (stack
+#                   and decoded strings), YARA with the YARA Forge core rules
+#   /opt/speakeasy  Speakeasy: Windows user-mode emulation of programs and shellcode
+#   /opt/retools    uncompyle6 / decompyle3 (Python <= 3.8 bytecode),
+#                   XLMMacroDeobfuscator (Excel 4.0 macros)
+#   /opt/de4dot     .NET de-obfuscator, built from a pinned commit
+#   /opt/msre-java  ASM + the string-decryption harness compiled further down
+# Archives are pinned by tag and sha256.
+RUN python3 -m venv /opt/flare \
+    && /opt/flare/bin/pip install --no-cache-dir flare-capa==10.0.0 flare-floss==3.2.0 yara-python==4.5.4 \
+    && mkdir -p /opt/flare/share /tmp/fl && cd /tmp/fl \
+    && curl -fsSL -o rules.zip https://github.com/mandiant/capa-rules/archive/refs/tags/v10.0.0.zip \
+    && echo "c27974b03020dd563125b40b20d26eeaee13a5cc5c0c2be1d1a7ee57098cbd2f  rules.zip" | sha256sum -c - \
+    && curl -fsSL -o capa.zip https://github.com/mandiant/capa/archive/refs/tags/v10.0.0.zip \
+    && echo "42581a1c3be20852886e55114c2241d27840a6006b44ff548c77520c374440d4  capa.zip" | sha256sum -c - \
+    && curl -fsSL -o yf.zip https://github.com/YARAHQ/yara-forge/releases/download/20261227/yara-forge-rules-core.zip \
+    && echo "9c94e3ef2c8308a09574737f51d1a8bb372d52424cb8b9f34a97f57a02b6b72c  yf.zip" | sha256sum -c - \
+    && python3 -c "import zipfile,shutil,os; z=zipfile.ZipFile('rules.zip'); z.extractall('r'); shutil.move('r/'+os.listdir('r')[0],'/opt/flare/share/capa-rules'); z=zipfile.ZipFile('capa.zip'); z.extractall('c',[n for n in z.namelist() if '/sigs/' in n]); shutil.move('c/'+os.listdir('c')[0]+'/sigs','/opt/flare/share/capa-sigs'); zipfile.ZipFile('yf.zip').extractall('/opt/flare/share/yara')" \
+    && /opt/flare/bin/python -c "import yara; yara.compile('/opt/flare/share/yara/packages/core/yara-rules-core.yar').save('/opt/flare/share/yara/core.yarc')" \
+    && rm -rf /tmp/fl /opt/flare/share/yara/packages /opt/flare/share/capa-rules/.github \
+    && /opt/flare/bin/capa --version && /opt/flare/bin/floss --version && ls -la /opt/flare/share/yara/core.yarc
+RUN python3 -m venv /opt/speakeasy \
+    && /opt/speakeasy/bin/pip install --no-cache-dir setuptools speakeasy-emulator==2.2.0 \
+    && /opt/speakeasy/bin/speakeasy --version
+RUN python3 -m venv /opt/retools \
+    && /opt/retools/bin/pip install --no-cache-dir setuptools uncompyle6==3.9.3 decompyle3==3.9.3 XLMMacroDeobfuscator==0.2.7 \
+    && /opt/retools/bin/uncompyle6 --version && /opt/retools/bin/xlmdeobfuscator --help >/dev/null
+RUN git clone -q https://github.com/de4dot/de4dot.git /tmp/de4dot && cd /tmp/de4dot \
+    && git checkout -q b7d5728fc0c82fb0ad758e3a4c0fbb70368a4853 \
+    && mkdir -p /tmp/dehome && HOME=/tmp/dehome DOTNET_CLI_TELEMETRY_OPTOUT=1 /opt/dotnet/dotnet publish de4dot/de4dot.csproj -c Release -f netcoreapp3.1 -o /opt/de4dot \
+         -p:TargetFrameworks=netcoreapp3.1 -p:LangVersion=8.0 -p:TreatWarningsAsErrors=false -nowarn:NU1903,NU1902,NETSDK1138 -v q \
+    && rm -rf /tmp/de4dot /tmp/dehome /tmp/NuGetScratch* /opt/de4dot/*.pdb \
+    && DOTNET_ROLL_FORWARD=LatestMajor HOME=/tmp /opt/dotnet/dotnet /opt/de4dot/de4dot.dll --help | head -3
+RUN mkdir -p /opt/msre-java && cd /opt/msre-java \
+    && curl -fsSL -o asm.jar https://repo1.maven.org/maven2/org/ow2/asm/asm/9.7.1/asm-9.7.1.jar \
+    && echo "8cadd43ac5eb6d09de05faecca38b917a040bb9139c7edeb4cc81c740b713281  asm.jar" | sha256sum -c -
+
 # msre: the library behind disassemble / decompile / binary_info /
 # extract_strings / hex_dump / unpack_binary / gdb_batch (the skills in
 # webapp/default-skills.json are thin wrappers over it), and mscompile, the one
@@ -514,7 +554,9 @@ COPY msocr /usr/local/lib/python3.12/site-packages/msocr
 RUN python3 /usr/local/lib/python3.12/site-packages/msweb/check.py
 # A real reading, so a missing model or library fails the build here.
 RUN python3 -c "from PIL import Image, ImageDraw, ImageFont; import glob, msocr; f=ImageFont.truetype(glob.glob('/usr/share/fonts/truetype/**/DejaVuSans.ttf', recursive=True)[0], 40); im=Image.new('RGB',(900,200),'white'); ImageDraw.Draw(im).text((40,70),'Invoice 4521 is due on Friday',font=f,fill='black'); im.save('/tmp/ocrcheck.png'); r=msocr.read_image('/tmp/ocrcheck.png'); print('msocr', msocr.VERSION, r); assert r['engine']=='ppocr' and 'Invoice 4521' in r['text']" && rm -f /tmp/ocrcheck.png
-RUN python3 -c "import msre; from msre import core, gosym, native, managed, info, strings, unpack, gdb, script, triage; print('msre', msre.VERSION); import mscompile; print('mscompile', mscompile.VERSION)"
+RUN python3 -c "import msre; from msre import core, gosym, native, managed, info, strings, unpack, gdb, script, triage, flare; print('msre', msre.VERSION); import mscompile; print('mscompile', mscompile.VERSION)"
+# The Java string-decryption harness (source travels with msre).
+RUN cd /opt/msre-java && javac -nowarn -cp asm.jar -d . /usr/local/lib/python3.12/site-packages/msre/java/StringHarness.java 2>/dev/null; ls /opt/msre-java/StringHarness.class
 # The script de-obfuscator really decodes: a string table behind a decoder
 # function (JavaScript, run in an empty interpreter) and a PowerShell layer.
 RUN mkdir -p /tmp/dq && cd /tmp/dq \

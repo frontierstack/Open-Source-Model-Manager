@@ -349,6 +349,7 @@ const skillTimeout = require('./services/skillTimeout');
 const assistantQueue = require('./services/assistantQueue');
 const swarmBoard = require('./services/swarmBoard');
 const indicatorPivot = require('./services/indicatorPivot');
+const userConnections = require('./services/userConnections');
 const reportBuilder = require('./services/reportBuilder');
 // Templates attached to a system prompt, and the engine that keeps an HTML
 // one exactly as its author made it.
@@ -11680,7 +11681,40 @@ function urlHostsInParams(params) {
     walk(params, 0);
     return [...out];
 }
+// Connections (Settings → Connections in the chat): the account's own named
+// services. An http_request that names one (`credential`), or that simply goes
+// to a host one of them lists, gets its credentials added here, after the
+// model's arguments were shown and stored, and they are taken out of the
+// result again. The model never sees a credential.
+const connectionAccount = (ctx) => (ctx && (ctx.userId || (ctx._req && (ctx._req.userId || (ctx._req.apiKeyData && ctx._req.apiKeyData.id))))) || null;
 async function executePythonSkill(skill, params, ctx = null) {
+    if (!(skill && !skill.userId && skill.name === 'http_request' && params && typeof params === 'object')) return executePythonSkillRouted(skill, params, ctx);
+    const account = connectionAccount(ctx);
+    const ref = ['credential', 'connection', 'credentials', 'service'].map(k => params[k]).find(v => typeof v === 'string' && v.trim());
+    let use = null;
+    try { use = account ? await userConnections.forRequest(account, { ref, url: params.url }) : (ref ? { error: 'Connections belong to an account; this request has none.' } : null); }
+    catch (e) { use = ref ? { error: `The connection could not be read: ${e.message}` } : null; }
+    const clean = { ...params };
+    for (const k of ['credential', 'connection', 'credentials', 'service']) delete clean[k];
+    if (!use) return executePythonSkillRouted(skill, clean, ctx);
+    if (use.error) return { success: false, error: use.error };
+    // A caller that sends its own Authorization to a connected host keeps it.
+    let headers = clean.headers;
+    if (typeof headers === 'string') { try { headers = JSON.parse(headers); } catch (_) { headers = {}; } }
+    if (use.automatic && headers && typeof headers === 'object' && Object.keys(headers).some(k => /^(authorization|x-api-key|x-apikey|api-key)$/i.test(k))) {
+        return executePythonSkillRouted(skill, clean, ctx);
+    }
+    const applied = userConnections.apply(use.conn, { url: clean.url, headers: headers && typeof headers === 'object' ? headers : {} });
+    if (applied.error) return { success: false, error: applied.error };
+    console.log(`[Connections] http_request → ${use.conn.name}${use.automatic ? ' (matched by address)' : ''}`);
+    userConnections.noteUse(account, use.conn.id);
+    const result = await executePythonSkillRouted(skill, { ...clean, url: applied.url, headers: applied.headers }, ctx);
+    const out = userConnections.redact(result, applied.secrets);
+    if (out && typeof out === 'object' && !Array.isArray(out)) out.connection = use.conn.name;
+    return out;
+}
+
+async function executePythonSkillRouted(skill, params, ctx = null) {
     const startedAt = Date.now();
     let result = await executePythonSkillOnce(skill, params, ctx);
     try {
@@ -22625,7 +22659,7 @@ const chatStreamHandlerInner = async (req, res) => {
             const lastText = typeof lastUser?.content === 'string' ? lastUser.content
                 : Array.isArray(lastUser?.content) ? lastUser.content.map(p => (p && p.text) || '').join('\n') : '';
             if (/Start with binary_info\(path=/.test(lastText)) {
-                for (const n of ['binary_info', 'decompile', 'unpack_binary', 'deobfuscate_script', 'extract_strings', 'disassemble', 'hex_dump']) preflightForcedTools.add(n);
+                for (const n of ['binary_info', 'decompile', 'unpack_binary', 'deobfuscate_script', 'capabilities', 'emulate', 'extract_strings', 'disassemble', 'hex_dump']) preflightForcedTools.add(n);
             }
         } catch (_) { /* best effort */ }
 
@@ -23021,6 +23055,27 @@ const chatStreamHandlerInner = async (req, res) => {
                 }
             }
         } catch (e) { console.warn('[Chat Stream] report pre-flight failed:', e.message); }
+
+        // --- Connections: services the user has credentials for ---------------
+        // Named once per turn in the latest user message (byte-stable while the
+        // list is unchanged). Top-level turns and agents alike: a lookup job
+        // is where a reputation or search API is most useful.
+        try {
+            const connAcct = req.userId || (req.apiKeyData && req.apiKeyData.id) || null;
+            const connLines = (connAcct && latestUserMsgIdx >= 0 && !instantTurn && fullByName.has('http_request')) ? await userConnections.promptLines(connAcct) : [];
+            if (connLines.length) {
+                preflightForcedTools.add('http_request');
+                const note = `[SYSTEM: CONNECTED SERVICES — the user has set up credentials for these. To call one, use http_request with its normal API address and credential: "<name>"; the server adds the key (you never see, type or ask for it) and only to the hosts listed. Use them when they help the task; they are not web pages to read.\n${connLines.join('\n')}]\n\n`;
+                const um = chatMessages[latestUserMsgIdx];
+                if (typeof um.content === 'string') um.content = note + um.content;
+                else if (Array.isArray(um.content)) {
+                    const tIdx = um.content.findIndex(p => p?.type === 'text' && typeof p.text === 'string');
+                    if (tIdx >= 0) um.content[tIdx].text = note + um.content[tIdx].text;
+                    else um.content.unshift({ type: 'text', text: note });
+                }
+                console.log(`[Chat Stream] Connections: ${connLines.length} connected service(s) named to the model`);
+            }
+        } catch (e) { console.warn('[Chat Stream] connections note failed:', e.message); }
 
         // --- Tabular data: profile the file before the model touches it ------
         // Measured: CSV analysis turns ran run_python 7-10 times because the
@@ -23657,12 +23712,12 @@ const chatStreamHandlerInner = async (req, res) => {
         // says so, or the planner read the turn as security work) counts from
         // its first call: the sample was opened in an earlier turn.
         try { sampleTurn = /\b(?:malware|reverse engineer|threat (?:research|analyst)|incident respon)/i.test(String(userInstructionText || '').slice(0, 4000)) || /security or forensics/i.test(String((handoff && handoff.reason) || '')); } catch (_) { /* stays off */ }
-        const callIndicatorPivot = (texts, where) => {
+        const callIndicatorPivot = (texts, where, toolNames = []) => {
             try {
                 if (process.env.INDICATOR_PIVOT === '0' || req.delegate || req.sidecar || (req.argus && req.argus.mode)) return false;
                 if (!toolCtx || handoff.toolsForbidden || turnEnded || streamAbortController.signal.aborted) return false;
                 const found = [];
-                for (const t of texts) for (const f of indicatorPivot.extract(t)) found.push(f);
+                texts.forEach((t, i) => { for (const f of indicatorPivot.extract(t, { tool: toolNames[i] || '' })) found.push(f); });
                 if (!found.length) return false;
                 const news = indicatorPivot.fresh(found, pivotSeen, { askText: `${latestUserText || ''}\n${userInstructionText || ''}` });
                 if (!news.length || pivotBatches >= INDICATOR_PIVOT_MAX) return false;
@@ -28949,7 +29004,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             const body = tr && typeof tr.content === 'string' ? tr.content : '';
                             if (body && !/^\s*\{\s*"(?:error|success"\s*:\s*false)/.test(body)) { bodies.push(body); names.push(nm); }
                         }
-                        if (bodies.length) callIndicatorPivot(bodies, [...new Set(names)].join(' / '));
+                        if (bodies.length) callIndicatorPivot(bodies, [...new Set(names)].join(' / '), names);
                     } catch (_) { /* advisory */ }
                     const jobsNote = pendingJobsNote;
                     pendingJobsNote = null;
@@ -30914,7 +30969,7 @@ const LEGWORK_SALVAGE_EVIDENCE_CHARS = Math.max(2000, parseInt(process.env.LEGWO
 // own file-analysis calls (see scheduleArtifactLegwork).
 const ARTIFACT_PRODUCER_RE = /^(?:extract_archive|tar_extract|unzip_file|git_clone_shallow|download_file)$/;
 const ARTIFACT_FILE_WORK_RE = /^(?:run_python|run_node|run_bash|grep_code|read_file|list_directory|extract_strings|hex_dump|outline_file|scan_source_files|search_files|extract_archive|tar_extract|unzip_file|read_pdf)$/;
-const LEGWORK_TOOLS = ['share_finding', 'message_teammate', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_binary', 'deobfuscate_script', 'dns_lookup', 'virustotal_lookup'];
+const LEGWORK_TOOLS = ['share_finding', 'message_teammate', 'team_board', 'web', 'count_entries', 'git_clone_shallow', 'read_file', 'list_directory', 'search_files', 'grep_code', 'outline_file', 'scan_source_files', 'read_pdf', 'run_python', 'download_file', 'download_vsix', 'extract_archive', 'extract_strings', 'base64_decode', 'hex_dump', 'inspect_msi', 'binary_info', 'disassemble', 'decompile', 'unpack_binary', 'deobfuscate_script', 'capabilities', 'emulate', 'dns_lookup', 'virustotal_lookup'];
 // Output cap for a background job's report round.
 const JOB_REPORT_MAX_TOKENS = Math.max(256, parseInt(process.env.JOB_REPORT_MAX_TOKENS || '900', 10) || 900);
 const ASSISTANT_AWAIT_AFTER_DELIVERY_MS = Math.max(0, parseInt(process.env.ASSISTANT_AWAIT_AFTER_DELIVERY_MS || '20000', 10) || 0);
@@ -30932,7 +30987,7 @@ const HANDOFF_AUTO_JOBS = Math.max(0, parseInt(process.env.HANDOFF_AUTO_JOBS || 
 const SWARM_SPLIT_MAX = Math.max(2, parseInt(process.env.SWARM_SPLIT_MAX || '6', 10) || 6);
 const SWARM_SPLIT_SHARD_LINES = Math.max(120, parseInt(process.env.SWARM_SPLIT_SHARD_LINES || '700', 10) || 700);
 const SWARM_SPLIT_MIN_LINES = Math.max(60, parseInt(process.env.SWARM_SPLIT_MIN_LINES || '250', 10) || 250);
-const SAMPLE_TOOL_RE = /^(?:binary_info|deobfuscate_script|decompile|disassemble|unpack_binary|unpack_upx|inspect_msi|extract_strings|gdb_batch)$/;
+const SAMPLE_TOOL_RE = /^(?:binary_info|deobfuscate_script|decompile|disassemble|unpack_binary|unpack_upx|inspect_msi|extract_strings|gdb_batch|capabilities|emulate)$/;
 const INDICATOR_PIVOT_MAX = Math.max(0, parseInt(process.env.INDICATOR_PIVOT_MAX || '3', 10) || 0);
 const FRESH_EYES_MAX = Math.max(0, parseInt(process.env.SWARM_FRESH_EYES_MAX || '2', 10) || 0);
 const SWARM_SEARCH_HUGE_LINES = Math.max(1000, parseInt(process.env.SWARM_SEARCH_HUGE_LINES || '6000', 10) || 6000);
@@ -34936,6 +34991,34 @@ async function resolveOwnedCoreMemory(req) {
 
 // List the caller's core memories (+ every theme so the tab can show the
 // ones that have nothing yet). Admins get every account's, with owner names.
+// ---- Connections: services the account has credentials for ---------------
+const connAccountOf = (req) => req.userId || (req.apiKeyData && req.apiKeyData.id) || null;
+app.get('/api/connections', requireAuth, async (req, res) => {
+    try { res.json({ connections: await userConnections.list(connAccountOf(req)) }); }
+    catch (e) { res.status(500).json({ error: 'Could not read the connections' }); }
+});
+app.post('/api/connections', requireAuth, async (req, res) => {
+    try {
+        const r = await userConnections.create(connAccountOf(req), req.body || {});
+        if (r.error) return res.status(r.status || 400).json({ error: r.error });
+        res.json(r);
+    } catch (e) { res.status(500).json({ error: 'Could not save the connection' }); }
+});
+app.put('/api/connections/:id', requireAuth, async (req, res) => {
+    try {
+        const r = await userConnections.update(connAccountOf(req), String(req.params.id), req.body || {});
+        if (r.error) return res.status(r.status || 400).json({ error: r.error });
+        res.json(r);
+    } catch (e) { res.status(500).json({ error: 'Could not save the connection' }); }
+});
+app.delete('/api/connections/:id', requireAuth, async (req, res) => {
+    try {
+        const r = await userConnections.remove(connAccountOf(req), String(req.params.id));
+        if (r.error) return res.status(r.status || 400).json({ error: r.error });
+        res.json(r);
+    } catch (e) { res.status(500).json({ error: 'Could not remove the connection' }); }
+});
+
 app.get('/api/memories', requireAuth, async (req, res) => {
     try {
         const isAdmin = callerIsAdmin(req);
@@ -39419,16 +39502,21 @@ app.use((req, res) => {
                 },
             };
         },
-        async execute(args) {
+        async execute(args, ctx) {
             const resource = String(args?.resource || '').trim();
             if (!resource) return { error: 'resource is required' };
             const timeout = Math.min(60_000, Math.max(1000, parseInt(args?.timeout || 15000, 10)));
             try {
+                // The account's own connection for this host, when there is one.
+                let own = null;
+                try { const acct = connectionAccount(ctx); own = acct ? await userConnections.secretForHost(acct, 'www.virustotal.com') : null; } catch (_) { own = null; }
                 const result = await virustotalService.lookup(resource, {
                     resource_type: args?.resource_type,
                     view: args?.view || 'detection',
                     timeout,
+                    ...(own ? { apiKey: own.value } : {}),
                 });
+                if (own) { const acct = connectionAccount(ctx); userConnections.noteUse(acct, own.id); return userConnections.redact(result, [own.value]); }
                 return result;
             } catch (e) {
                 return { success: false, resource, error: e.message || String(e) };
@@ -40172,7 +40260,7 @@ app.use((req, res) => {
                     const strong = names.filter(n => /\.(exe|dll|scr|sys|ocx|cpl|jar|apk|dex|lnk|hta|asar|pyc|elf|so|dylib|docm|xlsm|pptm|iso|img|vhd|enc)$/i.test(n)).length;
                     const droppers = names.filter(n => /\.(vbs|vbe|jse|wsf|ps1|bat|cmd|js)$/i.test(n)).length;
                     if ((result.electronApps && result.electronApps.length) || strong || (droppers && (result.entryCount || 0) < 15)) {
-                        if (ctx && ctx._forcedToolNames instanceof Set) for (const n of ['binary_info', 'deobfuscate_script', 'decompile', 'grep_code', 'read_file']) ctx._forcedToolNames.add(n);
+                        if (ctx && ctx._forcedToolNames instanceof Set) for (const n of ['binary_info', 'deobfuscate_script', 'decompile', 'capabilities', 'emulate', 'grep_code', 'read_file']) ctx._forcedToolNames.add(n);
                         sampleNote = ` NEXT: binary_info(path="/workspace/archives/${dirName}") looks at this whole folder in one call: which files are the author's own and in what order to read them, which are only a stock runtime to skip, which data is encrypted, and the exact tool for each.`;
                     }
                 } catch (_) { /* advisory */ }

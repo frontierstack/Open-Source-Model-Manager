@@ -21,6 +21,7 @@ import gzip
 import json
 import os
 import re
+import struct
 import subprocess
 import zlib
 
@@ -77,11 +78,22 @@ def language(path, text):
     return 'text'
 
 
+PROTECTORS = (
+    (re.compile(r'__pyarmor__|pyarmor_runtime|from pytransform import|__armor_enter__'), 'PyArmor (the code is encrypted and only its own runtime library can run it: the source cannot be recovered statically; report the protector, the runtime file beside it and what the loader stub shows)'),
+    (re.compile(r'pyc_wrapper|_pyprotect|pyprotect\.'), 'PyProtect'),
+    (re.compile(r'from sourcedefender|___sourcedefender'), 'SourceDefender'),
+    (re.compile(r'\bgetattr\(__import__\(.{0,40}\),\s*.{0,60}\)\(.*\bexec\b|Hyperion|__obfuscator__'), 'a Python obfuscator that rebuilds names at run time'),
+)
+
+
 def obfuscation_score(text):
     """Rough signs that a script hides its strings; used to say so and to rank."""
     n = max(len(text), 1)
     lines = text.count('\n') + 1
     signs = []
+    for rx, label in PROTECTORS:
+        if rx.search(text[:400000]):
+            signs.append('protected with ' + label)
     if n / lines > 800 and n > 4000:
         signs.append('very long lines (%d chars a line on average)' % (n // lines))
     hexnames = len(re.findall(r'\b_0x[0-9a-f]{3,}\b', text))
@@ -179,6 +191,65 @@ class Peeler:
                 return '<%s saved to %s>' % (label, p)
         return None
 
+    def _marshal(self, raw, how, depth, original_len):
+        """A marshalled Python code object (exec(marshal.loads(...))): decompiled
+        when a decompiler reads it, else its names and strings."""
+        if len(raw) < 24 or raw[0] not in (0xe3, 0x63):
+            return None
+        from . import managed
+        os.makedirs(self.out_dir, exist_ok=True)
+        n = len(self.payloads) + 1
+        best = None
+        order = ['3.12', '3.11', '3.13', '3.10', '3.9', '3.8', '3.14', '3.7', '3.6']
+        for magic, ver in sorted(core.PYC_MAGIC.items(), key=lambda kv: order.index(kv[1]) if kv[1] in order else 99):
+            if ver.startswith('2'):
+                continue
+            p = os.path.join(self.out_dir, 'marshalled-%d-py%s.pyc' % (n, ver))
+            with open(p, 'wb') as f:
+                f.write(struct.pack('<H', magic) + b'\r\n' + b'\0' * 12 + raw)
+            try:
+                src, complete, consts = managed.pyc_source(p, timeout=40)
+            except Exception:  # noqa: BLE001
+                src, complete, consts = '', False, None
+            if complete and len(src.strip()) > 20 and not re.search(r'Unsupported|Bad MAGIC|Error decompyling', src):
+                best = (p, ver, src)
+                break
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        import hashlib
+        if best:
+            p, ver, src = best
+            sp = p[:-4] + '.py'
+            with open(sp, 'w', encoding='utf-8') as f:
+                f.write(src)
+            self.payloads.append({'file': sp, 'type': 'Python %s code that was marshalled, decompiled' % ver, 'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest(), 'foundBy': how})
+            inner = self.peel(src, depth + 1) if depth < 80 else src
+            self._note(how + ' + marshal', original_len, 'Python %s code, decompiled to %s' % (ver, sp), depth)
+            self.decoded.append(inner if len(inner) <= 6000 else inner[:6000] + ' …')
+            return '\n# ---- marshalled code, decompiled ----\n' + inner + '\n# ---- end ----\n'
+        p = os.path.join(self.out_dir, 'marshalled-%d.bin' % n)
+        with open(p, 'wb') as f:
+            f.write(raw)
+        texts = sorted(set(m.decode('latin1') for m in re.findall(rb'[\x20-\x7e]{5,}', raw)), key=len, reverse=True)[:80]
+        # Loaded (not run) by this interpreter when the version matches: every name and constant, in order.
+        try:
+            probe = ("import marshal,sys,json\nc=marshal.loads(open(sys.argv[1],'rb').read())\nout=[]\n"
+                     "def w(c):\n    out.extend(str(x) for x in c.co_names)\n    for k in c.co_consts:\n        (w(k) if hasattr(k,'co_code') else out.append(repr(k)) if isinstance(k,(str,bytes,int,float,tuple)) else None)\n"
+                     "w(c)\nprint(json.dumps(out[:400]))")
+            r = subprocess.run(['python3', '-I', '-c', probe, p], capture_output=True, text=True, timeout=20)
+            got = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip().startswith('[') else None
+            if got:
+                texts = [g for g in got if len(g) >= 3][:200]
+        except Exception:  # noqa: BLE001
+            pass
+        self.payloads.append({'file': p, 'type': 'marshalled Python code (no decompiler read it; its strings are listed)', 'size': len(raw),
+                              'sha256': hashlib.sha256(raw).hexdigest(), 'foundBy': how})
+        self._note(how + ' + marshal', original_len, 'marshalled Python code object, %d bytes; strings: %s' % (len(raw), ' | '.join(texts[:12])[:300]), depth)
+        self.decoded.extend(texts)
+        return '<marshalled Python code saved to %s; strings in it: %s>' % (p, ' | '.join(texts[:40]))
+
     def decode_blob(self, raw, how, depth, original_len):
         """bytes -> replacement text (decoded deeper) or None when it is not meaningful."""
         inflated, kind = _inflate(raw)
@@ -187,12 +258,15 @@ class Peeler:
         saved = self._binary(raw, how, depth, original_len)
         if saved:
             return saved
+        code = self._marshal(raw, how, depth, original_len)
+        if code:
+            return code
         t = _as_text(raw)
         if t is None or len(t.strip()) < 6:
             return None
         if not re.search(r'[A-Za-z]{3}', t):
             return None
-        inner = self.peel(t, depth + 1) if depth < 8 else t
+        inner = self.peel(t, depth + 1) if depth < 80 else t
         if len(inner) >= 8 and inner not in self._seen:
             self._seen.add(inner)
             self.decoded.append(inner if len(inner) <= 4000 else inner[:4000] + ' …')
@@ -212,7 +286,7 @@ class Peeler:
         return self.decode_blob(raw, how, depth, len(token))
 
     def peel(self, text, depth=0):
-        if depth > 8 or len(self.layers) >= self.max_layers:
+        if depth > 80 or len(self.layers) >= self.max_layers:
             return text
 
         def q(s):
@@ -292,6 +366,26 @@ class Peeler:
         text = re.sub(r'StrReverse\(\s*"([^"\r\n]{4,})"\s*\)', rev, text, flags=re.I)
         text = re.sub(r'["\']([^"\'\r\n]{6,})["\']\s*\.split\(\s*["\']{2}\s*\)\s*\.reverse\(\)\s*\.join\(\s*["\']{2}\s*\)', rev, text)
         text = re.sub(r'["\']([^"\'\r\n]{6,})["\']\s*\[\s*::\s*-1\s*\]', rev, text)
+
+        # Python packers: a literal that is base64 written backwards (…[::-1]),
+        # usually zlib inside, many layers deep.
+        def rev_b64(m):
+            tok = m.group(2)
+            try:
+                raw = base64.b64decode(tok[::-1] + '=' * (-len(tok) % 4))
+            except (binascii.Error, ValueError):
+                return m.group(0)
+            r = self.decode_blob(raw, 'base64 written backwards', depth, len(tok))
+            return m.group(0) if r is None else (q(r) if len(r) < 6000 else r)
+        if '[::-1]' in text or re.search(r'''b?['"]={1,2}[A-Za-z0-9+/]{40}''', text):
+            text = re.sub(r'''(b?)['"](={0,2}[A-Za-z0-9+/]{40,})['"]''', rev_b64, text)
+
+        def rot13(m):
+            import codecs
+            s = codecs.decode(m.group(1), 'rot13')
+            self._note('rot13', len(m.group(0)), s[:200], depth)
+            return q(s)
+        text = re.sub(r'''codecs\.decode\(\s*['"]([^'"\n]{4,})['"]\s*,\s*['"]rot[-_]?13['"]\s*\)''', rot13, text)
 
         # quoted base64 / hex, then bare tokens
         def b64(m):

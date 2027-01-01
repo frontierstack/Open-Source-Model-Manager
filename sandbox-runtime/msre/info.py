@@ -203,7 +203,7 @@ def binary_info(params):
     det = core.detect(path)
     if det['kind'] not in ('elf', 'pe', 'dotnet', 'macho', 'dos'):
         # Scripts, documents, shortcuts, archives, Java, data: one description each.
-        return triage.describe_file(path)
+        return triage.describe_file(path, params)
     cap = number(params, 'max_items', 'maxItems', 'limit', default=250, lo=10, hi=5000)
     size = det['size']
     with open(path, 'rb') as f:
@@ -456,7 +456,8 @@ def binary_info(params):
                 obf.append(name)
         if obf:
             info['obfuscator'] = ', '.join(obf)
-            findings.append('.NET obfuscator marks found (%s): names and strings will be scrambled in the decompiled source' % ', '.join(obf))
+            findings.append('.NET obfuscator marks found (%s): names and strings are scrambled until it is removed' % ', '.join(obf))
+            nxt.append('unpack_binary(path="%s") removes the .NET obfuscation (strings decrypted, control flow and names restored); decompile the cleaned file it names.' % path)
         nxt.append('decompile(path="%s") writes the whole assembly as C# source and shows its entry point.' % path)
 
     high = [s for s in sections if 'HIGH-ENTROPY' in s['flags']]
@@ -547,6 +548,15 @@ def binary_info(params):
             pass
     elif info.get('likelyPacked'):
         info['indicatorsNote'] = 'not extracted: the file is packed, so its strings are the packer\'s. Unpack first.'
+    # Known families, tools and packers (YARA Forge core rules).
+    try:
+        from . import flare
+        hits = flare.yara_lines(path)
+        if hits:
+            info['knownAs'] = hits
+            findings.append('matches %d detection rule%s for known malware or tools (knownAs): a lead to confirm in the code, not a verdict by itself' % (len(hits), '' if len(hits) == 1 else 's'))
+    except Exception:  # noqa: BLE001
+        pass
     if findings:
         info['findings'] = findings
     lang = info.get('builtWith', '')
@@ -557,5 +567,16 @@ def binary_info(params):
             nxt.append('decompile(path) — shows main and the function list (call lists included); extract_strings(path, decode=true) for hidden strings.')
         else:
             nxt.append('decompile(path) shows main and the function list; decompile(path, functions=[...]) reads several at once.')
+    # What it can do, with the code that does it — for files capa reads in reasonable time.
+    try:
+        from . import flare
+        if flare.available() and kind in ('pe', 'dotnet', 'elf') and size <= (40 << 20):
+            if info.get('likelyPacked') or info.get('packer'):
+                nxt.append('If it cannot be unpacked statically: emulate(path="%s") runs it on an emulated processor and saves the code it unpacks in memory.' % path if kind == 'pe' else
+                           'capabilities(path) once it is unpacked.')
+            else:
+                nxt.append('capabilities(path="%s") lists what the code can do (network, injection, persistence, encryption…) with the function addresses to read.' % path)
+    except Exception:  # noqa: BLE001
+        pass
     info['next'] = nxt
     return info

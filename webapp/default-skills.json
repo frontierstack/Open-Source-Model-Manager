@@ -371,16 +371,17 @@
   },
   {
     "name": "http_request",
-    "description": "Call an HTTP API with your own method, headers or body; a file answer is saved to the workspace. For reading web pages use web.",
+    "description": "Call an HTTP API with your own method, headers or body; a file answer is saved to the workspace. A connected service's key is added by the server when you name it in `credential`. For reading web pages use web.",
     "type": "tool",
     "parameters": {
       "url": "string",
       "method": "string?",
       "headers": "object?",
       "body": "string?",
-      "savePath": "string?"
+      "savePath": "string?",
+      "credential": "string?"
     },
-    "systemPrompt": "Use for API calls that need a custom method, headers, or request body (GET/POST/PUT/DELETE). Only `url` is required; set a Content-Type header when sending a body that is not JSON. A textual answer comes back in `data` (JSON already parsed). A FILE answer (binary, or any answer when `savePath` is given) is streamed to the workspace — /workspace/downloads/<name> unless `savePath` says otherwise — and comes back as `file` with `bytes` and `sha256` and no `data`: open it with the tool for its type (query_sqlite for a database, extract_archive, read_pdf, run_python). There is no fixed time limit while data keeps arriving, so large or slow downloads complete. For reading web PAGES use the `web` tool instead (JS rendering, bot protection); to hand a file to the USER use download_file, which saves under /workspace/artifacts/.",
+    "systemPrompt": "Use for API calls that need a custom method, headers, or request body (GET/POST/PUT/DELETE). Only `url` is required; set a Content-Type header when sending a body that is not JSON. A textual answer comes back in `data` (JSON already parsed). A FILE answer (binary, or any answer when `savePath` is given) is streamed to the workspace — /workspace/downloads/<name> unless `savePath` says otherwise — and comes back as `file` with `bytes` and `sha256` and no `data`: open it with the tool for its type (query_sqlite for a database, extract_archive, read_pdf, run_python). There is no fixed time limit while data keeps arriving, so large or slow downloads complete. To call a service the user has connected, pass credential: \"<its name>\" (the names are listed in the CONNECTED SERVICES note): the server adds the key to the request, only for that service's hosts, and removes it from the answer; never ask for, guess or type a key yourself. For reading web PAGES use the `web` tool instead (JS rendering, bot protection); to hand a file to the USER use download_file, which saves under /workspace/artifacts/.",
     "code": "def execute(params):\n    \"\"\"Make an HTTP request. A textual answer comes back as `data` (JSON parsed);\n    a file (binary, or text too large to hand around) is streamed to the\n    workspace and comes back as `file` with its size and sha256.\"\"\"\n    import urllib.request\n    import urllib.error\n    import json as _json\n    import zlib\n    import os\n    import re\n    import hashlib\n\n    url = (params.get('url') or '').strip()\n    if not url:\n        return {'success': False, 'error': 'url parameter is required'}\n    if not re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*://', url):\n        url = 'https://' + url\n\n    method = (params.get('method') or 'GET').upper()\n    headers = params.get('headers') or {}\n    if isinstance(headers, str):\n        try:\n            headers = _json.loads(headers) if headers.strip() else {}\n        except Exception:\n            headers = {}\n    if not isinstance(headers, dict):\n        headers = {}\n    body = params.get('body')\n    save_path = (params.get('savePath') or params.get('save_path') or '').strip()\n\n    INLINE_CAP = 16 * 1024 * 1024      # text larger than this is kept as a file\n    CHUNK = 262144\n    IDLE = 60                          # seconds without a byte = the far end stopped\n    have_ws = os.path.isdir('/workspace')\n\n    def _looks_text(ct, sample):\n        ct = (ct or '').lower()\n        if any(t in ct for t in ('text/', 'json', 'xml', 'javascript',\n                                 'x-www-form-urlencoded', 'graphql', 'yaml',\n                                 'ndjson', 'csv')):\n            return True\n        if ct and 'octet-stream' not in ct:\n            return False  # a declared non-text content-type -> binary\n        sample = sample[:512]\n        if b'\\x00' in sample:\n            return False\n        return all(b in (9, 10, 13) or 32 <= b < 127 or b >= 128 for b in sample)\n\n    def _file_name(resp_headers):\n        cd = resp_headers.get('Content-Disposition') or resp_headers.get('content-disposition') or ''\n        m = re.search(r'filename\\*?=(?:UTF-8\\'\\')?\"?([^\";]+)', cd, re.I)\n        name = ''\n        if m:\n            from urllib.parse import unquote\n            name = os.path.basename(unquote(m.group(1).strip()))\n        if not name:\n            from urllib.parse import urlparse, unquote\n            name = os.path.basename(unquote(urlparse(url).path))\n        name = re.sub(r'[^A-Za-z0-9._-]+', '_', name).strip('._') or 'response'\n        return name[:120]\n\n    try:\n        if isinstance(body, (dict, list)):\n            data = _json.dumps(body).encode('utf-8')\n            if not any(k.lower() == 'content-type' for k in headers):\n                headers['Content-Type'] = 'application/json'\n        elif isinstance(body, str):\n            data = body.encode('utf-8') if body != '' else None\n        elif isinstance(body, (bytes, bytearray)):\n            data = bytes(body)\n        else:\n            data = None\n        req = urllib.request.Request(url, data=data, method=method)\n        for key, value in headers.items():\n            req.add_header(str(key), str(value))\n        response = urllib.request.urlopen(req, timeout=IDLE)\n    except urllib.error.HTTPError as e:\n        detail = ''\n        try:\n            detail = e.read(4000).decode('utf-8', errors='replace')\n        except Exception:\n            pass\n        out = {'success': False, 'error': f'HTTP {e.code}: {e.reason}', 'status': e.code}\n        if detail.strip():\n            out['body'] = detail\n        return out\n    except Exception as e:\n        return {'success': False, 'error': str(e)}\n\n    part_path = None\n    fh = None\n    try:\n        resp_headers = dict(response.headers)\n        status = response.status\n        ct = resp_headers.get('Content-Type') or resp_headers.get('content-type') or ''\n        enc = (resp_headers.get('Content-Encoding') or resp_headers.get('content-encoding') or '').lower()\n\n        # urllib does not undo a gzip/deflate Content-Encoding.\n        decomp = None\n        if 'gzip' in enc:\n            decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)\n        elif 'deflate' in enc:\n            decomp = 'deflate'\n\n        def _plain(chunk):\n            nonlocal decomp\n            if decomp is None:\n                return chunk\n            if decomp == 'deflate':\n                try:\n                    d = zlib.decompressobj()\n                    out = d.decompress(chunk)\n                    decomp = d\n                    return out\n                except zlib.error:\n                    decomp = zlib.decompressobj(-zlib.MAX_WBITS)\n            try:\n                return decomp.decompress(chunk)\n            except zlib.error:\n                decomp = None\n                return chunk\n\n        try:\n            expected = int(resp_headers.get('Content-Length') or resp_headers.get('content-length') or 0)\n        except Exception:\n            expected = 0\n        raw_first = response.read(65536)\n        received = len(raw_first)\n        first = _plain(raw_first)\n        is_text = _looks_text(ct, first)\n        to_file = have_ws and (bool(save_path) or not is_text)\n        digest = hashlib.sha256()\n        total = 0\n        buf = []\n\n        def _open_file():\n            nonlocal fh, part_path, save_path\n            if not save_path:\n                save_path = os.path.join('/workspace/downloads', _file_name(resp_headers))\n            parent = os.path.dirname(save_path)\n            if parent:\n                os.makedirs(parent, exist_ok=True)\n            part_path = save_path + '.part'\n            fh = open(part_path, 'wb')\n\n        if to_file:\n            _open_file()\n        chunk = first\n        while True:\n            if chunk:\n                total += len(chunk)\n                digest.update(chunk)\n                if fh is not None:\n                    fh.write(chunk)\n                elif is_text or not have_ws:\n                    if is_text:\n                        buf.append(chunk)\n                    if is_text and have_ws and total > INLINE_CAP:\n                        # Too much text to pass along as a value: keep it as a file.\n                        _open_file()\n                        for b in buf:\n                            fh.write(b)\n                        buf = [b''.join(buf)[:4000]]\n            raw = response.read(CHUNK)\n            if not raw:\n                break\n            received += len(raw)\n            chunk = _plain(raw)\n        # The far end announced more than it sent: a cut transfer is a failure,\n        # never a shorter answer passed off as the whole one.\n        if expected and received < expected and method != 'HEAD':\n            raise IOError('connection closed after %d of %d bytes' % (received, expected))\n        if decomp not in (None, 'deflate'):\n            try:\n                tail = decomp.flush()\n                if tail:\n                    total += len(tail)\n                    digest.update(tail)\n                    if fh is not None:\n                        fh.write(tail)\n                    elif is_text:\n                        buf.append(tail)\n            except Exception:\n                pass\n    except Exception as e:\n        try:\n            if fh is not None:\n                fh.close()\n            if part_path and os.path.exists(part_path):\n                os.remove(part_path)\n        except Exception:\n            pass\n        got = locals().get('received', 0)\n        return {'success': False, 'error': 'the response was cut off after %d bytes: %s' % (got, e), 'receivedBytes': got}\n    finally:\n        try:\n            response.close()\n        except Exception:\n            pass\n\n    if fh is not None:\n        fh.close()\n        os.replace(part_path, save_path)\n        out = {\n            'success': True, 'status': status, 'headers': resp_headers,\n            'contentType': ct or 'application/octet-stream',\n            'binary': not is_text, 'bytes': total,\n            'file': save_path, 'savedTo': save_path, 'sha256': digest.hexdigest(),\n        }\n        kind = ''\n        if first[:16] == b'SQLite format 3\\x00':\n            kind = 'sqlite'\n            out['kind'] = kind\n        if is_text:\n            out['preview'] = (buf[0] if buf else first[:4000]).decode('utf-8', errors='replace')[:4000]\n        out['note'] = ('Saved %d bytes to %s (sha256 above changes whenever the file does). ' % (total, save_path)) + (\n            'It is a SQLite database: read it with query_sqlite (path = this file).' if kind == 'sqlite'\n            else 'Read it with read_file.' if is_text\n            else 'Open it with the tool for its type (extract_archive, read_pdf, query_sqlite, run_python ...); make_downloadable hands it to the user.')\n        return out\n\n    if is_text:\n        text = b''.join(buf).decode('utf-8', errors='replace')\n        out = text\n        if 'json' in ct.lower() or (not ct and text[:1] in '[{'):\n            try:\n                out = _json.loads(text)\n            except Exception:\n                out = text\n        return {'success': True, 'status': status, 'headers': resp_headers,\n                'data': out, 'contentType': ct or None}\n\n    # A binary body with no workspace to keep it in: describe it, never decode it.\n    return {\n        'success': True, 'status': status, 'headers': resp_headers,\n        'contentType': ct or 'application/octet-stream',\n        'binary': True, 'bytes': total, 'sha256': digest.hexdigest(),\n        'note': ('Binary response (%d bytes, %s) not returned as text. Use download_file to keep the original bytes.' % (total, ct or 'unknown type')),\n    }\n",
     "enabled": true,
     "hints": {
@@ -388,7 +389,8 @@
       "method": "default GET",
       "headers": "object, e.g. {\"Authorization\":\"Bearer …\"}",
       "body": "request body; JSON as a string",
-      "savePath": "save the answer to this /workspace path"
+      "savePath": "save the answer to this /workspace path",
+      "credential": "name of a connected service (Settings → Connections): the server adds its key"
     }
   },
   {
@@ -1793,14 +1795,14 @@
       "offset": "string?",
       "length": "number?"
     },
-    "systemPrompt": "extract_strings(path=...) reads the text inside a binary. The result leads with `indicators` (URLs, IP addresses, domains, emails, Windows and Unix paths, registry keys, commands, user agents, wallets), then the readable strings - instruction bytes and symbol soup are left out unless all=true. decode=true additionally tries every one-byte XOR key and returns what it reveals with the key and offset (xorDecoded, xorIndicators): use it when a sample shows few readable strings, or looks like a bot with an encoded config. filter=\"regex\" searches every string (e.g. filter=\"http|\\\\.onion|passw\"). min_length (default 4), max_strings (default 400), encoding=ascii|utf-16le, offset+length to scan part of a file. Offsets are FILE offsets in hex; to see the bytes use hex_dump(path, offset=...). To find the code that uses a string: decompile(path, uses=\"the string\"). When the list is cut, every string is saved to a file named in the result - grep_code it.",
+    "systemPrompt": "extract_strings(path=...) reads the text inside a binary. The result leads with `indicators` (URLs, IP addresses, domains, emails, Windows and Unix paths, registry keys, commands, user agents, wallets), then the readable strings - instruction bytes and symbol soup are left out unless all=true. decode=true additionally tries every one-byte XOR key and returns what it reveals with the key and offset (xorDecoded, xorIndicators): use it when a sample shows few readable strings, or looks like a bot with an encoded config. filter=\"regex\" searches every string (e.g. filter=\"http|\\\\.onion|passw\"). min_length (default 4), max_strings (default 400), encoding=ascii|utf-16le, offset+length to scan part of a file. Offsets are FILE offsets in hex; to see the bytes use hex_dump(path, offset=...). To find the code that uses a string: decompile(path, uses=\"the string\"). When the list is cut, every string is saved to a file named in the result - grep_code it. decode=true additionally recovers strings that are NOT in the file as text (Windows programs): built on the stack, built in loops, or decrypted by the program's own routines, found by emulating those routines (FLOSS; fields decodedByItsOwnRoutines / builtOnTheStack / builtInLoops, up to a few minutes). Use it when the visible strings show no addresses or commands although the code clearly has them.",
     "code": "def execute(params):\n    \"\"\"Thin wrapper: the work is in the sandbox image's msre package (sandbox-runtime/msre).\"\"\"\n    try:\n        from msre import strings\n    except ImportError as e:\n        return {'success': False, 'error': 'the binary-analysis library is missing from the sandbox image (%s). Rebuild it: sudo ./update.sh --no-pull --force sandbox-runtime' % e}\n    return strings.extract_strings(params)\n",
     "enabled": true,
     "sandbox": true,
     "workspace": true,
     "network": "none",
-    "timeoutMs": 180000,
-    "memory": "2g",
+    "timeoutMs": 1260000,
+    "memory": "3g",
     "cpus": "2.0",
     "hints": {
       "path": "binary under /workspace",
@@ -2779,14 +2781,15 @@
       "filter": "string?",
       "uses": "string?",
       "with_callees": "boolean?",
-      "max_chars": "number?"
+      "max_chars": "number?",
+      "decrypt_strings": "boolean?"
     },
-    "systemPrompt": "decompile turns a compiled file into source. It picks the engine from the file itself: native code (ELF, PE, Mach-O) -> Ghidra pseudo-C; .NET -> C# (ILSpy); JAR / class / APK / DEX -> Java (jadx); .pyc -> Python; a PyInstaller exe is unpacked and its scripts decompiled. START with decompile(path): it returns main plus the function list (each function with what it calls), or for .NET/Java/Android the entry point and a source folder you can grep_code. Then read exactly what matters, several at once: decompile(path, functions=[\"0x401230\",\"sub_4015a0\"]) or decompile(path, function=\"main\", with_callees=true). function accepts a name, a 0x address (also one inside a function), entry/start, main (found even in stripped files), a Go name like main.main, or for managed code Namespace.Type / Type.Method. uses=\"/proc/net/tcp\" or uses=\"0x8057190\" finds the code that references that string or address and decompiles it (also through pointer tables). list=true lists functions; filter=\"socket|connect\" matches names AND callees (system calls appear as syscall:name), so it finds who talks to the network. In a statically linked, stripped file most functions are C library code: read main and the functions nearest to it (the list is ordered that way), not the library. Stripped and Go binaries work (functions discovered, Go names recovered). Results are cached per file. Long output is cut and the full text saved to a file named in the result. If binary_info says the file is packed, run unpack_binary first and decompile the unpacked file. Static only: nothing is executed.",
+    "systemPrompt": "decompile turns a compiled file into source. It picks the engine from the file itself: native code (ELF, PE, Mach-O) -> Ghidra pseudo-C; .NET -> C# (ILSpy); JAR / class / APK / DEX -> Java (jadx); .pyc -> Python; a PyInstaller exe is unpacked and its scripts decompiled. START with decompile(path): it returns main plus the function list (each function with what it calls), or for .NET/Java/Android the entry point and a source folder you can grep_code. Then read exactly what matters, several at once: decompile(path, functions=[\"0x401230\",\"sub_4015a0\"]) or decompile(path, function=\"main\", with_callees=true). function accepts a name, a 0x address (also one inside a function), entry/start, main (found even in stripped files), a Go name like main.main, or for managed code Namespace.Type / Type.Method. uses=\"/proc/net/tcp\" or uses=\"0x8057190\" finds the code that references that string or address and decompiles it (also through pointer tables). list=true lists functions; filter=\"socket|connect\" matches names AND callees (system calls appear as syscall:name), so it finds who talks to the network. In a statically linked, stripped file most functions are C library code: read main and the functions nearest to it (the list is ordered that way), not the library. Stripped and Go binaries work (functions discovered, Go names recovered). Results are cached per file. Long output is cut and the full text saved to a file named in the result. If binary_info says the file is packed, run unpack_binary first and decompile the unpacked file. For a JAR whose strings sit behind decryptor calls, only those decryptors are run (in a locked-down JVM) and the recovered strings are written into the source: see decryptedStrings, decryptedSample, indicatorsInDecryptedStrings and decryptedStringsFile; plainConstants and methodNames list what was readable anyway. Otherwise static: nothing is executed.",
     "enabled": true,
     "sandbox": true,
     "workspace": true,
     "network": "none",
-    "timeoutMs": 420000,
+    "timeoutMs": 600000,
     "code": "def execute(params):\n    \"\"\"Thin wrapper: the work is in the sandbox image's msre package (sandbox-runtime/msre).\"\"\"\n    try:\n        from msre import native\n    except ImportError as e:\n        return {'success': False, 'error': 'the binary-analysis library is missing from the sandbox image (%s). Rebuild it: sudo ./update.sh --no-pull --force sandbox-runtime' % e}\n    return native.decompile(params)\n",
     "memory": "3g",
     "cpus": "4.0",
@@ -2797,7 +2800,8 @@
       "list": "true lists the functions",
       "filter": "regex on names and called functions, e.g. \"socket|connect\"",
       "uses": "a string or address: shows the code that uses it",
-      "with_callees": "true adds the functions it calls"
+      "with_callees": "true adds the functions it calls",
+      "decrypt_strings": "false skips Java string decryption"
     }
   },
   {
@@ -2808,9 +2812,10 @@
       "path": "string",
       "symbols": "boolean?",
       "full": "boolean?",
-      "max_items": "number?"
+      "max_items": "number?",
+      "password": "string?"
     },
-    "systemPrompt": "binary_info is the first call on any unknown file, and on any folder an archive or installer unpacked into: binary_info(path=...). FOLDER: returns whatThisIs (e.g. an Electron app, a Java program with its own runtime), stockRuntimeSkipped (files that are a stock runtime: do not analyse them), startHere (the author's own files in the order to read them, each with its exact next call), encryptedData (blobs whose key is in the code beside them) and indicatorsInScripts. Work down startHere. PROGRAM: type, architecture, language/compiler (C/C++, Go, Rust, .NET, Delphi, PyInstaller, Nuitka, AutoIt), sections with entropy, packer or protector, what the imports enable, signer, resources, appended data, hashes, `indicators` (URLs, IPs, domains, paths, registry keys, commands) and `hiddenStrings` (XOR-hidden strings, already decoded). SCRIPT / HTML: language, signs of obfuscation, indicators, the lines that download, run, persist or send data. SHORTCUT (.lnk): the command it really runs. OFFICE: macros saved as files, auto-run and suspicious keywords, remote templates. PDF: script, launch and open actions, links. DATA: entropy and what is embedded. Follow the `next` field: it names the tool for this file (unpack_binary, decompile, deobfuscate_script, extract_archive, inspect_msi). Do not call extract_strings just for indicators and do not repeat binary_info on the same path. Options: symbols=true, full=true, max_items.",
+    "systemPrompt": "binary_info is the first call on any unknown file, and on any folder an archive or installer unpacked into: binary_info(path=...). FOLDER: returns whatThisIs (e.g. an Electron app, a Java program with its own runtime), stockRuntimeSkipped (files that are a stock runtime: do not analyse them), startHere (the author's own files in the order to read them, each with its exact next call), encryptedData (blobs whose key is in the code beside them) and indicatorsInScripts. Work down startHere. PROGRAM: type, architecture, language/compiler (C/C++, Go, Rust, .NET, Delphi, PyInstaller, Nuitka, AutoIt), sections with entropy, packer or protector, what the imports enable, signer, resources, appended data, hashes, `indicators` (URLs, IPs, domains, paths, registry keys, commands) and `hiddenStrings` (XOR-hidden strings, already decoded). SCRIPT / HTML: language, signs of obfuscation, indicators, the lines that download, run, persist or send data. SHORTCUT (.lnk): the command it really runs. OFFICE: macros saved as files, auto-run and suspicious keywords, remote templates. PDF: script, launch and open actions, links. ONENOTE / RTF: embedded files and objects saved as files. Password-protected Office files are opened with the usual passwords or password=\"…\". DATA: entropy and what is embedded. knownAs = detection rules for known malware, tools and packers that match (a lead to confirm, not a verdict). Follow the `next` field: it names the tool for this file (unpack_binary, decompile, capabilities, emulate, deobfuscate_script, extract_archive, inspect_msi). Do not call extract_strings just for indicators and do not repeat binary_info on the same path. Options: symbols=true, full=true, max_items.",
     "enabled": true,
     "sandbox": true,
     "workspace": true,
@@ -2822,7 +2827,8 @@
     "hints": {
       "path": "file or folder under /workspace",
       "symbols": "true lists symbol names",
-      "full": "true shows every section"
+      "full": "true shows every section",
+      "password": "for a password-protected Office file"
     }
   },
   {
@@ -2845,6 +2851,64 @@
     "hints": {
       "path": "script or text file under /workspace",
       "max_chars": "leave out"
+    }
+  },
+  {
+    "name": "emulate",
+    "description": "Run a Windows program or shellcode on an EMULATED processor with emulated Windows APIs (no real execution, no network): shows the API calls it makes with arguments, files and registry keys it touches, strings it decrypts in memory, and saves code it unpacks at run time as the next stage. For packed or self-decrypting samples and shellcode.",
+    "type": "tool",
+    "parameters": {
+      "path": "string",
+      "shellcode": "boolean?",
+      "arch": "string?",
+      "entry": "string?",
+      "offset": "string?",
+      "args": "string?",
+      "timeout": "number?"
+    },
+    "systemPrompt": "emulate(path=...) is how a packed or self-decrypting Windows sample gives up what static reading cannot: it runs on an emulated CPU against emulated Windows (Speakeasy). Nothing runs for real and there is no network, so it is allowed where running a sample is not. Result: runs (where each stopped), whatItDid (API calls grouped: network, processes and injection, memory made executable, files, registry, services, encryption, analysis checks, each with arguments and the address that called it), events, stringsOnlyInMemory + indicators (decrypted at run time: usually the configuration and C2), codeWrittenAtRunTime (memory the sample filled with code: saved as files — an unpacked program there is the next stage, run binary_info on it), filesItWrote. Use it when binary_info shows a packer that unpack_binary cannot remove, when strings are encrypted, or for shellcode (shellcode=true, arch=\"x86\" or \"x64\", offset for a start inside the blob). entry=\"0x…\" (RVA) starts at one function; args gives a command line; a DLL has its exports run too. An API the emulator does not implement ends a run early (the run line says so): a behaviour that is missing is NOT proof it is absent. Always report these as emulation results, never as an observed execution. Windows only: not for .NET (decompile it) or Linux programs.",
+    "enabled": true,
+    "sandbox": true,
+    "workspace": true,
+    "network": "none",
+    "timeoutMs": 780000,
+    "memory": "3g",
+    "cpus": "2.0",
+    "code": "def execute(params):\n    \"\"\"Thin wrapper: the work is in the sandbox image's msre package (sandbox-runtime/msre).\"\"\"\n    try:\n        from msre import flare\n    except ImportError as e:\n        return {'success': False, 'error': 'the emulator is missing from the sandbox image (%s). Rebuild it: sudo ./update.sh --no-pull --force sandbox-runtime' % e}\n    return flare.emulate(params)\n",
+    "hints": {
+      "path": "Windows exe, dll or shellcode file under /workspace",
+      "shellcode": "true for raw shellcode",
+      "arch": "x86 or x64 (shellcode)",
+      "entry": "RVA to start at, e.g. 0x1a30",
+      "offset": "start offset inside shellcode",
+      "args": "command line for the program",
+      "timeout": "seconds of emulation, default 60"
+    }
+  },
+  {
+    "name": "capabilities",
+    "description": "List what a program can do, with the code address of each ability: network, injection, persistence, encryption, anti-analysis, credential theft, mapped to MITRE ATT&CK. For Windows (PE, .NET) and Linux (ELF) programs and raw shellcode. Rule-based and static (capa); use it after binary_info, then read the named functions with decompile.",
+    "type": "tool",
+    "parameters": {
+      "path": "string",
+      "format": "string?",
+      "timeout": "number?",
+      "max_items": "number?"
+    },
+    "systemPrompt": "capabilities(path=...) answers \"what can this program do, and where in the code\". It returns attackTechniques (ATT&CK tactic -> techniques), behaviours, and capabilities grouped by area (communication, persistence, anti-analysis, injection, encryption, collection, impact...), each with the address of the function or block that implements it after @. Follow its `next`: decompile(path, functions=[those addresses]) and read them; a capability is a rule match, so confirm the ones the report relies on. No match on a packed file means the real code is not visible yet: unpack_binary or emulate first, then run this on what comes out. Raw shellcode: format=\"sc32\" or \"sc64\". It can take minutes on programs over a few MB (timeout raises the limit, default 300 s); results are cached per file. Map ATT&CK in the report from this output plus what you verified yourself.",
+    "enabled": true,
+    "sandbox": true,
+    "workspace": true,
+    "network": "none",
+    "timeoutMs": 1560000,
+    "memory": "4g",
+    "cpus": "4.0",
+    "code": "def execute(params):\n    \"\"\"Thin wrapper: the work is in the sandbox image's msre package (sandbox-runtime/msre).\"\"\"\n    try:\n        from msre import flare\n    except ImportError as e:\n        return {'success': False, 'error': 'capa is missing from the sandbox image (%s). Rebuild it: sudo ./update.sh --no-pull --force sandbox-runtime' % e}\n    return flare.capabilities(params)\n",
+    "hints": {
+      "path": "program under /workspace",
+      "format": "only for shellcode: sc32 or sc64",
+      "timeout": "seconds, default 300",
+      "max_items": "leave out"
     }
   },
   {
@@ -2894,7 +2958,7 @@
   },
   {
     "name": "unpack_binary",
-    "description": "Unpack a packed or bundled executable (UPX, PyInstaller, AutoIt, appended payloads); the method is chosen from the file. PyInstaller entry scripts come back decompiled; installers and self-extracting archives are named and handed to extract_archive.",
+    "description": "Unpack a packed, bundled or obfuscated executable (UPX, PyInstaller, AutoIt, appended payloads, obfuscated .NET); the method is chosen from the file. PyInstaller entry scripts come back decompiled; a .NET obfuscator is named and undone (de4dot); installers and self-extracting archives are handed to extract_archive.",
     "type": "tool",
     "parameters": {
       "path": "string",
@@ -2908,7 +2972,7 @@
     "network": "none",
     "timeoutMs": 420000,
     "memory": "3g",
-    "systemPrompt": "unpack_binary(path=...) gets from a packed or bundled executable to the code inside, choosing the method from the file: UPX -> the original binary (altered UPX headers are repaired first); PyInstaller -> the bundle is extracted and its entry scripts are returned as Python source, with the bundled packages listed; AutoIt -> the script source; data appended after the executable -> saved as its own file and identified. For UPX the result already describes the UNPACKED file in `unpacked` (type, compiler, indicators, and hiddenStrings = XOR-hidden strings decoded): read that instead of re-running binary_info / extract_strings on it, and go straight to decompile(path=unpackedPath). NSIS / Inno Setup / 7-Zip / WinRAR self-extractors are named and handed to extract_archive. Use it when binary_info reports a packer, likelyPacked, an overlay, or a Python bundle. A commercial protector (Themida, VMProtect, Enigma) or a custom crypter cannot be unpacked statically: analyse the loader with decompile(function=\"entry\") instead.",
+    "systemPrompt": "unpack_binary(path=...) gets from a packed or bundled executable to the code inside, choosing the method from the file: UPX -> the original binary (altered UPX headers are repaired first); PyInstaller -> the bundle is extracted and its entry scripts are returned as Python source, with the bundled packages listed; AutoIt -> the script source; data appended after the executable -> saved as its own file and identified. For UPX the result already describes the UNPACKED file in `unpacked` (type, compiler, indicators, and hiddenStrings = XOR-hidden strings decoded): read that instead of re-running binary_info / extract_strings on it, and go straight to decompile(path=unpackedPath). NSIS / Inno Setup / 7-Zip / WinRAR self-extractors are named and handed to extract_archive. A .NET assembly goes through de4dot: the obfuscator is named and its string encryption, proxy calls and control-flow mangling are removed into `cleanedFile` (decompile that; cite the original's hash). Use it when binary_info reports a packer, likelyPacked, an overlay, or a Python bundle. A commercial protector (Themida, VMProtect, Enigma) or a custom crypter cannot be unpacked statically: emulate(path) runs it on an emulated processor and saves the code it unpacks in memory; or analyse the loader with decompile(function=\"entry\").",
     "cpus": "4.0",
     "hints": {
       "path": "executable under /workspace",

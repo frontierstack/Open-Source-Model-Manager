@@ -7869,6 +7869,67 @@ textarea.set-input.tpl-code { max-height: 360px; overflow: auto; font-family: va
     .set-dlg, .set-dlg * { transition: none; }
 }
 
+/* ── Connections (Settings → Connections) ─────────────────────────────── */
+.set-tab-short { display: none; }
+@media (max-width: 520px) { .set-tab-long { display: none; } .set-tab-short { display: inline; } }
+.set-body.is-connections { gap: 14px; }
+.conn-list { display: flex; flex-direction: column; gap: 8px; }
+.conn-card {
+    display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 14px 14px 14px 14px;
+    border: 1px solid var(--rule); border-radius: 14px; background: color-mix(in oklab, var(--ink) 2.5%, transparent); transition: border-color .15s, background .15s, opacity .15s;
+}
+.conn-card:hover { border-color: color-mix(in oklab, var(--ink) 22%, transparent); }
+.conn-card.is-off .conn-mark, .conn-card.is-off .conn-main { opacity: .55; }
+.conn-mark {
+    display: grid; place-items: center; width: 40px; height: 40px; border-radius: 11px; font-size: 13.5px; --fs: 13.5px; font-weight: 700; letter-spacing: .02em;
+    color: color-mix(in oklab, hsl(var(--h) 70% 55%) 70%, var(--ink)); background: color-mix(in oklab, hsl(var(--h) 70% 55%) 16%, transparent);
+    border: 1px solid color-mix(in oklab, hsl(var(--h) 70% 55%) 30%, transparent);
+}
+.conn-main { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.conn-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.conn-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; --fs: 14px; font-weight: 600; line-height: 1.35; color: var(--ink); }
+.conn-state { flex-shrink: 0; height: 18px; padding: 0 7px; border-radius: 999px; background: color-mix(in oklab, var(--ink) 9%, transparent); color: var(--note); font-size: 11px; --fs: 11px; font-weight: 600; line-height: 18px; }
+.conn-hosts { display: flex; flex-wrap: wrap; gap: 4px; }
+.conn-host { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 7px; border-radius: 6px; background: color-mix(in oklab, var(--ink) 6%, transparent); color: var(--ink-2); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; --fs: 11.5px; line-height: 1.6; }
+.conn-desc { margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; --fs: 12.5px; line-height: 1.5; color: var(--note); }
+.conn-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12px; --fs: 12px; line-height: 1.5; color: var(--note); }
+.conn-cred { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.conn-cred svg { width: 12px; height: 12px; flex-shrink: 0; }
+.conn-cred code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; --fs: 11.5px; letter-spacing: .04em; color: var(--ink-2); }
+.conn-used::before { content: "·"; margin-right: 12px; }
+.conn-meta > .conn-used:first-child::before { content: none; }
+.conn-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.conn-buttons { display: flex; gap: 2px; }
+
+.conn-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.conn-on { display: inline-flex; align-items: center; gap: 10px; font-size: 13px; --fs: 13px; font-weight: 500; color: var(--ink-2); cursor: pointer; }
+.conn-desc-input { height: auto; min-height: 76px; padding: 9px 12px; line-height: 1.5; resize: vertical; }
+.conn-fields { display: flex; flex-direction: column; gap: 10px; }
+.conn-field { padding: 12px 14px 12px; border: 1px solid var(--rule); border-radius: 12px; background: color-mix(in oklab, var(--ink) 2.5%, transparent); }
+.conn-field-top { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 6px; }
+.conn-field-n { font-size: 12px; --fs: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--note); }
+.conn-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+.conn-cell { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.conn-cell.is-wide { grid-column: 1 / -1; }
+.conn-cell-label { font-size: 12.5px; --fs: 12.5px; font-weight: 500; line-height: 1.4; color: var(--ink-2); }
+.conn-secret { display: flex; align-items: center; gap: 4px; }
+.conn-secret .set-input { flex: 1; min-width: 0; font-family: var(--font-mono, ui-monospace, monospace); }
+.conn-field-hint { margin: 8px 0 0; font-size: 12px; --fs: 12px; line-height: 1.4; color: var(--note); }
+.conn-add {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 38px; border: 1px dashed color-mix(in oklab, var(--ink) 24%, transparent); border-radius: 12px;
+    background: transparent; color: var(--ink-2); font-size: 13px; --fs: 13px; font-weight: 500; cursor: pointer; transition: border-color .15s, color .15s, background .15s;
+}
+.conn-add:hover { border-color: var(--accent); color: var(--ink); background: color-mix(in oklab, var(--accent) 7%, transparent); }
+.conn-add svg { width: 15px; height: 15px; }
+@container set (max-width: 520px) {
+    .conn-card { grid-template-columns: 36px minmax(0, 1fr); row-gap: 10px; }
+    .conn-mark { width: 36px; height: 36px; }
+    .conn-actions { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; padding-top: 10px; border-top: 1px solid var(--rule); }
+    .conn-field-grid { grid-template-columns: minmax(0, 1fr); }
+    .conn-used { flex-basis: 100%; }
+    .conn-used::before { content: none; }
+}
+
 /* Files over the chat: artifacts, the preview of a sent file, the picture
    viewer. A computer shows them in a side panel (ArtifactsPanel) or a dialog
    (FilePreviewModal); a phone gives a file the whole screen (PhonePage).

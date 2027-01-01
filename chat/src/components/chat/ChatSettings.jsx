@@ -1,15 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { MessageSquare, Palette, Settings, X } from 'lucide-react';
+import { KeyRound, MessageSquare, Palette, Settings, X } from 'lucide-react';
 import { useConfirm } from '../ConfirmDialog';
 import { useOverlay } from '../../utils/overlay';
 import SettingsChat from './SettingsChat';
 import PromptsTab from './PromptsTab';
 import SettingsLook from './SettingsLook';
+import ConnectionsTab from './ConnectionsTab';
 
 const TABS = [
     { id: 'chat', label: 'Chat', icon: Settings },
     { id: 'prompts', label: 'Prompts', icon: MessageSquare },
     { id: 'look', label: 'Look', icon: Palette },
+    { id: 'connections', label: 'Connections', short: 'Keys', icon: KeyRound },
 ];
 
 /**
@@ -37,7 +39,7 @@ export default function ChatSettings({
     const leavePrompt = async (then) => {
         if (promptDirtyRef.current && !(await confirm({
             title: 'Discard changes?',
-            message: 'The prompt you are editing has unsaved changes.',
+            message: 'What you are editing has unsaved changes.',
             confirmText: 'Discard',
             cancelText: 'Keep editing',
             variant: 'warning',
@@ -98,12 +100,12 @@ export default function ChatSettings({
                     <h2 id="chat-settings-title">Settings</h2>
                     <button type="button" onClick={requestClose} className="set-close tap" aria-label="Close settings"><X strokeWidth={2} /></button>
                     <div className="set-tabs" role="tablist" aria-label="Settings sections" onKeyDown={onTabKey}>
-                        {TABS.map(({ id, label, icon: Icon }) => (
+                        {TABS.map(({ id, label, short, icon: Icon }) => (
                             <button
                                 key={id} id={`set-tab-${id}`} type="button" role="tab" aria-selected={tab === id} aria-controls="set-panel"
                                 tabIndex={tab === id ? 0 : -1} onClick={() => goTo(id)} className={`set-tab tap ${tab === id ? 'is-active' : ''}`}
                             >
-                                <Icon strokeWidth={1.75} />{label}
+                                <Icon strokeWidth={1.75} /><span className={short ? 'set-tab-long' : undefined}>{label}</span>{short && <span className="set-tab-short">{short}</span>}
                             </button>
                         ))}
                     </div>
@@ -124,6 +126,7 @@ export default function ChatSettings({
                         />
                     )}
                     {tab === 'look' && <SettingsLook settings={settings} onUpdateSettings={onUpdateSettings} theme={theme} onThemeChange={onThemeChange} />}
+                    {tab === 'connections' && <ConnectionsTab dirtyRef={promptDirtyRef} confirmLeave={leavePrompt} />}
                 </div>
             </div>
         </>

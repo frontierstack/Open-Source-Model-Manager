@@ -102,7 +102,7 @@ const THEMES = [
         // no theme, "reverse engineer the .exe in this repo" scored Coding on
         // the clone/scan/extract steps around it.
         tools: ['hex_dump', 'extract_strings', 'xor_bytes', 'hex_convert', 'virustotal_lookup', 'dns_lookup', 'whois_lookup', 'analyze_pe', 'yara_scan',
-            'disassemble', 'decompile', 'binary_info', 'gdb_batch', 'unpack_upx', 'unpack_binary', 'deobfuscate_script', 'inspect_msi', 'parse_pem'],
+            'disassemble', 'decompile', 'binary_info', 'gdb_batch', 'unpack_upx', 'unpack_binary', 'deobfuscate_script', 'capabilities', 'emulate', 'inspect_msi', 'parse_pem'],
         text: /\b(malware|malicious|ioc|c2\b|beacon|pcap(ng)?|packet capture|wireshark|tcpdump|osint|ctf\b|reverse[- ]?engineer\w*|disassembl\w+|decompil\w+|keygen|shellcode|exploit|vulnerab\w+|cve[- ]?\d|phishing|ransomware|trojan|backdoor|infected|suspicious|threat|forensic\w*|virustotal|evtx|event logs?|security (audit|review|analysis)|pentest|penetration|attacker|compromise[ds]?|indicators? of compromise)\b/i,
         textWeight: 3,
         attachments: ['capture'],
@@ -1088,7 +1088,7 @@ async function peekBestApproach(userId, themeKey) {
 const THEME_VERSION = 3;
 // v3 (2026-11-07): reverse-engineering tasks filed under Coding/General/
 // Research move to Security analysis.
-const RE_TOOLS = new Set(['disassemble', 'decompile', 'binary_info', 'gdb_batch', 'unpack_upx', 'unpack_binary', 'deobfuscate_script', 'inspect_msi']);
+const RE_TOOLS = new Set(['disassemble', 'decompile', 'binary_info', 'gdb_batch', 'unpack_upx', 'unpack_binary', 'deobfuscate_script', 'capabilities', 'emulate', 'inspect_msi']);
 const RE_TEXT = /\b(reverse[- ]?engineer\w*|disassembl\w+|decompil\w+|keygen)\b/i;
 const RE_FROM = new Set(['coding', 'general', 'research']);
 const HOST_ADVICE_RE = /\b(bash|powershell|glob|git bash)\b/i;
