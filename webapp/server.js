@@ -398,6 +398,7 @@ function workLogOwner(req) { return (req && (req.userId || (req.apiKeyData && re
 const downloadState = require('./services/downloadState');
 const ggufInspect = require('./services/ggufInspect');
 const chatScope = require('./services/chatScope');
+const placePhotoSvc = require('./services/placePhoto');
 const { listToStore } = require('./services/chatHistory');
 const steering = require('./services/steering');
 const stoppedReply = require('./services/stoppedReply');
@@ -36671,7 +36672,7 @@ app.use((req, res) => {
                 function: {
                     name: 'find_image',
                     description:
-                        'Show pictures in the chat: pass `urls` (image or page URLs you found, or the page the user named) or a `query` for the subject. Never write image links yourself. For a screenshot use take_screenshot.\n\n' +
+                        'Show pictures in the chat: pass `urls` (image or page URLs you found, or the page the user named) or a `query` for the subject. Never write image links yourself. For a screenshot use take_screenshot; for a real address, house or building use place_photo.\n\n' +
                         'To EXTRACT the image(s) FROM a specific page, pass the page URL in `urls` — it is opened in a real browser and the rendered images are pulled out. For a SCREENSHOT of a page use take_screenshot, not this tool. ' +
                         'PREFERRED FLOW: FIRST use the `web` tool (search the web, or read a page with want:"images") to find real image URLs on relevant pages, THEN call this tool with those URLs in `urls` to display them. The `web` tool sees the live web and finds the most relevant, current images. ' +
                         'Do NOT invent image URLs or write your own markdown image links — they 404. Always route images through this tool; they display automatically from its result. ' +
@@ -36713,6 +36714,21 @@ app.use((req, res) => {
             // per-turn toolCtx, so separate turns never block each other.
             const prev = (ctx && ctx._findImageLock) || Promise.resolve();
             const run = prev.catch(() => {}).then(async () => {
+                // A picture of a real address is on the map, not in an image
+                // search (which returns look-alikes from elsewhere): hand the
+                // first such call of a turn to place_photo.
+                try {
+                    const q = String(args?.query || '').trim();
+                    const hasUrls = Array.isArray(args?.urls) && args.urls.length;
+                    const inQuery = q && placePhotoSvc.addressIn(q);
+                    const inAsk = !inQuery && q && ctx && placePhotoSvc.wantsPlacePhoto(ctx.latestUserText) ? placePhotoSvc.addressIn(ctx.latestUserText) : null;
+                    const sameNumber = inAsk && (inAsk.match(/^\d+/) || [''])[0] && q.includes((inAsk.match(/^\d+/) || [''])[0]);
+                    const place = inQuery ? q : (sameNumber ? inAsk : null);
+                    if (place && !hasUrls && !args?.screenshot && ctx && !ctx._placePhotoTried && tools.toolRegistry.has('place_photo')) {
+                        const viaPlace = await tools.toolRegistry.get('place_photo').execute({ place }, ctx);
+                        if (viaPlace && viaPlace.success) return viaPlace;
+                    }
+                } catch (e) { console.warn('[find_image] place photo hand-over failed:', e.message); }
                 const r = await this._executeInner(args, ctx);
                 // The model passed URLs of its own (often guessed image files)
                 // and none showed, while the user named a page: pull from that
@@ -37571,6 +37587,128 @@ app.use((req, res) => {
                 pageText: shot.text,
                 note: 'The screenshot is shown to the user in the chat. You cannot see it: describe it from pageText, and do not paste the image path or a markdown image into your reply.',
                 ...(artifact ? { _artifacts: [artifact] } : {}),
+            };
+        },
+    });
+
+    // ----- place_photo -------------------------------------------------------
+    // "Show me this property / the building at <address>". A listing page often
+    // carries no picture and an image search returns other buildings of the
+    // same kind; the map's page for the place shows street-level imagery of
+    // the real one. Opened in the server's browser, the pictures the panel
+    // shows are fetched at full size and saved as artifacts (shown inline);
+    // with none, the map itself is shown.
+    tools.registerTool({
+        name: 'place_photo',
+        build(ctx) {
+            if (!playwrightEnabled || !playwrightService || typeof playwrightService.capturePage !== 'function') return null;
+            return {
+                type: 'function',
+                function: {
+                    name: 'place_photo',
+                    description: 'Show a real photo of a specific address, house, building, business or landmark: street-level imagery and the place\'s own photos from the map, plus what the map says the place is. ' +
+                        'Use this whenever the user wants to see a property or a place at an address; an image search only finds look-alikes from elsewhere.\n\n' +
+                        'The pictures appear in the chat by themselves. You cannot see them: say what the place is from the returned facts. ' +
+                        'When no photo exists the map of the address is shown instead; a listing page that shows the building can also be shown with take_screenshot.',
+                    parameters: {
+                        type: 'object',
+                        properties: {
+                            place: { type: 'string', description: 'The full street address with city and state, or the name of the place with its city.' },
+                            count: { type: 'number', description: 'How many pictures at most (default 3).' },
+                        },
+                        required: ['place'],
+                    },
+                },
+            };
+        },
+        async execute(args, ctx) {
+            let place = String(args?.place || args?.address || args?.query || args?.location || '').replace(/\s*\n\s*/g, ', ').replace(/\s+/g, ' ').trim();
+            if (!place && ctx?.latestUserText) place = placePhotoSvc.addressIn(ctx.latestUserText) || '';
+            if (place.length < 4) return { success: false, error: 'place required: the street address with city and state, or the name of the place with its city.' };
+            if (ctx) ctx._placePhotoTried = true;
+            const max = Math.min(5, Math.max(1, parseInt(args?.count || 3, 10) || 3));
+            const url = placePhotoSvc.mapUrl(place);
+            const t0 = Date.now();
+            const shot = await playwrightService.capturePage(url, { waitFor: 4500, timeout: 30000, collectImages: placePhotoSvc.COLLECT_SOURCE });
+            if (!shot || !shot.success) {
+                const why = (shot && shot.error) || 'the map did not open';
+                console.log(`[place_photo] ${place} failed after ${Date.now() - t0}ms: ${String(why).slice(0, 160)}`);
+                return {
+                    success: false, place, error: `The map could not be opened (${String(why).slice(0, 160)}).`,
+                    hint: 'Search the web for the address, then show a page that pictures the building (a property listing, the owner\'s site) with take_screenshot on its URL, or pass that page to find_image in urls.',
+                };
+            }
+            const facts = placePhotoSvc.panelFacts(shot.text, shot.title);
+            if (facts.notFound) {
+                return { success: false, place, error: 'The map does not know this place as written.', hint: 'Call again with the full address (number, street, city, state) or the exact name and city.' };
+            }
+            const onePlace = /\/maps\/place\//.test(String(shot.finalUrl || '')) && !facts.partial && !facts.list;
+            if (!onePlace) {
+                return {
+                    success: false, place,
+                    error: facts.list ? 'The map lists several places for this, not one.' : 'The map has no exact match for this place.',
+                    onTheMap: facts.lines.join(' | ').slice(0, 600),
+                    hint: 'Call again with one exact place: the full street address (number, street, city, state), or the exact name with its city. Do not show a picture of a different place as this one.',
+                };
+            }
+            const picks = placePhotoSvc.pickPhotos(shot.images, max);
+            const files = [];
+            for (const p of picks) {
+                for (const src of [p.large, p.src]) {
+                    try {
+                        const r = await axios.get(src, { responseType: 'arraybuffer', timeout: 12000, maxContentLength: 12 * 1024 * 1024,
+                            headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', Referer: 'https://www.google.com/maps/' }, validateStatus: st => st === 200 });
+                        const type = String(r.headers['content-type'] || '');
+                        const buf = Buffer.from(r.data);
+                        if (!/^image\//i.test(type) || buf.length < 3000) continue;
+                        files.push({ buf, ext: /png/i.test(type) ? 'png' : /webp/i.test(type) ? 'webp' : 'jpg', kind: p.kind });
+                        break;
+                    } catch (_) { /* the smaller original next */ }
+                }
+            }
+            const mapOnly = !files.length;
+            if (mapOnly && shot.buffer) files.push({ buf: shot.buffer, ext: 'png', kind: 'map' });
+            const artifacts = [];
+            const saved = [];
+            try {
+                const sbRunner = require('./services/sandboxRunner');
+                const ws = await sbRunner.ensureWorkspace(ctx?.userId ?? null, ctx?.conversationId || null, ctx?.workspaceBucket || null);
+                const dir = path.join(ws.localInContainer, 'artifacts');
+                await fs.mkdir(dir, { recursive: true });
+                await fs.chmod(dir, 0o777).catch(() => {});
+                const slug = (facts.name || place).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'place';
+                const convQ = chatScope.convQuery(ctx);
+                for (let i = 0; i < files.length; i++) {
+                    const f = files[i];
+                    const label = f.kind === 'map' ? 'map' : f.kind === 'street view' ? 'street-view' : 'photo';
+                    let name = `${slug}-${label}${files.filter(x => x.kind === f.kind).length > 1 ? '-' + (i + 1) : ''}.${f.ext}`;
+                    try { await fs.access(path.join(dir, name)); name = name.replace(/(\.\w+)$/, `-${crypto.randomBytes(2).toString('hex')}$1`); } catch (_) { /* free */ }
+                    await fs.writeFile(path.join(dir, name), f.buf);
+                    await fs.chmod(path.join(dir, name), 0o666).catch(() => {});
+                    const runId = crypto.randomBytes(8).toString('hex');
+                    artifacts.push({ name, size: f.buf.length, url: `/api/tool-artifacts/${runId}/${encodeURIComponent(name)}${convQ}`, runId });
+                    saved.push({ file: `/workspace/artifacts/${name}`, shows: f.kind });
+                }
+            } catch (e) {
+                console.warn('[place_photo] save failed:', e.message);
+            }
+            console.log(`[place_photo] ${place} → ${mapOnly ? 'map only' : files.length + ' photo(s)'} (${(shot.images || []).length} on the page) in ${Date.now() - t0}ms`);
+            if (!artifacts.length) return { success: false, place, error: 'No picture of this place could be fetched or saved.', onTheMap: facts.lines.join(' | ').slice(0, 600) };
+            return {
+                success: true,
+                place,
+                name: facts.name || undefined,
+                address: facts.address || undefined,
+                mapUrl: shot.finalUrl || url,
+                pictures: saved,
+                shownToUser: true,
+                onTheMap: facts.lines.join(' | ').slice(0, 900),
+                note: mapOnly
+                    ? 'The map has no street-level photo of this place, so the map of the address is shown to the user instead. Say so. To show the building itself, find a page that pictures it (a property listing, the owner\'s site) and call take_screenshot on that URL.'
+                    : files.some(f => f.kind === 'street view')
+                        ? 'The photo is shown to the user in the chat: real street-level imagery of this address from the map. You cannot see it, so do not describe details you were not given; do not paste image paths or links, and do not search for more pictures of it.'
+                        : 'Shown to the user in the chat: photos of this place that people posted on the map. They can show the inside or the view as well as the building, and the map offered no street-level shot here; say that in a few words. You cannot see them, so do not describe details you were not given, and do not paste image paths or links.',
+                _artifacts: artifacts,
             };
         },
     });

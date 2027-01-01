@@ -26,6 +26,7 @@
  */
 
 const toolIndex = require('./toolIndex');
+const placePhoto = require('./placePhoto');
 
 // ---- tunables (all env-overridable at turn time, no rebuild) --------------
 const num = (k, d) => { const v = Number(process.env[k]); return Number.isFinite(v) ? v : d; };
@@ -143,6 +144,10 @@ const INTENT_RULES = [
     // A multi-step goal on a live site (forms, filters, carts, multi-page
     // flows) or an explicit ask for a browser agent → the browser-use agent.
     [/\b(browser[- ]?(agent|use)|ai browser|drive (a|the) browser|use (a|the) (real )?browser to|automate (the|this|that|a) (browser|website|site|web ?page))\b|\b(fill (in|out)|complete|submit) (the |this |that |a |an )?(web ?|online |search |contact |signup |sign-up |registration |application )?form\b|\b(go|navigate|head) to (https?:\/\/\S+|www\.\S+|[\w-]+\.(com|org|net|io|gov|edu|co|dev|app)\S*) (and|then)\b[^.\n]{0,80}\b(click|select|choose|search|filter|sort|fill|type|enter|submit|add|book|check out|sign up|log ?in|page through|open)\b|\b(add (it|this|that|them|\w+) to (the |my )?cart|check ?out on|book (a|an|the) .{0,40}\bon\b)/i, ['browser_agent']],
+    // A picture of a real address, house or building -> the map's street-level
+    // photo. Without it the model ran image searches (look-alikes from
+    // elsewhere) and said no photo could be shown.
+    [{ test: (t) => placePhoto.ROUTE_RE.test(t) || placePhoto.wantsPlacePhoto(t) }, ['place_photo', 'take_screenshot']],
     [/\bscreen ?(shot|grab|cap(ture)?)s?\b|\bsnapshot of\b|\bcapture (the|this|that|a) (page|site|website|screen)\b|\bwhat (does|do) .{1,60} look like\b/i, ['take_screenshot']],
     // Testing/previewing a page the MODEL wrote ("test it in playwright", "the
     // animator isn't displaying", "console error …", "blank canvas"). Without

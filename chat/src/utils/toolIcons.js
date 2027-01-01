@@ -10,7 +10,7 @@ const RULES = [
     [/^thinking$/, Lightbulb],
     [/^(first_pass|ask_assistant|await_assistant|escalate)$/, ArrowLeftRight],
     [/^(web|web_search|fetch_url|scrapling_fetch|playwright_fetch|playwright_interact|crawl_pages|sniff_media_streams|http_request)$/, Globe],
-    [/^take_screenshot$|^screenshot$/, Camera],
+    [/^take_screenshot$|^screenshot$|^place_photo$/, Camera],
     [/^(find_image|generate_image|transform_image|convert_image|image_info)$/, ImageIcon],
     [/^ocr_image$/, ScanText],
     [/^(find_video|download_video|analyze_video)$/, Film],

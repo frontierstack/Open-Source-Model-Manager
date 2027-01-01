@@ -26,6 +26,7 @@ const NAMES = {
     find_image: 'Find pictures',
     generate_image: 'Make a picture',
     take_screenshot: 'Screenshot',
+    place_photo: 'Place photo',
     make_downloadable: 'Prepare file',
     fetch_timeseries: 'Get data',
     virustotal_lookup: 'VirusTotal',

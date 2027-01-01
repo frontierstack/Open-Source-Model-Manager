@@ -4663,7 +4663,10 @@ async function capturePageOnce(url, options = {}) {
         } else {
             const vp = page.viewportSize();
             width = vp.width; height = vp.height;
-            buffer = await page.screenshot({ timeout: 15000 });
+            // A caller that came for the page's pictures (collectImages) still
+            // gets them when the page will not hold still for a screenshot.
+            if (options.collectImages) buffer = await page.screenshot({ timeout: 6000 }).catch(() => null);
+            else buffer = await page.screenshot({ timeout: 15000 });
         }
         // A one-colour image means the page had not drawn yet: wait and take it
         // once more, and never hand back a blank picture as a screenshot.
@@ -4688,7 +4691,27 @@ async function capturePageOnce(url, options = {}) {
             const t = root ? (root.innerText || '') : '';
             return t.replace(/\n{3,}/g, '\n\n').trim().slice(0, 2500);
         }, selector && !/\s/.test(selector) ? selector : null).catch(() => '');
-        return { success: true, url, finalUrl, title, buffer, width, height, text, dismissed, adsBlocked: stats.adsBlocked || 0 };
+        // Pictures the page shows whose address matches (place_photo: the map's
+        // street view and place photos), with the size they are drawn at.
+        let images;
+        if (options.collectImages) {
+            images = await page.evaluate((src) => {
+                const re = new RegExp(src, 'i');
+                const out = [];
+                const add = (u, el, alt) => {
+                    if (!u || !re.test(u)) return;
+                    const r = el.getBoundingClientRect();
+                    out.push({ src: u, w: Math.round(r.width), h: Math.round(r.height), alt: alt || '' });
+                };
+                for (const img of document.querySelectorAll('img')) add(img.currentSrc || img.src, img, img.alt || img.getAttribute('aria-label') || '');
+                for (const el of document.querySelectorAll('[style*="background-image"]')) {
+                    const m = /url\(["']?([^"')]+)["']?\)/.exec(el.style.backgroundImage || '');
+                    if (m) add(m[1], el, el.getAttribute('aria-label') || '');
+                }
+                return out.slice(0, 60);
+            }, String(options.collectImages)).catch(() => []);
+        }
+        return { success: true, url, finalUrl, title, buffer, width, height, text, dismissed, adsBlocked: stats.adsBlocked || 0, ...(images ? { images } : {}) };
     } catch (error) {
         const msg = lease.errorOf(error);
         return { success: false, error: msg, ...(/^Could not connect to/.test(msg) ? { unreachable: true } : {}), url };

@@ -22,6 +22,7 @@ const VERBS = {
     load_skill:        ['Loading skill',           'Loaded'],
     render_chart:      ['Rendering chart',         'Rendered'],
     take_screenshot:   ['Taking a screenshot',     'Screenshot'],
+    place_photo:       ['Finding a photo of the place', 'Photo of the place'],
     generate_image:    ['Generating an image',     'Generated an image'],
     create_tool:       ['Making a tool',           'Made a tool'],
     update_tool:       ['Improving a tool',        'Improved a tool'],

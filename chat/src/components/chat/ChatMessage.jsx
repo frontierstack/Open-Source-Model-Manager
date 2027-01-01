@@ -65,6 +65,7 @@ const TOOL_VERBS = {
     load_skill: 'Loading skill',
     render_chart: 'Rendering chart',
     take_screenshot: 'Taking a screenshot',
+    place_photo: 'Finding a photo of the place',
     generate_image: 'Generating an image',
     create_tool: 'Making a tool',
     update_tool: 'Improving a tool',
