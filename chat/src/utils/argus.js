@@ -80,7 +80,23 @@ export const useArgus = create((set, get) => ({
     // { id, text, context?, persist?, about?, failed? }.
     queue: readQueue(),
 
-    go: (screen, jobId = null) => set({ screen, jobId: screen === 'job' ? jobId : null }),
+    // Where a task page was opened from, and how far down that screen was:
+    // Back returns there, not always to Tasks.
+    from: null,
+    go: (screen, jobId = null) => set((st) => {
+        const next = { screen, jobId: screen === 'job' ? jobId : null };
+        if (screen === 'job' && st.screen !== 'job') {
+            let top = 0;
+            try { const m = document.querySelector('.ag-app .ag-main'); top = m ? m.scrollTop : 0; } catch (_) { /* no page */ }
+            next.from = { screen: st.screen, top };
+        } else if (screen !== 'job') next.from = null;
+        return next;
+    }),
+    back: () => set((st) => {
+        const f = st.from || { screen: 'tasks', top: 0 };
+        return { screen: f.screen, jobId: null, from: null, restoreTop: { top: f.top || 0, n: Date.now() } };
+    }),
+    restoreTop: null,
     setDraft: (draft) => set({ draft }),
     setPersistWanted: (on) => { try { localStorage.setItem(PERSIST_KEY, on ? '1' : '0'); } catch (_) { /* private mode */ } set({ persist: !!on }); },
 }));

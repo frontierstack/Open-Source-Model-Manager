@@ -187,11 +187,14 @@ function ReplyBox({ job }) {
     );
 }
 
+const BACK_LABEL = { overview: 'Overview', tasks: 'Tasks', schedules: 'Automations', activity: 'Activity', permissions: 'Permissions', connections: 'Connections', preferences: 'Preferences' };
+
 export default function JobPage({ snap, jobId }) {
     const ui = useUI();
     const held = useArgus(s => s.full[jobId]);
     const lite = (snap.jobs || []).find(j => j.id === jobId) || null;
     const [failed, setFailed] = useState('');
+    const cameFrom = useArgus(st => (st.from && st.from.screen) || 'tasks');
     // Every hook of this page stands ABOVE the early return below: ending a
     // task takes it out of the store while this page is still on screen, and
     // a hook that only ran when the task existed made React drop the whole
@@ -209,7 +212,7 @@ export default function JobPage({ snap, jobId }) {
 
     const job = (held && held.job) || lite;
     const back = (
-        <button type="button" className="ag-back" onClick={() => ui.go('tasks')}><ChevronLeft strokeWidth={2} />Tasks</button>
+        <button type="button" className="ag-back" onClick={() => ui.back()}><ChevronLeft strokeWidth={2} />{BACK_LABEL[cameFrom] || 'Tasks'}</button>
     );
     if (!job) {
         const gone = held && held.gone;
@@ -217,7 +220,7 @@ export default function JobPage({ snap, jobId }) {
             <>
                 <Head back={back} title={gone ? 'This task is no longer here' : failed ? 'This task could not be opened' : 'Opening the task'}
                     sub={gone ? 'It was ended or removed.' : failed || ''} />
-                {(gone || failed) && <p><button type="button" className="ag-btn" onClick={() => ui.go('tasks')}>Back to tasks</button></p>}
+                {(gone || failed) && <p><button type="button" className="ag-btn" onClick={() => ui.back()}>Back</button></p>}
             </>
         );
     }
@@ -244,7 +247,7 @@ export default function JobPage({ snap, jobId }) {
         // Leave the page first: the task is gone from the list the moment
         // the server confirms.
         const id = job.id;
-        ui.go('tasks');
+        ui.back();
         ui.run(endJob(id), open ? 'Task ended.' : 'Removed.');
     };
 

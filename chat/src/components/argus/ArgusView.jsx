@@ -124,13 +124,24 @@ export default function ArgusView({ showSnackbar }) {
 
     useEffect(() => { wantSnapshot(true); return () => wantSnapshot(false); }, []);
     // A new screen starts at its top (the chat keeps to its end by itself).
+    const restoreTop = useArgus(s => s.restoreTop);
+    const back = useArgus(s => s.back);
     useEffect(() => { if (main.current) main.current.scrollTop = 0; }, [screen, jobId]);
+    // Back from a task: the screen it was opened from, where it was left.
+    useEffect(() => {
+        if (!restoreTop || !main.current) return undefined;
+        const el = main.current; const top = restoreTop.top;
+        el.scrollTop = top;
+        const t = setTimeout(() => { el.scrollTop = top; }, 60);      // once its lists have drawn
+        return () => clearTimeout(t);
+    }, [restoreTop && restoreTop.n]);
 
     const leave = useCallback(() => setView('chat'), [setView]);
     const say = useCallback((message, severity = 'info') => showSnackbar(message, severity), [showSnackbar]);
     const ui = useMemo(() => ({
         say,
         go,
+        back,
         confirm,
         draft: setDraft,
         // Never rejects: what went wrong has been said.
@@ -138,7 +149,7 @@ export default function ArgusView({ showSnackbar }) {
             .then((r) => { if (ok) say(ok, 'success'); return r; })
             .catch((e) => { say((e && e.message) || 'That did not work.', 'error'); }),
         openConversation: (id) => { setActiveConversation(id); setView('chat'); },
-    }), [say, go, confirm, setDraft, setActiveConversation, setView]);
+    }), [say, go, back, confirm, setDraft, setActiveConversation, setView]);
 
     const Screen = SCREENS[screen];
     const approvals = snap ? (snap.jobs || []).filter(j => j.status === 'you').length : (summary.approvals || 0);
