@@ -296,6 +296,44 @@ function planContextHandoff(messages, { keepRounds = 2, minRounds = 2, minChars 
  * still applies after other rounds were appended or shortened in the meantime;
  * returns null when they are no longer all there (e.g. some were trimmed away).
  */
+// The calls of the covered steps, one line per tool and target. Working
+// notes record what was FOUND; without the list of what was RUN the agent
+// checked the same file again after every hand-off (binary_info and read_pdf
+// on one PDF three times each in one turn, 2027-01-01).
+const CALL_TARGET_KEYS = ['path', 'filePath', 'file', 'url', 'urls', 'query', 'domain', 'resource', 'directory', 'archiveId', 'sourcePath', 'pattern', 'text'];
+function callsMade(span, { max = 40 } = {}) {
+    const failed = new Set();
+    for (const m of span) {
+        if (m && m.role === 'tool' && typeof m.content === 'string' && m.tool_call_id && (/"success"\s*:\s*false/.test(m.content.slice(0, 400)) || /^\s*\{\s*"error"/.test(m.content))) failed.add(m.tool_call_id);
+    }
+    const seen = new Map();
+    for (const m of span) {
+        if (!m || m.role !== 'assistant' || !Array.isArray(m.tool_calls)) continue;
+        for (const c of m.tool_calls) {
+            const fn = c && c.function; if (!fn || !fn.name) continue;
+            if (/^(ask|await)_assistant$|^fill_template$|^context_handoff$/.test(fn.name)) continue;
+            let args = {}; try { args = typeof fn.arguments === 'string' ? JSON.parse(fn.arguments) : (fn.arguments || {}); } catch (_) { args = {}; }
+            const parts = [];
+            for (const k of CALL_TARGET_KEYS) {
+                const v = args[k]; if (v == null || v === '') continue;
+                parts.push(`${k}=${String(Array.isArray(v) ? v.join(',') : v).replace(/\s+/g, ' ').slice(0, 110)}`);
+                if (parts.length >= 2) break;
+            }
+            for (const k of ['startLine', 'endLine', 'address', 'offset', 'functions', 'filter', 'uses', 'decode']) {
+                if (args[k] != null && args[k] !== '' && parts.length < 4) parts.push(`${k}=${String(Array.isArray(args[k]) ? args[k].join(',') : args[k]).slice(0, 60)}`);
+            }
+            if (!parts.length && args.code) parts.push(`script: ${String(args.purpose || args.code).replace(/\s+/g, ' ').slice(0, 90)}`);
+            const line = `${fn.name}(${parts.join(', ')})`;
+            const e = seen.get(line) || { n: 0, failed: 0 };
+            e.n += 1; if (failed.has(c.id)) e.failed += 1;
+            seen.set(line, e);
+        }
+    }
+    const lines = [...seen.entries()].map(([line, e]) => `- ${line}${e.n > 1 ? ` ×${e.n}` : ''}${e.failed === e.n ? ' — FAILED' : ''}`);
+    if (!lines.length) return '';
+    return lines.length > max ? [...lines.slice(0, max), `- … and ${lines.length - max} more`].join('\n') : lines.join('\n');
+}
+
 function applyContextHandoff(messages, plan, notes, { writer = 'a teammate agent' } = {}) {
     const list = Array.isArray(messages) ? messages : [];
     const text = String(notes || '').trim();
@@ -314,9 +352,10 @@ function applyContextHandoff(messages, plan, notes, { writer = 'a teammate agent
     }
     let dropped = 0;
     for (let i = first; i < end; i++) dropped += textOf(list[i] && list[i].content).length;
+    const ran = callsMade(list.slice(first, end));
     const note = {
         role: 'system',
-        content: `[CONTEXT HAND-OFF — your context was filling up, so ${writer} wrote these working notes of your first ${plan.rounds} step(s) and the raw results of those steps were dropped to free room. The notes are your record of that work: continue from them, do NOT redo those steps, and do not re-read a whole file you already went through — files are still on disk, so fetch only the exact lines you need (read_file with startLine/endLine, grep_code) or process a file with run_python. If something you need is not in the notes, get just that.]\n\n${text}`,
+        content: `[CONTEXT HAND-OFF — your context was filling up, so ${writer} wrote these working notes of your first ${plan.rounds} step(s) and the raw results of those steps were dropped to free room. The notes are your record of that work: continue from them, do NOT redo those steps, and do not re-read a whole file you already went through — files are still on disk, so fetch only the exact lines you need (read_file with startLine/endLine, grep_code) or process a file with run_python. If something you need is not in the notes, get just that.]\n\n${text}${ran ? `\n\nCALLS ALREADY MADE in those steps (their results are what the notes were written from; the same call again returns the same thing):\n${ran}` : ''}`,
     };
     return { messages: [...list.slice(0, first), note, ...list.slice(end)], droppedChars: dropped, noteChars: note.content.length, rounds: plan.rounds };
 }
@@ -349,4 +388,5 @@ function attachTeamReports(messages, reports, opts) {
     });
 }
 
-module.exports = { teamReportsBlock, attachTeamReports, HANDOFF_PROMPT, planContextHandoff, applyContextHandoff, cutBigResult, condenseOldBigResults, BIG_READ_TOOLS, focusExcerpt, condenseWebResult, condenseOldWebResults, terms, WEB_NAMES };
+module.exports = {
+    callsMade, teamReportsBlock, attachTeamReports, HANDOFF_PROMPT, planContextHandoff, applyContextHandoff, cutBigResult, condenseOldBigResults, BIG_READ_TOOLS, focusExcerpt, condenseWebResult, condenseOldWebResults, terms, WEB_NAMES };

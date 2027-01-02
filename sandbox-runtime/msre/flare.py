@@ -188,7 +188,12 @@ def capabilities(params):
     if size > limit:
         raise ToolError('%s is %.0f MB; capa reads programs up to %d MB. Large programs are usually a runtime with the real code inside: '
                         'binary_info / unpack_binary / extract_archive first, then run this on what comes out.' % (os.path.basename(path), size / 1048576, limit >> 20))
-    timeout = int(number(params, 'timeout', 'timeoutSeconds', default=300, lo=30, hi=1500))
+    # The time goes into the code analysis before any rule is tried and grows
+    # with the program: 61 s for 0.5 MB, 400 s for 2.8 MB (measured, 4 CPUs).
+    # A limit below that only throws the work away (a 300 s limit on the
+    # 2.8 MB program), so what the caller asks for counts as a minimum.
+    needed = int(min(1500, 90 + 170 * size / 1048576))
+    timeout = max(int(number(params, 'timeout', 'timeoutSeconds', default=300, lo=30, hi=1500)), needed)
     cache = _cache_path(path, 'capa' + (fmt or ''))
     doc = None
     if os.path.isfile(cache) and not flag(params, 'fresh'):
@@ -201,8 +206,9 @@ def capabilities(params):
         try:
             doc = _capa_run(path, fmt if fmt and fmt != 'auto' else None, timeout)
         except subprocess.TimeoutExpired:
-            raise ToolError('capa did not finish within %d s on this file (%.1f MB). Call it again with a larger timeout (up to 1500), or read the code '
-                            'directly: decompile(path) and decompile(path, filter="socket|connect|Crypt|CreateProcess").' % (timeout, size / 1048576))
+            more = ('Call it again with timeout=1500, or read' if timeout < 1500 else 'Read')
+            raise ToolError('capa did not finish within %d s on this file (%.1f MB). %s the code directly: decompile(path) and '
+                            'decompile(path, filter="socket|connect|Crypt|CreateProcess").' % (timeout, size / 1048576, more))
         try:
             with open(cache, 'w') as f:
                 json.dump({'rules': doc.get('rules'), 'meta': {'analysis': {'extractor': ((doc.get('meta') or {}).get('analysis') or {}).get('extractor')}}}, f)

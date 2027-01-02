@@ -1433,6 +1433,10 @@ const LEGWORK_RESULT_CHAR_CAP = Math.max(4000, parseInt(process.env.LEGWORK_RESU
 // On an engine with no prompt cache every result is re-read on each later round.
 // Context hand-off (see the chat loop): where it starts, how often per turn.
 const CTX_HANDOFF_AT = Math.min(0.9, Math.max(0.2, parseFloat(process.env.CTX_HANDOFF_AT || '0.65') || 0.65));
+const ANALYST_PERSONA_RE = /\b(?:malware|reverse engineer|threat (?:research|analyst)|incident respon)/i;
+const ANALYST_TOOLS = ['binary_info', 'decompile', 'disassemble', 'capabilities', 'emulate', 'extract_strings', 'deobfuscate_script', 'unpack_binary', 'hex_dump',
+    'extract_archive', 'download_file', 'read_file', 'grep_code', 'run_python', 'read_pdf', 'base64_decode', 'dns_lookup', 'virustotal_lookup', 'web', 'http_request', 'make_downloadable'];
+const EFFORT_SWITCH_MAX_CTX_TOKENS = Number(process.env.EFFORT_SWITCH_MAX_CTX_TOKENS) || 12000;
 const CTX_HANDOFF_AT_LEAN = Math.min(0.9, Math.max(0.2, parseFloat(process.env.CTX_HANDOFF_AT_LEAN || '0.45') || 0.45));
 const CTX_HANDOFF_MAX = Math.max(0, parseInt(process.env.CTX_HANDOFF_MAX ?? '4', 10) || 0);
 const CTX_HANDOFF_NOTE_TOKENS = Math.max(600, parseInt(process.env.CTX_HANDOFF_NOTE_TOKENS || '2200', 10) || 2200);
@@ -16112,6 +16116,27 @@ const LEAN_READ_CHARS = Math.max(4000, parseInt(process.env.LEAN_READ_CHARS || '
 const SEARCH_READS_MS = Math.max(4000, parseInt(process.env.SEARCH_READS_MS || '15000', 10) || 15000);
 const LEAN_SEARCH_READ_MS = Math.max(500, parseInt(process.env.LEAN_SEARCH_READ_MS || '3500', 10) || 3500);
 const LEAN_SEARCH_READS = Math.max(0, Math.min(3, parseInt(process.env.LEAN_SEARCH_READS ?? '2', 10) || 0));
+const PROMPT_REREAD_LOG_MIN = Number(process.env.PROMPT_REREAD_LOG_MIN) || 6000;
+// Engines seen answering from a prompt cache (timings.cache_n). "Single card"
+// was read as "keeps no cache" (true for Strata's Qwen4 engine), but the
+// NemoChonk engine keeps whole conversations: measured 44k tokens in 33 s
+// cold, 0.3 s again, also after other conversations used the copy. For such
+// an engine every REWRITE of earlier context is what costs time, so the
+// shortening of old results and the early hand-off are for engines that
+// really read everything again.
+const promptCacheSeen = new Set();
+function notePromptCache(model, timings) {
+    try { if (model && timings && Number(timings.cache_n) >= 2000) promptCacheSeen.add(String(model).replace(/-\d+$/, '')); } catch (_) { /* telemetry only */ }
+}
+function instanceKeepsPromptCache(inst) {
+    try {
+        const cfg = (inst && inst.config) || {};
+        if (/nemochonk/i.test(`${cfg.strataFamily || ''} ${cfg.strataKey || ''}`)) return true;
+        const name = String((inst && (inst.modelName || inst.name)) || '');
+        return !!name && promptCacheSeen.has(name.replace(/-\d+$/, ''));
+    } catch (_) { return false; }
+}
+function instanceRereadsEverything(inst) { return instanceHasNoPromptCache(inst) && !instanceKeepsPromptCache(inst); }
 function instanceHasNoPromptCache(inst) {
     if (process.env.LEAN_CONTEXT === '0') return false;
     try { if (require('fs').existsSync('/tmp/lean-off')) return false; } catch (_) { /* no switch file */ }
@@ -22081,6 +22106,7 @@ const chatStreamHandlerInner = async (req, res) => {
         let partIndex = 0;                  // the part of the reply being written
         let partStartedAt = streamStartTime;
         const earlierChips = [];            // tool calls of the parts already stored
+        let lastRoundPromptTokens = 0;       // what the last model request held (engine's own count)
         let effortBeforeDocument = null;    // thinking level before a finished document switched it off
         let finishedText = null;            // the text finishReplyText last went over
 
@@ -22245,6 +22271,7 @@ const chatStreamHandlerInner = async (req, res) => {
             // for the metadata the skill wraps around its page.
             resultBudgetChars: Math.round(turnResultCap(contextSize, req, instanceHasNoPromptCache(targetInstance)) * 0.85),
             _leanWeb: instanceHasNoPromptCache(targetInstance),
+            _noCache: instanceRereadsEverything(targetInstance),
             // ── delegation (parallel worker agents) ──────────────────────
             // The model this turn runs on + effort, so a worker inherits them;
             // the sandbox bucket workers share; the nesting depth (a worker
@@ -22366,7 +22393,13 @@ const chatStreamHandlerInner = async (req, res) => {
             for (const f of (info.result.files || [])) toolCtx._deliveredFiles.add(path.basename(f));
             // What is left is a closing line or a small edit: no reasoning pass
             // (measured: 40 s of looping thought over a four-line message).
-            if (!requestedEffort && !disableThinking) {
+            // Not where the template writes the effort in FRONT of the
+            // conversation (NemoChonk's [MODEL_SETTINGS], right after the tool
+            // list): changing it there makes the engine read the whole turn
+            // again (measured 44k tokens, 33 s) for a closing line.
+            const effortInFront = effortDirectives && effortDirectives.support === 'template' && lastRoundPromptTokens > EFFORT_SWITCH_MAX_CTX_TOKENS;
+            if (effortInFront) console.log(`[Chat Stream] Effort stays as it is after the report: changing it would make ${targetModel} read ~${Math.round(lastRoundPromptTokens / 1000)}k tokens again`);
+            if (!requestedEffort && !disableThinking && !effortInFront) {
                 effortBeforeDocument = effortBeforeDocument || effortDirectives;
                 effortDirectives = reasoningEffort.buildEffortDirectives({
                     effort: 'off', modelName: targetModel, backend: targetInstance.backend,
@@ -22660,6 +22693,13 @@ const chatStreamHandlerInner = async (req, res) => {
                 : Array.isArray(lastUser?.content) ? lastUser.content.map(p => (p && p.text) || '').join('\n') : '';
             if (/Start with binary_info\(path=/.test(lastText)) {
                 for (const n of ['binary_info', 'decompile', 'unpack_binary', 'deobfuscate_script', 'capabilities', 'emulate', 'extract_strings', 'disassemble', 'hex_dump']) preflightForcedTools.add(n);
+            }
+            // An analyst's persona: the whole kit is on offer from the first
+            // request. Each tool added later sits in front of the conversation
+            // and makes the engine read the turn again (the "Test" chat grew
+            // its list many times at 40-60k tokens of context).
+            if (!req.delegate && ANALYST_PERSONA_RE.test(String(userInstructionText || '').slice(0, 4000))) {
+                for (const n of ANALYST_TOOLS) if (fullByName.has(n)) preflightForcedTools.add(n);
             }
         } catch (_) { /* best effort */ }
 
@@ -23711,7 +23751,7 @@ const chatStreamHandlerInner = async (req, res) => {
         // A follow-up in a chat that is already such an analysis (the persona
         // says so, or the planner read the turn as security work) counts from
         // its first call: the sample was opened in an earlier turn.
-        try { sampleTurn = /\b(?:malware|reverse engineer|threat (?:research|analyst)|incident respon)/i.test(String(userInstructionText || '').slice(0, 4000)) || /security or forensics/i.test(String((handoff && handoff.reason) || '')); } catch (_) { /* stays off */ }
+        try { sampleTurn = ANALYST_PERSONA_RE.test(String(userInstructionText || '').slice(0, 4000)) || /security or forensics/i.test(String((handoff && handoff.reason) || '')); } catch (_) { /* stays off */ }
         const callIndicatorPivot = (texts, where, toolNames = []) => {
             try {
                 if (process.env.INDICATOR_PIVOT === '0' || req.delegate || req.sidecar || (req.argus && req.argus.mode)) return false;
@@ -25337,6 +25377,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                         signal: roundAbortController.signal
                     });
                     const roundPostedAt = Date.now();
+                    let promptReadLogged = false;
                     const ttftProbe = (req._routerTtft && !req._routerTtft.done && req._routerTtft.name === targetModel) ? req._routerTtft : null;
                     if (ttftProbe) { try { ttftProbe.promptTokens = Math.round(JSON.stringify(requestBody).length / 3.2); } catch (_) { ttftProbe.promptTokens = 0; } }
                     let response;
@@ -25705,6 +25746,15 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                             // model's only slot (and evict its context) to
                                             // re-measure it.
                                             noteSpeedFromTimings(targetModel, { timings: parsed.timings });
+                                            notePromptCache(targetModel, parsed.timings);
+                                            lastRoundPromptTokens = promptTokens;
+                                            // A long prompt read again although the turn only
+                                            // grew at its end means something earlier in the
+                                            // prompt changed: say so, it is the cost of a round.
+                                            if (!promptReadLogged && (parsed.timings.prompt_n || 0) >= PROMPT_REREAD_LOG_MIN) {
+                                                promptReadLogged = true;
+                                                console.log(`[Chat Stream] Prompt read${req.delegate ? ' (job)' : ''}: ${parsed.timings.prompt_n} of ${promptTokens} tokens were new to ${targetModel} (${parsed.timings.cache_n || 0} from its cache, ${((parsed.timings.prompt_ms || 0) / 1000).toFixed(1)}s) — round ${toolCallRound}`);
+                                            }
                                         }
                                     } catch (e) {
                                         // Skip invalid JSON chunks
@@ -26535,6 +26585,11 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             addName(n);
                         });
                         if (grew) {
+                            try {
+                                const before = new Set(toolCatalog.map(t => t && t.function && t.function.name));
+                                const added = [...advertisedNames].filter(n => !before.has(n));
+                                if (added.length && toolCallRound > 0) console.log(`[Chat Stream] Tool list grew mid-turn (+${added.join(', ')}) at ~${Math.round(ctxTokNow() / 1000)}k tokens of context — the model reads the conversation again from the tool list on`);
+                            } catch (_) { /* log only */ }
                             const rebuilt = [];
                             for (const n of advertisedNames) {
                                 if (n === 'find_tools') { rebuilt.push(toolRouter.compactSchema(toolRouter.findToolsDef, routeCompactLevel)); continue; }
@@ -26593,7 +26648,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     // and acted on shrink to their relevant parts, so later
                     // rounds do not re-read whole pages (11 s of reading before
                     // the last answer of a four-page lookup).
-                    if (toolCtx._leanWeb && toolCallRound > 1) {
+                    if (toolCtx._noCache && toolCallRound > 1) {
                         try {
                             const lean = leanContext.condenseOldWebResults(currentMessages, { query: `${leadHandoff.cleanAsk(latestUserText || '')} ${toolCtx._leanFocus || ''}`, keepRounds: 1 });
                             if (lean.condensed) {
@@ -26605,7 +26660,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     }
                     // …and under context pressure, big file/analysis results from
                     // earlier rounds shrink to head + tail (the file is on disk).
-                    if (toolCtx._leanWeb && toolCallRound > 2) {
+                    if (toolCtx._noCache && toolCallRound > 2) {
                         try {
                             const est = Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens;
                             const big = leanContext.condenseOldBigResults(currentMessages, { estTokens: est, ctxTokens: contextSize });
@@ -26626,9 +26681,13 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                     if (!req.delegate) { try { ctxUsage = (Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens) / Math.max(1, contextSize); } catch (_) { /* keep the last figure */ } }
                     if (CTX_HANDOFF_MAX > 0 && !req.delegate && toolCallRound > 2) {
                         try {
-                            const est = Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens;
+                            // The engine's own count of the last request is the
+                            // floor: on dense analysis output the estimate ran 20%
+                            // low (105k estimated, 129k counted of a 131k window)
+                            // and the notes were asked for one round before the wall.
+                            const est = Math.max(Math.round(JSON.stringify(currentMessages).length / 3.4) + toolCatalogTokens, lastRoundPromptTokens || 0);
                             ctxUsage = est / Math.max(1, contextSize);
-                            let at = toolCtx._leanWeb ? CTX_HANDOFF_AT_LEAN : CTX_HANDOFF_AT;
+                            let at = toolCtx._noCache ? CTX_HANDOFF_AT_LEAN : CTX_HANDOFF_AT;
                             // Test switch: a number in /tmp/ctx-handoff-at overrides the threshold.
                             try { const v = parseFloat(require('fs').readFileSync('/tmp/ctx-handoff-at', 'utf8')); if (v > 0 && v < 1) at = v; } catch (_) { /* no override */ }
                             // Nearly full and the notes are on their way: wait for
@@ -26654,6 +26713,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                     logChatActivity(`Context hand-off: a free agent wrote working notes of the first ${done.rounds} steps (${secs}s) — the work continues with ~${Math.round(after / 1000)}k of ${Math.round(contextSize / 1000)}k tokens used instead of ~${Math.round(est / 1000)}k`);
                                     if (h.chip) { try { closeHandoffChip(h.chip, { purpose: `A free agent wrote working notes of ${done.rounds} steps — context ${Math.round(est / 1000)}k → ${Math.round(after / 1000)}k tokens`, result: { steps: done.rounds, contextBefore: est, contextAfter: after, seconds: secs } }); } catch (_) { /* chip only */ } }
                                     ctxUsage = after / Math.max(1, contextSize);
+                                    lastRoundPromptTokens = 0;   // that count was of the context before the notes
                                 } else if (h.chip) { try { closeHandoffChip(h.chip, { purpose: 'Working notes were not needed (those steps were already trimmed)', result: { skipped: true } }); } catch (_) { /* chip only */ } }
                             }
                             if (!ctxHandoff && ctxUsage >= at && ctxHandoffCount < CTX_HANDOFF_MAX) {
@@ -28269,7 +28329,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                                             if (++forced >= 3) break;
                                         }
                                     }
-                                    if (forced) console.log(`[toolRouter] failed ${call.function.name} result names ${forced} tool(s) — force-advertising next round`);
+                                    if (forced) console.log(`[toolRouter] ${looksFailed ? 'failed ' : ''}${call.function.name} result names ${forced} tool(s) — offered from the next round`);
                                 } catch (_) { /* best effort */ }
                             }
                         }
@@ -28579,7 +28639,7 @@ const INTERP_NET_SCRIPT_MAX = parseInt(process.env.INTERP_NET_SCRIPT_MAX || '3',
                             // in circles, one reminder rides on the result.
                             // The agent is told how much of its own context is used
                             // and that its teammates each have a full one.
-                            if (!ctxAwareNoted && !req.delegate && ctxUsage >= (toolCtx._leanWeb ? 0.3 : 0.5)) {
+                            if (!ctxAwareNoted && !req.delegate && ctxUsage >= (toolCtx._noCache ? 0.3 : 0.5)) {
                                 ctxAwareNoted = true;
                                 resultMsg = attachAdvisory(resultMsg,
                                     `Context check: about ${Math.round(ctxUsage * 100)}% of your context is used. Everything you read stays in it and is re-read on every step. ` +

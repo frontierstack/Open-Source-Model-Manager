@@ -2887,7 +2887,7 @@
   },
   {
     "name": "capabilities",
-    "description": "List what a program can do, with the code address of each ability: network, injection, persistence, encryption, anti-analysis, credential theft, mapped to MITRE ATT&CK. For Windows (PE, .NET) and Linux (ELF) programs and raw shellcode. Rule-based and static (capa); use it after binary_info, then read the named functions with decompile.",
+    "description": "List what a program can do, with the code address of each ability: network, injection, persistence, encryption, anti-analysis, credential theft, mapped to MITRE ATT&CK. For Windows (PE, .NET) and Linux (ELF) programs and raw shellcode. Rule-based and static (capa); use it after binary_info, then read the named functions with decompile. Takes minutes on programs over 1 MB: start it together with your other calls, not alone.",
     "type": "tool",
     "parameters": {
       "path": "string",
@@ -2907,7 +2907,7 @@
     "hints": {
       "path": "program under /workspace",
       "format": "only for shellcode: sc32 or sc64",
-      "timeout": "seconds, default 300",
+      "timeout": "leave out: the time is set from the size of the program (about 1 min for 0.5 MB, 7 min for 3 MB)",
       "max_items": "leave out"
     }
   },

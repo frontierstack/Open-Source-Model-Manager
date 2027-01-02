@@ -614,6 +614,14 @@ function create(deps) {
         for (const [k, v] of (size.singleCard ? [] : [['kv-resident', '0'], ['host-core', 'first']])) {
             if (!settings.some(x => x.startsWith(`${k}=`))) settings.push(`${k}=${v}`);
         }
+        // A two-card NemoChonk build: at 128K Strata keeps only 32,768 tokens
+        // of the conversation's KV on the card by itself ("auto-engaged on
+        // tight VRAM") and streams the rest from RAM. Measured 2027-01-01
+        // (IQ2_XXS, 131K): decode 105 tok/s up to 30k tokens of context, then
+        // 45 at 33k, 30 at 42k, 23 at 67k, 16 at 103k. With the whole KV on
+        // the card (it fits: 15.0 of 16.3 GB at a 128k-token prompt) decode is
+        // 92-105 tok/s at every size. A long tool turn lives at 40-100k.
+        if (size.launchFamily === 'nemochonk' && gpuDevices && gpuDevices.length === 2 && !settings.some(x => x.startsWith('kv-resident='))) settings.push('kv-resident=0');
         const env = [
             // A local build names only its file: Strata identifies it from the
             // header (naming a stock model here makes it look for stock files).
