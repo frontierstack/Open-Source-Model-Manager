@@ -31,8 +31,8 @@
 .ag-app .ag-earlier:hover, .ag-app .ag-jump:hover { color: var(--ag-ink); background: var(--ag-raise); }
 .ag-app .ag-jump { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); box-shadow: inset 0 0 0 1px var(--ag-edge), var(--ag-lift); color: var(--ag-ink); }
 .ag-jump svg { width: 14px; height: 14px; }
-.ag-day { display: flex; align-items: center; gap: 12px; font-size: var(--ft); font-weight: 600; color: var(--ag-ink3); }
-.ag-day::before, .ag-day::after { content: ""; flex: 1; height: 1px; background: var(--ag-hair); }
+.ag-daysep { display: flex; align-items: center; gap: 12px; font-size: var(--ft); font-weight: 600; color: var(--ag-ink3); }
+.ag-daysep::before, .ag-daysep::after { content: ""; flex: 1; height: 1px; background: var(--ag-hair); }
 
 /* ---- One message ---- */
 .ag-msg { display: flex; gap: 12px; min-width: 0; animation: ag-rise .24s ease-out both; }

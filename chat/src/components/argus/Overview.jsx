@@ -82,6 +82,11 @@ function DayTrack({ schedules, prefs }) {
     const next = (schedules || []).filter(s => s.on && s.nextAt).sort((a, b) => a.nextAt - b.nextAt)[0];
     return (
         <div className="ag-day">
+            <div className="ag-day-hd">
+                <span className="ag-day-lbl">Today</span>
+                <span className="ag-day-count">{main.length ? plural(main.length, 'scheduled run', 'scheduled runs') : marks.length ? 'Repeating runs' : 'Nothing scheduled'}</span>
+                <span className="ag-day-clock">{clock(now.getTime())}</span>
+            </div>
             <div className="ag-day-track" role="img" aria-label={`Today: ${main.length ? `${plural(main.length, 'scheduled run', 'scheduled runs')}` : 'nothing scheduled'}; it is ${clock(now.getTime())}`}>
                 {quiet.map(([a, b], i) => <i key={`q${i}`} className="ag-day-quiet" style={{ left: pct(a), width: pct(b - a) }} title={`Quiet hours: approvals wait until ${T12(prefs.quietTo)}`} />)}
                 <i className="ag-day-past" style={{ width: pct(nowMin) }} />
@@ -94,12 +99,15 @@ function DayTrack({ schedules, prefs }) {
             <div className="ag-day-hours" aria-hidden="true">
                 <span>12 AM</span><span>6 AM</span><span>Noon</span><span>6 PM</span><span>12 AM</span>
             </div>
-            <p className="ag-day-next">
-                <CalendarClock strokeWidth={1.9} />
-                {next
-                    ? <span><b>Next run {until(next.nextAt)}</b> <span className="ag-soft">{next.text}</span></span>
-                    : <span className="ag-soft">Nothing is scheduled. Say “every morning at 8 …” and Argus adds a schedule.</span>}
-            </p>
+            <div className="ag-day-next">
+                <span className="ag-day-ic"><CalendarClock strokeWidth={1.9} /></span>
+                {next ? (
+                    <>
+                        <span className="ag-day-when"><b>Next run {until(next.nextAt)}</b><small>{when(next.nextAt)}, {clock(next.nextAt)}</small></span>
+                        <span className="ag-day-what">{next.text}</span>
+                    </>
+                ) : <span className="ag-day-what is-none">Nothing is scheduled. Say “every morning at 8 …” and Argus adds an automation.</span>}
+            </div>
         </div>
     );
 }

@@ -315,7 +315,7 @@ function Thread({ messages, jobsById, busy, live, onPick }) {
                     {from > 0 && <button type="button" className="ag-earlier" onClick={showEarlier}>Show earlier ({from})</button>}
                     {shown.map((m, k) => {
                         const label = m.ts ? dayLabel(m.ts) : '';
-                        const sep = label && label !== day ? <div className="ag-day" key={`d-${m.id}`}><span>{label}</span></div> : null;
+                        const sep = label && label !== day ? <div className="ag-daysep" key={`d-${m.id}`}><span>{label}</span></div> : null;
                         if (label) day = label;
                         return (
                             <React.Fragment key={m.id}>
