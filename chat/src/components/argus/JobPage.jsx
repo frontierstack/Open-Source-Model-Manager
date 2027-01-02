@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronDown, ChevronLeft, MessageSquare, MessagesSquare, Repeat } from 'lucide-react';
+import { ChevronDown, ChevronLeft, MessageSquare, MessagesSquare, Repeat, Wand2 } from 'lucide-react';
 import MessageContent from '../chat/MessageContent';
 import ToolCallBlock from '../chat/ToolCallBlock';
 import ArtifactList from '../chat/ArtifactList';
 import { StatusIcon, Status, Tag } from './bits';
-import { ApprovalCard, Head, useUI } from './parts';
+import { ApprovalCard, AskArgus, Head, useUI } from './parts';
+import './argus-cards.css';
 import {
-    STATUS_LABEL, addStep, dropStep, endJob, holdStep, loadJob, moveToChat, pauseJob, replyJob, resumeJob, retryJob, setPersist, skipStep,
+    STATUS_LABEL, addStep, fixJob, dropStep, endJob, holdStep, loadJob, moveToChat, pauseJob, replyJob, resumeJob, retryJob, setPersist, skipStep,
     span, useArgus, when,
 } from '../../utils/argus';
 
@@ -132,6 +133,29 @@ function AddStep({ jobId }) {
  * A blocked task usually says what it is missing ("send the site addresses").
  * This is where that is given: it stays with the task, and the step runs again.
  */
+/** What Argus itself worked out about a blocked task: the cause, and the fix it would apply. */
+function SuggestedFix({ job }) {
+    const ui = useUI();
+    const [busy, setBusy] = useState(false);
+    const f = job.suggest || {};
+    const can = f.action === 'retry' || f.action === 'instruct';
+    const act = (apply) => { if (busy) return; setBusy(true); ui.run(fixJob(job.id, apply), apply ? 'Fix applied. The step is running again.' : undefined).finally(() => setBusy(false)); };
+    return (
+        <div className="ag-fix">
+            <p className="ag-fix-hd"><Wand2 strokeWidth={1.9} />{can ? 'Argus suggests a fix' : f.action === 'needs_user' ? 'Argus needs this from you' : 'What Argus found'}</p>
+            {f.cause ? <p><b>Cause:</b> {f.cause}</p> : null}
+            {f.action === 'retry' ? <p><b>Fix:</b> run the step again; the failure looks like a passing one.</p>
+                : f.text ? <p><b>{f.action === 'needs_user' ? 'Question:' : 'Fix:'}</b> {f.text}</p> : null}
+            {can && f.keep ? <p className="ag-soft ag-sm">The instruction is also added to the automation, so later runs have it.</p> : null}
+            <div className="ag-row">
+                {can && <button type="button" className="ag-btn" disabled={busy} onClick={() => act(true)}>Apply the fix</button>}
+                <button type="button" className="ag-btn is-link" disabled={busy} onClick={() => act(false)}>Dismiss</button>
+                {f.action === 'needs_user' ? <span className="ag-soft ag-sm">Answer in the box below.</span> : null}
+            </div>
+        </div>
+    );
+}
+
 function ReplyBox({ job }) {
     const ui = useUI();
     const [text, setText] = useState('');
@@ -154,7 +178,7 @@ function ReplyBox({ job }) {
                 <button type="submit" className={`ag-btn${text.trim() ? '' : ' is-alt'}`} disabled={busy || !text.trim()}>{busy ? 'Sending' : 'Send and retry'}</button>
                 {onSchedule && (
                     <button type="button" className="ag-opt is-switch" aria-pressed={keep} onClick={() => setKeep(v => !v)}
-                        title="Adds your answer to the schedule's details, so the next runs have it">
+                        title="Adds your answer to the automation's details, so the next runs have it">
                         <Repeat strokeWidth={2} /><span>Also for the next runs</span><i aria-hidden="true" />
                     </button>
                 )}
@@ -259,6 +283,7 @@ export default function JobPage({ snap, jobId }) {
             {job.status === 'stuck' && (
                 <section className="ag-card ag-banner is-bad">
                     <div><h2>{outOfRounds ? 'Not finished yet' : 'Blocked'}</h2><p>{job.stuck || 'This step could not be finished.'}</p></div>
+                    {!outOfRounds && job.suggest && <SuggestedFix job={job} />}
                     {!outOfRounds && <ReplyBox job={job} />}
                     <div className="ag-row">
                         <button type="button" className="ag-btn" onClick={() => ui.run(retryJob(job.id), outOfRounds ? 'Argus keeps going.' : 'Trying the step again.')}>{outOfRounds ? 'Keep going' : 'Retry step'}</button>
@@ -323,11 +348,18 @@ export default function JobPage({ snap, jobId }) {
                                 </ul>
                             )}
                             {job.scheduleOn && src.type === 'schedule' && (
-                                <button type="button" className="ag-sw" onClick={() => ui.go('schedules')}>Change them in Schedules</button>
+                                <button type="button" className="ag-sw" onClick={() => ui.go('schedules')}>Change them in Automations</button>
                             )}
                         </section>
                     )}
-                    <button type="button" className="ag-btn is-alt" onClick={() => { ui.draft(`How is “${job.short || job.title}” going?`); ui.go('tasks'); }}>Ask about this task</button>
+                    <section className="ag-card ag-askcard">
+                        <h2>Ask Argus about this task</h2>
+                        <AskArgus about={{ jobId: job.id, title: job.title }}
+                            placeholder={job.status === 'stuck' ? 'Ask why it is blocked, or say what to change' : 'Ask about this task, or say what to change'}
+                            suggestions={job.status === 'stuck' ? ['Find out why this is blocked and fix it.']
+                                : job.status === 'done' ? ['Summarize what this task did.']
+                                : ['How is this going?']} />
+                    </section>
                 </aside>
             </div>
         </>

@@ -1,0 +1,197 @@
+/* Argus, the Automations screen: a line to describe a new one, four figures,
+   and one card per automation (state, last runs, actions, and a panel that
+   opens for "Ask Argus" or "Edit"). Tokens and base parts are in argus.css and
+   styles/argus.css; rules here are written under .ag-app so they win over its
+   element resets whatever order the two files load in. */
+
+/* ---- New automation ---- */
+.ag-app .ag-au-new { display: grid; gap: 10px; padding: 16px 18px; }
+.ag-app .ag-au-say { display: flex; align-items: center; gap: 12px; }
+.ag-app .ag-au-say > svg {
+    box-sizing: content-box; width: 18px; height: 18px; padding: 11px; border-radius: 12px;
+    background: var(--ag-tint); color: var(--ag-brand);
+}
+.ag-app .ag-au-say > .ag-input { flex: 1 1 auto; min-height: 44px; border-color: var(--ag-line); background: var(--ag-raise); }
+.ag-app .ag-au-say > .ag-input:focus { border-color: var(--ag-brand); background: var(--ag-paper); }
+.ag-app .ag-au-say > .ag-btn { flex: none; min-height: 44px; padding-inline: 18px; }
+.ag-app .ag-au-new > p { padding-left: 52px; color: var(--ag-ink2); }
+.ag-app .ag-au-hand { margin-top: 6px; padding-top: 16px; border-top: 1px solid var(--ag-hair); animation: ag-au-open .16s ease-out; }
+.ag-app .ag-au-hand label { font-weight: 500; color: var(--ag-ink2); }
+
+/* ---- The four figures ---- */
+.ag-app .ag-au-sum { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ag-app .ag-au-sum > div {
+    display: grid; gap: 4px; align-content: start; padding: 14px 16px;
+    border: 1px solid var(--ag-line); border-radius: 12px; background: var(--ag-paper);
+}
+.ag-app .ag-au-sum dt { font-size: var(--ft); font-weight: 500; line-height: 1.3; color: var(--ag-ink2); }
+.ag-app .ag-au-sum dd {
+    font-size: calc(22px * var(--z)); font-weight: 600; line-height: 1.2; letter-spacing: -.01em;
+    font-variant-numeric: tabular-nums; color: var(--ag-ink); overflow-wrap: anywhere;
+}
+.ag-app .ag-au-sum dd small { font-size: var(--fsm); font-weight: 500; letter-spacing: 0; color: var(--ag-ink3); }
+.ag-app .ag-au-sum > .is-warn { border-color: var(--ag-ambline); background: var(--ag-ambbg); }
+.ag-app .ag-au-sum > .is-warn :is(dt, dd) { color: var(--ag-amb); }
+
+/* ---- One automation ---- */
+.ag-app .ag-au-list { display: grid; gap: 14px; }
+.ag-app .ag-au { display: grid; gap: 16px; padding: 20px 22px 14px; transition: border-color .15s; }
+.ag-app .ag-au.is-stuck { border-color: color-mix(in srgb, var(--ag-red) 45%, var(--ag-line)); }
+.ag-app .ag-au.is-you { border-color: var(--ag-ambline); }
+
+.ag-app .ag-au-top { display: flex; align-items: flex-start; gap: 12px; }
+.ag-app .ag-au-top > .ag-tog { flex: none; margin: -8px -4px -8px 0; }
+.ag-app .ag-au-dot {
+    flex: none; width: 10px; height: 10px; margin-top: calc((var(--f2) * 1.35 - 10px) / 2); border-radius: 50%;
+    background: var(--ag-brand); box-shadow: 0 0 0 4px var(--ag-tint);
+}
+.ag-app .ag-au-dot.is-new { background: transparent; box-shadow: inset 0 0 0 2px var(--ag-brand); }
+.ag-app .ag-au-dot.is-off { background: var(--ag-ink3); box-shadow: 0 0 0 4px var(--ag-hair); }
+.ag-app .ag-au-dot.is-you { background: var(--ag-amber); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ag-amber) 20%, transparent); }
+.ag-app .ag-au-dot.is-stuck { background: var(--ag-red); box-shadow: 0 0 0 4px var(--ag-redbg); }
+.ag-app .ag-au-dot.is-open { animation: ag-pulse 1.6s ease-in-out infinite; }
+
+.ag-app .ag-au-name { flex: 1 1 auto; display: grid; gap: 6px; }
+.ag-app .ag-au-name h2 { font-size: var(--f2); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; text-wrap: pretty; }
+.ag-app .ag-au.is-off .ag-au-name h2 { color: var(--ag-ink2); }
+.ag-app .ag-au-meta { display: flex; flex-wrap: wrap; gap: 3px 18px; font-size: var(--fsm); line-height: 1.45; color: var(--ag-ink2); }
+.ag-app .ag-au-meta > span { display: inline-flex; align-items: center; gap: 6px; }
+.ag-app .ag-au-meta svg { width: 14px; height: 14px; color: var(--ag-ink3); }
+
+/* The last ten runs, oldest on the left. */
+.ag-app .ag-au-runs { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.ag-app .ag-au-runs > p { flex: 1 1 220px; color: var(--ag-ink2); }
+.ag-app .ag-au-strip { flex: none; display: flex; align-items: center; gap: 4px; }
+.ag-app .ag-au-strip > :is(i, button) { flex: none; display: block; width: 14px; height: 22px; padding: 0; border-radius: 4px; }
+.ag-app .ag-au-strip > i { box-shadow: inset 0 0 0 1px var(--ag-hair); }
+.ag-app .ag-au-strip.is-empty > i { box-shadow: inset 0 0 0 1px var(--ag-line); opacity: .7; }
+.ag-app .ag-au-strip > button { position: relative; background: var(--ag-brand); transition: transform .12s ease-out, filter .12s; }
+/* A bar is small: the area that takes the click reaches into the gaps around it. */
+.ag-app .ag-au-strip > button::after { content: ""; position: absolute; inset: -7px -2px; }
+.ag-app .ag-au-strip > button:hover { transform: translateY(-2px) scaleY(1.08); filter: brightness(1.12); }
+.ag-app .ag-au-strip > button:focus-visible { outline: 2px solid var(--ag-brand); outline-offset: 2px; border-radius: 4px; }
+.ag-app .ag-au-strip > .is-quiet { background: color-mix(in srgb, var(--ag-brand) 35%, transparent); }
+.ag-app .ag-au-strip > .is-stuck { background: var(--ag-red); }
+.ag-app .ag-au-strip > .is-you { background: var(--ag-amber); }
+.ag-app .ag-au-strip > .is-open { animation: ag-au-beat 1.6s ease-in-out infinite; }
+.ag-app .ag-au.is-off .ag-au-strip { opacity: .6; }
+
+.ag-app .ag-au-health { font-weight: 600; color: var(--ag-ink); }
+.ag-app .ag-au-health.is-stuck { color: var(--ag-red); }
+.ag-app .ag-au-health.is-you { color: var(--ag-amb); }
+.ag-app .ag-au-health:is(.is-off, .is-new) { font-weight: 500; color: var(--ag-ink2); }
+
+/* The last run is blocked. */
+.ag-app .ag-au-alert {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 18px;
+    padding: 12px 14px; border: 1px solid var(--ag-ambline); border-radius: 12px; background: var(--ag-ambbg);
+}
+.ag-app .ag-au-alert > p { flex: 1 1 260px; font-size: var(--fsm); line-height: 1.5; color: var(--ag-amb); overflow-wrap: anywhere; }
+.ag-app .ag-au-alert > p b { font-weight: 600; }
+.ag-app .ag-au-alert > .ag-row { flex: none; gap: 8px; }
+
+.ag-app .ag-au > .ag-sch-tags { margin: -4px 0 0; }
+
+/* Actions */
+.ag-app .ag-au-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 12px; border-top: 1px solid var(--ag-hair); }
+.ag-app .ag-au-acts .ag-btn.is-alt { min-height: 34px; padding: 5px 12px; font-weight: 500; box-shadow: inset 0 0 0 1px var(--ag-line); }
+.ag-app .ag-au-acts .ag-btn.is-alt:hover { box-shadow: inset 0 0 0 1px var(--ag-edge); }
+.ag-app .ag-au-acts .ag-btn.is-alt svg { color: var(--ag-ink2); }
+.ag-app .ag-au-acts .ag-btn.is-alt[aria-expanded="true"] { background: var(--ag-tint); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ag-brand) 45%, transparent); }
+.ag-app .ag-au-acts .ag-btn.is-alt[aria-expanded="true"] svg { color: var(--ag-brand); }
+.ag-app .ag-au-del { margin-left: auto; color: var(--ag-ink3) !important; transition: background-color .12s, color .12s; }
+.ag-app .ag-au-del:hover { background: var(--ag-redbg); color: var(--ag-red) !important; }
+
+/* The panel under a card: Ask Argus, or Edit. */
+.ag-app .ag-au-panel {
+    display: grid; gap: 16px; margin-bottom: 6px; padding: 16px; border-radius: 12px;
+    background: var(--ag-raise); box-shadow: inset 0 0 0 1px var(--ag-hair);
+    animation: ag-au-open .16s ease-out;
+}
+.ag-app .ag-au-set { display: grid; grid-template-columns: auto 140px 180px minmax(230px, 1fr); gap: 14px 18px; align-items: end; }
+.ag-app .ag-au-set > div { display: grid; gap: 6px; align-content: end; }
+.ag-app .ag-au-lbl { display: block; font-size: var(--ft); font-weight: 500; line-height: 1.3; color: var(--ag-ink2); }
+.ag-app .ag-au-panel > div > .ag-au-lbl { margin-bottom: 4px; }
+.ag-app .ag-au-panel .ag-days { grid-column: auto; gap: 4px; }
+.ag-app .ag-au-panel .ag-days button { width: 34px; min-height: 40px; background: var(--ag-paper); }
+.ag-app .ag-au-panel .ag-days button[aria-pressed="true"] { background: var(--ag-tint); }
+.ag-app .ag-au-panel .ag-seg { background: var(--ag-paper); }
+.ag-app .ag-au-panel .ag-seg button { min-height: 34px; }
+/* The task, details and template form sits in the panel as a plain block. */
+.ag-app .ag-au-panel .ag-sch-edit {
+    grid-column: auto; margin: 0; padding: 16px 0 0; border-radius: 0; background: none;
+    border-top: 1px solid var(--ag-hair);
+}
+
+/* ---- Ask Argus (parts.jsx): a box, Send, and a few things to say ---- */
+.ag-app .ag-ask { display: grid; gap: 10px; }
+.ag-app .ag-ask-box { display: flex; align-items: flex-end; gap: 10px; }
+.ag-app .ag-ask-box > textarea.ag-input { flex: 1 1 auto; min-height: 64px; max-height: 40vh; }
+.ag-app .ag-ask-box > .ag-btn { flex: none; min-height: 40px; }
+.ag-app .ag-ask-sug { display: flex; flex-wrap: wrap; gap: 6px; }
+.ag-app .ag-ask-sug button {
+    max-width: 100%; min-height: 32px; padding: 5px 12px; border-radius: 99px;
+    font-size: var(--fsm); line-height: 1.35; color: var(--ag-ink2);
+    background: var(--ag-paper); box-shadow: inset 0 0 0 1px var(--ag-line);
+    transition: background-color .12s, color .12s, box-shadow .12s;
+}
+.ag-app .ag-ask-sug button:hover:not(:disabled) { color: var(--ag-ink); background: var(--ag-tint); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ag-brand) 40%, transparent); }
+.ag-app .ag-ask-sug button:disabled { opacity: .55; }
+
+@keyframes ag-au-open { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes ag-au-beat { 50% { opacity: .4; } }
+
+@media (max-width: 1080px) {
+    .ag-app .ag-au-set { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); }
+    .ag-app .ag-au-appr { grid-column: 1 / -1; max-width: 420px; }
+}
+
+@screen phone {
+    .ag-app .ag-au-new { padding: 14px; }
+    .ag-app .ag-au-say { flex-wrap: wrap; gap: 10px; }
+    .ag-app .ag-au-say > svg { padding: 9px; border-radius: 10px; }
+    .ag-app .ag-au-say > .ag-input { flex: 1 1 0; min-height: 46px; font-size: 16px; }
+    .ag-app .ag-au-say > .ag-btn { flex: 1 1 100%; }
+    .ag-app .ag-au-new > p { padding-left: 0; }
+
+    .ag-app .ag-au-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .ag-app .ag-au-sum > div { padding: 12px 14px; }
+    .ag-app .ag-au-sum dd { font-size: calc(20px * var(--z)); }
+
+    .ag-app .ag-au-list { gap: 12px; }
+    .ag-app .ag-au { gap: 14px; padding: 16px 16px 12px; }
+    .ag-app .ag-au-top { gap: 10px; }
+    .ag-app .ag-au-meta { gap: 2px 14px; }
+    .ag-app .ag-au-runs { gap: 8px; }
+    .ag-app .ag-au-runs > p { flex-basis: 100%; }
+    .ag-app .ag-au-strip { gap: 5px; }
+    .ag-app .ag-au-strip > :is(i, button) { width: 18px; height: 26px; }
+    .ag-app .ag-au-strip > button::after { inset: -9px -3px; }
+    .ag-app .ag-au-strip > button:hover { transform: none; }
+    .ag-app .ag-au-runs .ag-inline { display: inline-block; padding-block: 9px; margin-block: -9px; }
+
+    .ag-app .ag-au-alert { padding: 12px; }
+    .ag-app .ag-au-alert > .ag-row { flex: 1 1 100%; }
+    .ag-app .ag-au-alert > .ag-row .ag-btn { flex: 1 1 auto; }
+
+    .ag-app .ag-au-acts { gap: 8px; }
+    .ag-app .ag-au-acts .ag-btn.is-alt { flex: 1 1 auto; min-height: 42px; padding-inline: 10px; }
+    .ag-app .ag-au-del { flex: none; }
+
+    .ag-app .ag-au-panel { padding: 12px; gap: 14px; }
+    .ag-app .ag-au-set { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .ag-app .ag-au-set > div:first-child, .ag-app .ag-au-appr { grid-column: 1 / -1; max-width: none; }
+    .ag-app .ag-au-panel .ag-days button { flex: 1; width: auto; min-height: 42px; }
+    .ag-app .ag-au-panel .ag-seg button { min-height: 42px; }
+    .ag-app .ag-au-panel .ag-sch-edit { padding: 14px 0 0; }
+
+    .ag-app .ag-ask-box { flex-direction: column; align-items: stretch; }
+    .ag-app .ag-ask-box > textarea.ag-input { font-size: 16px; min-height: 76px; }
+    .ag-app .ag-ask-sug button { min-height: 40px; padding: 8px 14px; text-align: start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ag-app .ag-au, .ag-app .ag-au-strip > button, .ag-app .ag-au-del, .ag-app .ag-ask-sug button { transition: none; }
+    .ag-app .ag-au-strip > button:hover { transform: none; }
+    .ag-app .ag-au-dot.is-open, .ag-app .ag-au-strip > .is-open, .ag-app .ag-au-panel, .ag-app .ag-au-hand { animation: none; }
+}

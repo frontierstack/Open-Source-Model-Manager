@@ -1,0 +1,191 @@
+/* Argus task cards: the actions beside a card and the quick look into a task.
+   The card itself (.ag-job, .ag-done) is drawn by argus.css; this file adds
+   the shell around it. The quick look is portalled to <body>, so its root
+   carries the size and surface tokens that .ag-app gives the view. */
+
+/* ---- The shell: a card, and its actions beside it ---- */
+.ag-jc { position: relative; display: block; }
+.ag-jc.is-card { border-radius: var(--ag-r); }
+.ag-jc:hover > .ag-job, .ag-jc.is-peek > .ag-job { background: var(--ag-raise); box-shadow: inset 0 0 0 1px var(--ag-edge); }
+.ag-jc:hover > .ag-job.is-stuck, .ag-jc.is-peek > .ag-job.is-stuck { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ag-red) 42%, transparent); }
+.ag-jc:hover > .ag-done, .ag-jc.is-peek > .ag-done { background: var(--ag-raise); }
+/* Rows of finished tasks: the line between them belongs to the shell now. */
+.ag-app .ag-jc.is-row > .ag-done { border-top: 0 !important; }
+.ag-jc.is-row + .ag-jc.is-row { border-top: 1px solid var(--ag-hair); }
+
+.ag-jc-acts {
+    position: absolute; z-index: 1; right: 12px; bottom: 7px; display: flex; gap: 2px; padding: 2px; border-radius: 10px;
+    background: var(--ag-paper); box-shadow: inset 0 0 0 1px var(--ag-hair), var(--ag-lift);
+    transition: opacity .14s, transform .14s;
+}
+.ag-jc.is-row > .ag-jc-acts { bottom: auto; top: 50%; margin-top: -16px; }
+.ag-app .ag-jc-act {
+    position: relative; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border-radius: 8px;
+    color: var(--ag-ink2); transition: background-color .12s, color .12s;
+}
+.ag-jc-act svg { width: 15px; height: 15px; }
+.ag-app .ag-jc-act:hover { background: var(--ag-raise); color: var(--ag-ink); }
+.ag-app .ag-jc-act.is-danger:hover { background: var(--ag-redbg); color: var(--ag-red); }
+.ag-app .ag-jc-act[aria-expanded="true"] { background: var(--ag-tint); color: var(--ag-ink); }
+.ag-app .ag-jc-act:disabled { opacity: .45; }
+.ag-app .ag-jc-act:focus-visible { outline: 2px solid var(--ag-brand); outline-offset: 1px; }
+.ag-jc-fade { transition: opacity .14s; }
+
+/* With a mouse: the actions come in on hover or focus and take the place of
+   the date; the eye is not needed (hovering the card is the quick look). */
+@media (hover: hover) and (pointer: fine) {
+    .ag-jc-acts { opacity: 0; transform: translateX(4px); pointer-events: none; }
+    .ag-jc:hover > .ag-jc-acts, .ag-jc:focus-within > .ag-jc-acts, .ag-jc.is-peek > .ag-jc-acts { opacity: 1; transform: none; pointer-events: auto; }
+    .ag-jc:hover .ag-jc-fade, .ag-jc:focus-within .ag-jc-fade, .ag-jc.is-peek .ag-jc-fade { opacity: 0; }
+    .ag-jc-act.is-peek { display: none; }
+}
+/* On touch screens they are always there, and the card leaves them room. */
+@media not all and (hover: hover) and (pointer: fine) {
+    .ag-jc-acts { right: 8px; bottom: 4px; background: none; box-shadow: none; }
+    .ag-jc.is-row > .ag-jc-acts { margin-top: -20px; }
+    .ag-app .ag-jc-act { width: 36px; height: 36px; }
+    .ag-jc-act svg { width: 17px; height: 17px; }
+    /* 36 drawn, 44 to touch. */
+    .ag-jc-act::after { content: ""; position: absolute; inset: -4px 0; }
+    .ag-jc.is-card .ag-job-foot { min-height: 36px; padding-right: calc(var(--ag-jc-n, 2) * 38px); }
+    .ag-jc.is-card .ag-job-foot > svg.ag-jc-fade { display: none; }
+    .ag-app .ag-jc.is-row > .ag-done { padding-right: calc(var(--ag-jc-n, 2) * 38px + 12px); }
+}
+
+/* ---- The quick look ---- */
+.ag-peek-root {
+    --z: var(--fs-scale, 1);
+    --f2: calc(16px * var(--z)); --f3: calc(15px * var(--z));
+    --fb: calc(14.5px * var(--z)); --fsm: calc(13px * var(--z)); --ft: calc(12px * var(--z));
+    --ag-r: 14px;
+    --ag-raise: color-mix(in srgb, var(--ag-ink) 4%, var(--ag-paper));
+    --ag-hair: color-mix(in srgb, var(--ag-ink) 9%, transparent);
+    --ag-lift: 0 14px 34px -22px rgb(0 0 0 / .6), 0 2px 6px -3px rgb(0 0 0 / .25);
+    color: var(--ag-ink); font-size: var(--fb); line-height: 1.5;
+}
+.ag-peek-root *, .ag-peek-root *::before { box-sizing: border-box; min-width: 0; }
+.ag-peek-root :is(p, ol, h4) { margin: 0; padding: 0; }
+.ag-peek-root ol { list-style: none; }
+.ag-peek-root button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+.ag-peek-root svg { flex: none; }
+
+.ag-peek {
+    position: fixed; z-index: 150; width: min(380px, calc(100vw - 16px)); max-height: min(72vh, 560px); overflow-y: auto; overscroll-behavior: contain;
+    border: 1px solid var(--ag-line); border-radius: var(--ag-r); background: var(--ag-paper);
+    box-shadow: var(--ag-lift), 0 26px 52px -30px rgb(0 0 0 / .5);
+    opacity: 0; transform: scale(.97); transform-origin: left top;
+    transition: opacity .15s ease-out, transform .15s ease-out;
+    scrollbar-width: thin;
+}
+.ag-peek.is-left { transform-origin: right top; }
+.ag-peek.is-below { transform-origin: right top; }
+.ag-peek.is-above { transform-origin: right bottom; }
+.ag-peek.is-in { opacity: 1; transform: none; }
+
+.ag-peek-in { display: grid; gap: 14px; padding: 16px 16px 0; }
+.ag-peek-hd { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
+.ag-peek-hd b { font-size: var(--f3); font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ag-peek-root .ag-pill { font-size: var(--ft); }
+.ag-peek-root .ag-tag { font-size: var(--ft); justify-self: start; }
+.ag-peek-root .ag-peek-from { display: grid; gap: 3px; margin-top: -6px; font-size: var(--ft); color: var(--ag-ink3); }
+.ag-peek-from > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-peek-asked { font-size: var(--fsm); line-height: 1.45; color: var(--ag-ink2); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+.ag-peek-root h4 { margin-bottom: 8px; font-size: var(--ft); font-weight: 600; letter-spacing: .02em; color: var(--ag-ink3); }
+
+.ag-peek-root .ag-peek-note { padding: 9px 12px; border-radius: 10px; background: var(--ag-raise); font-size: var(--fsm); line-height: 1.45; color: var(--ag-ink2); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.ag-peek-note b { font-weight: 600; }
+.ag-peek-root .ag-peek-note.is-bad { background: var(--ag-redbg); color: var(--ag-red); }
+.ag-peek-root .ag-peek-note.is-ask { background: var(--ag-ambbg); color: var(--ag-amb); }
+
+.ag-peek-now, .ag-peek-result { display: grid; gap: 6px; padding: 11px 12px; border-radius: 10px; background: var(--ag-tint); }
+.ag-peek-result { background: var(--ag-raise); }
+.ag-peek-root :is(.ag-peek-now, .ag-peek-result) h4 { margin-bottom: 0; color: var(--ag-ink2); }
+.ag-peek-tool { display: flex; align-items: center; gap: 9px; font-size: var(--fsm); line-height: 1.4; color: var(--ag-ink2); }
+.ag-peek-tool i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ag-brand); opacity: .55; }
+.ag-peek-tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-peek-tool.is-failed i { background: var(--ag-red); opacity: 1; }
+.ag-peek-tool.is-running { color: var(--ag-ink); font-weight: 500; }
+.ag-peek-tool.is-running i { opacity: 1; animation: ag-peek-pulse 1.2s ease-in-out infinite; }
+.ag-peek-root .ag-peek-text { font-size: var(--ft); line-height: 1.5; color: var(--ag-ink2); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ag-peek-root .ag-peek-result p { font-size: var(--fsm); line-height: 1.45; color: var(--ag-ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+@keyframes ag-peek-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.6); opacity: .5; } }
+
+/* The steps as a small timeline. */
+.ag-peek-steps li { position: relative; display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 10px; padding-bottom: 11px; }
+.ag-peek-steps li:last-child { padding-bottom: 0; }
+.ag-peek-steps li::before { content: ""; position: absolute; left: 7.25px; top: 19px; bottom: 1px; width: 1.5px; border-radius: 2px; background: var(--ag-line); }
+.ag-peek-steps li:is(.is-done, .is-skipped)::before { background: color-mix(in srgb, var(--ag-brand) 55%, transparent); }
+.ag-peek-steps li:last-child::before { display: none; }
+.ag-peek-dot { width: 16px; height: 18px; display: grid; place-items: center; }
+.ag-peek-dot u { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ag-edge); text-decoration: none; }
+.ag-peek-dot u.is-live { background: var(--ag-brand); box-shadow: 0 0 0 4px var(--ag-tint); }
+.ag-peek-steps li.is-work .ag-peek-dot u.is-live { animation: ag-peek-pulse 1.4s ease-in-out infinite; }
+.ag-peek-steps li.is-you .ag-peek-dot u.is-live { background: var(--ag-amber); box-shadow: 0 0 0 4px var(--ag-ambbg); }
+.ag-peek-steps li.is-skipped .ag-peek-dot u { opacity: .5; }
+.ag-peek-step { display: grid; gap: 1px; }
+.ag-peek-t { font-size: var(--fsm); font-weight: 500; line-height: 1.4; color: var(--ag-ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ag-peek-steps li.is-todo .ag-peek-t { font-weight: 400; color: var(--ag-ink3); }
+.ag-peek-steps li.is-skipped .ag-peek-t { color: var(--ag-ink3); text-decoration: line-through; text-decoration-thickness: 1px; }
+.ag-peek-steps li.is-now .ag-peek-t { font-weight: 600; }
+.ag-peek-sub { display: flex; gap: 8px; align-items: baseline; font-size: var(--ft); line-height: 1.45; color: var(--ag-ink2); }
+.ag-peek-sub > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-peek-sub em { flex: none; margin-left: auto; font-style: normal; color: var(--ag-ink3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ag-peek-steps li.is-todo .ag-peek-sub { color: var(--ag-ink3); }
+.ag-peek-steps li.is-now .ag-peek-sub { color: var(--ag-ink); }
+.ag-peek-steps li.is-now.is-you .ag-peek-sub { color: var(--ag-amb); }
+.ag-peek-steps li.is-failed :is(.ag-peek-t, .ag-peek-sub) { color: var(--ag-red); }
+.ag-peek-steps li.is-failed .ag-peek-sub > span { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.ag-peek-root .ag-peek-none { font-size: var(--fsm); color: var(--ag-ink2); }
+
+.ag-peek-ft {
+    position: sticky; bottom: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin: 0 -16px; padding: 8px 8px 8px 16px; border-top: 1px solid var(--ag-hair); background: var(--ag-paper);
+    font-size: var(--ft); color: var(--ag-ink3); font-variant-numeric: tabular-nums;
+}
+.ag-peek-root .ag-peek-open {
+    display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 4px 8px 4px 11px; border-radius: 8px;
+    font-size: var(--fsm); font-weight: 600; color: var(--ag-ink); transition: background-color .12s;
+}
+.ag-peek-open svg { width: 15px; height: 15px; color: var(--ag-brand); }
+.ag-peek-root .ag-peek-open:hover { background: var(--ag-raise); }
+.ag-peek-root .ag-peek-open:focus-visible { outline: 2px solid var(--ag-brand); outline-offset: 1px; }
+
+/* In the phone sheet the same content, without its own frame. */
+.ag-peek-root.is-sheet .ag-peek-in { padding: 4px 8px 0; }
+.ag-peek-root.is-sheet .ag-peek-ft { margin: 0 -8px; padding: 8px 4px 4px 8px; }
+.ag-peek-root.is-sheet .ag-peek-open { min-height: 44px; padding-inline: 14px 10px; font-size: 15px; }
+
+/* ---- The task page: asking Argus about this task ---- */
+.ag-askcard { display: grid; gap: 12px; }
+
+@media (prefers-reduced-motion: reduce) {
+    .ag-jc-acts, .ag-jc-act, .ag-jc-fade, .ag-peek, .ag-peek-open { transition: none; }
+    .ag-jc-acts { transform: none; }
+    .ag-peek { transform: none; }
+    .ag-peek-tool.is-running i, .ag-peek-steps li.is-work .ag-peek-dot u.is-live { animation: none; }
+}
+
+@screen phone {
+    .ag-jc-acts { right: 6px; }
+    .ag-jc.is-card .ag-job-foot { padding-right: calc(var(--ag-jc-n, 2) * 38px - 4px); }
+    .ag-jc.is-card .ag-job-when { margin-left: 0; }
+    /* The date sits under the title here, so the actions stay at the top. */
+    .ag-jc.is-row > .ag-jc-acts { top: 10px; margin-top: 0; }
+    .ag-app .ag-jc.is-row > .ag-done { padding-right: calc(var(--ag-jc-n, 2) * 38px + 8px); }
+    .ag-peek-hd { flex-direction: column-reverse; gap: 8px; }
+    .ag-peek-t { font-size: 14px; }
+    .ag-peek-sub, .ag-peek-root .ag-peek-text { font-size: 12.5px; }
+}
+
+/* The fix Argus suggests for its own blocked task */
+.ag-app .ag-fix { display: grid; gap: 8px; width: 100%; padding: 14px 16px; border-radius: 12px; background: var(--ag-paper); box-shadow: inset 0 0 0 1px var(--ag-line); }
+.ag-app .ag-fix p { font-size: var(--fsm); overflow-wrap: anywhere; }
+.ag-app .ag-fix b { font-weight: 600; }
+.ag-app .ag-fix-hd { display: flex; align-items: center; gap: 7px; font-size: var(--fb); font-weight: 600; color: var(--ag-ink); }
+.ag-fix-hd svg { width: 16px; height: 16px; color: var(--ag-brand); }
+
+/* Switch a task off and on from its card */
+.ag-app .ag-jc { position: relative; }
+.ag-app .ag-jc-tog { position: absolute; top: 6px; right: 8px; z-index: 2; display: grid; }
+.ag-app .ag-jc.has-tog .ag-job-top { padding-right: 52px; }

@@ -24,6 +24,13 @@ export const isLive = (j) => !!j && /^(work|wait|you|plan)$/.test(j.status);
 const SKIN_KEY = 'argus-skin';
 const PERSIST_KEY = 'argus-persist';
 const readPersist = () => { try { return localStorage.getItem(PERSIST_KEY) === '1'; } catch (_) { return false; } };
+const QUEUE_KEY = 'argus-chat-queue';
+const readQueue = () => {
+    try {
+        const q = JSON.parse(sessionStorage.getItem(QUEUE_KEY) || '[]');
+        return Array.isArray(q) ? q.filter(x => x && x.id && typeof x.text === 'string') : [];
+    } catch (_) { return []; }
+};
 const readSkin = () => { try { return localStorage.getItem(SKIN_KEY) === 'argus' ? 'argus' : 'theme'; } catch (_) { return 'theme'; } };
 
 export async function api(method, path, body) {
@@ -69,6 +76,9 @@ export const useArgus = create((set, get) => ({
     jobId: null,
     // A text put into the chat box from elsewhere ("Ask about this job").
     draft: '',
+    // Messages written while Argus was answering, sent one after the other:
+    // { id, text, context?, persist?, about?, failed? }.
+    queue: readQueue(),
 
     go: (screen, jobId = null) => set({ screen, jobId: screen === 'job' ? jobId : null }),
     setDraft: (draft) => set({ draft }),
@@ -99,6 +109,7 @@ export function loadSnapshot() {
                     ? { text: (snap.chat.live && snap.chat.live.text) || (s.live && s.live.text) || '', tools: (snap.chat.live && snap.chat.live.tools) || [] }
                     : null,
             }));
+            pumpSoon();
         })
         .catch((e) => {
             useArgus.setState((s) => (s.snap ? {} : { status: 'error', error: e.message }));
@@ -204,6 +215,7 @@ function handle(ev) {
                     : chat.messages;
                 return { ...sn, chat: { ...chat, messages, busy: false, live: undefined } };
             });
+            pumpSoon(250);
             break;
         case 'notice':
             noticeListeners.forEach((fn) => { try { fn(ev); } catch (_) { /* a listener's own problem */ } });
@@ -280,6 +292,7 @@ export const resumeJob = (id) => jobCall(id, 'resume');
 export const retryJob = (id) => jobCall(id, 'retry');
 export const skipStep = (id) => jobCall(id, 'skip');
 /** What Argus needs to go on, said to a blocked task; `keep` adds it to the schedule the task came from. */
+export const fixJob = (id, apply = true) => jobCall(id, 'fix', { apply: apply !== false }).then((j) => { loadJob(id).catch(() => {}); return j; });
 export const replyJob = (id, text, keep) => jobCall(id, 'reply', { text, keep: !!keep }).then((j) => { loadJob(id).catch(() => {}); return j; });
 export const addStep = (id, text) => jobCall(id, 'steps', { text }).then((j) => { loadJob(id).catch(() => {}); return j; });
 export const holdStep = (id, i, hold) => jobCall(id, `steps/${i}/hold`, { hold });
@@ -350,18 +363,103 @@ export const setPrefs = (patch) => {
 
 // ---- the chat with Argus ---------------------------------------------------
 
-export function sendChat(text, context, persist) {
-    const mine = { id: `mine-${Date.now().toString(36)}`, r: 'me', t: text, ts: Date.now(), ...(context ? { context } : {}) };
+/** Argus is answering, as far as this page knows. */
+export const chatBusy = (s = useArgus.getState()) => !!s.live || !!(s.snap && s.snap.chat && s.snap.chat.busy);
+
+const setQueue = (fn) => useArgus.setState((s) => {
+    const queue = fn(s.queue || []);
+    try { sessionStorage.setItem(QUEUE_KEY, JSON.stringify(queue)); } catch (_) { /* private mode */ }
+    return { queue };
+});
+
+/** One message to the server, shown at once. Rejects with the server's answer. */
+function postChat({ text, context, persist, about }) {
+    const mine = { id: `mine-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, r: 'me', t: text, ts: Date.now(), ...(context ? { context } : {}), ...(about && about.title ? { about: { kind: about.scheduleId ? 'schedule' : 'job', title: about.title } } : {}) };
     patchSnap(sn => {
         const chat = sn.chat || { messages: [] };
         return { ...sn, chat: { ...chat, messages: [...chat.messages, mine], busy: true } };
     });
     useArgus.setState({ live: { text: '', tools: [] } });
-    return api('POST', '/chat', { text, ...(context ? { conversationId: context.conversationId } : {}), ...(persist ? { persist: true } : {}) }).catch((e) => {
+    return api('POST', '/chat', { text, ...(context ? { conversationId: context.conversationId } : {}), ...(persist ? { persist: true } : {}), ...(about ? { about: { ...(about.scheduleId ? { scheduleId: about.scheduleId } : {}), ...(about.jobId ? { jobId: about.jobId } : {}) } } : {}) }).catch((e) => {
         useArgus.setState({ live: null });
         patchSnap(sn => ({ ...sn, chat: { ...sn.chat, messages: sn.chat.messages.filter(m => m.id !== mine.id), busy: !!(e.data && e.data.busy) } }));
         throw e;
     });
+}
+
+let posting = false;      // a message of ours is on its way to the server
+let pumpTimer = null;
+function pumpSoon(ms = 0) {
+    clearTimeout(pumpTimer);
+    pumpTimer = setTimeout(pumpQueue, ms);
+}
+
+/** Send it; "Argus is busy" puts it back at the head of the queue instead of failing. */
+function deliver(item) {
+    posting = true;
+    return postChat(item).then((r) => r, (e) => {
+        if (e.status === 409 && e.data && e.data.busy) {
+            const { failed: _failed, ...clean } = item;
+            setQueue(q => [clean, ...q.filter(x => x.id !== item.id)]);
+            // The turn that is in the way ends with an event; this is for a missed one.
+            refreshSoon();
+            setTimeout(() => pumpSoon(), 4000);
+            return { queued: true };
+        }
+        throw e;
+    }).finally(() => { posting = false; pumpSoon(300); });
+}
+
+/** The next waiting message goes out once Argus is free. */
+function pumpQueue() {
+    const s = useArgus.getState();
+    if (posting || chatBusy(s)) return;
+    const item = (s.queue || []).find(q => !q.failed);
+    if (!item) return;
+    setQueue(q => q.filter(x => x.id !== item.id));
+    deliver(item).catch((e) => {
+        // Kept, and said on its row: nobody is waiting on this promise.
+        setQueue(q => [{ ...item, failed: (e && e.message) || 'That did not work.' }, ...q]);
+    });
+}
+
+const queueItem = (text, context, persist, about) => ({
+    id: `q-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`, text,
+    ...(context ? { context } : {}), ...(persist ? { persist: true } : {}), ...(about ? { about } : {}),
+});
+
+/** Put a message in line behind the answer Argus is writing. */
+export function queueChat(text, context, persist, about) {
+    const item = queueItem(text, context, persist, about);
+    setQueue(q => [...q, item]);
+    pumpSoon();
+    return item;
+}
+export const dropQueued = (id) => setQueue(q => q.filter(x => x.id !== id));
+export const clearQueue = () => setQueue(() => []);
+/** This waiting message first: what Argus is doing now is stopped for it. */
+export function sendQueuedNow(id) {
+    setQueue(q => {
+        const it = q.find(x => x.id === id);
+        if (!it) return q;
+        const { failed: _failed, ...clean } = it;
+        return [clean, ...q.filter(x => x.id !== id)];
+    });
+    if (!chatBusy()) { pumpSoon(); return Promise.resolve(); }
+    return stopChat().then(() => { pumpSoon(600); loadSnapshot(); });
+}
+
+/**
+ * Say something to Argus. While it is answering, the message waits its turn
+ * and the promise resolves with { queued: true }.
+ */
+export function sendChat(text, context, persist, about) {
+    const s = useArgus.getState();
+    if (posting || chatBusy(s) || (s.queue || []).some(q => !q.failed)) {
+        queueChat(text, context, persist, about);
+        return Promise.resolve({ queued: true });
+    }
+    return deliver(queueItem(text, context, persist, about));
 }
 export const stopChat = () => api('POST', '/chat/stop');
 export const clearChat = () => api('DELETE', '/chat').then(() => {
@@ -383,7 +481,7 @@ export const discardPlan = (msgId) => api('POST', `/plans/${encodeURIComponent(m
 });
 
 export const searchChats = (q) => api('GET', `/chats?q=${encodeURIComponent(q || '')}`).then(r => (Array.isArray(r.chats) ? r.chats : []));
-export const eraseAll = () => api('DELETE', '').then(() => { useArgus.setState({ full: {}, live: null }); return loadSnapshot(); });
+export const eraseAll = () => api('DELETE', '').then(() => { clearQueue(); useArgus.setState({ full: {}, live: null }); return loadSnapshot(); });
 
 /** A message of a normal chat, handed to Argus with the chat as its context. */
 export const sendToArgus = ({ conversationId, messageId, text }) => api('POST', '/send', { conversationId, ...(messageId ? { messageId } : {}), ...(text ? { text } : {}) })

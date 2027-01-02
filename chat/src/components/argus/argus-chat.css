@@ -1,0 +1,243 @@
+/* The conversation with Argus on the Tasks screen: the thread, Argus at work,
+   the queue of messages that wait, and the popover of "Attach a chat".
+   Loaded after argus.css; colors are its --ag-* tokens only. */
+
+/* ---- The card: header, thread, queue, the box ---- */
+.ag-chat {
+    display: grid; grid-template-columns: minmax(0, 1fr); border: 1px solid var(--ag-line); border-radius: 18px;
+    background: var(--ag-paper); box-shadow: var(--ag-lift);
+}
+.ag-chat-hd { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px 8px 18px; border-bottom: 1px solid var(--ag-hair); }
+.ag-chat-who { display: inline-flex; align-items: center; gap: 9px; font-size: var(--fsm); font-weight: 600; color: var(--ag-ink); }
+.ag-chat-who i { width: 8px; height: 8px; border-radius: 50%; background: var(--ag-edge); transition: background-color .2s; }
+.ag-chat.is-working .ag-chat-who i { background: var(--ag-brand); animation: ag-pulse 1.4s ease-in-out infinite; }
+.ag-app .ag-chat-clear {
+    display: inline-flex; align-items: center; gap: 6px; margin-left: auto; min-height: 30px; padding: 4px 10px; border-radius: 8px;
+    font-size: var(--ft); font-weight: 500; color: var(--ag-ink2); transition: background-color .12s, color .12s;
+}
+.ag-app .ag-chat-clear:hover:not(:disabled) { color: var(--ag-ink); background: var(--ag-raise); }
+.ag-app .ag-chat-clear:disabled { opacity: .5; cursor: default; }
+.ag-chat-clear svg { width: 14px; height: 14px; }
+
+.ag-thread-wrap { position: relative; min-width: 0; }
+.ag-thread { max-height: 56vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; outline: none; }
+.ag-thread:focus-visible { box-shadow: inset 0 0 0 2px var(--ag-tint); }
+.ag-thread-in { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 18px 18px 14px; }
+.ag-app .ag-earlier, .ag-app .ag-jump {
+    display: inline-flex; align-items: center; gap: 6px; justify-self: center; min-height: 30px; padding: 4px 12px; border-radius: 99px;
+    background: var(--ag-paper); box-shadow: inset 0 0 0 1px var(--ag-edge); font-size: var(--ft); font-weight: 600; color: var(--ag-ink2);
+    transition: background-color .12s, color .12s;
+}
+.ag-app .ag-earlier:hover, .ag-app .ag-jump:hover { color: var(--ag-ink); background: var(--ag-raise); }
+.ag-app .ag-jump { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); box-shadow: inset 0 0 0 1px var(--ag-edge), var(--ag-lift); color: var(--ag-ink); }
+.ag-jump svg { width: 14px; height: 14px; }
+.ag-day { display: flex; align-items: center; gap: 12px; font-size: var(--ft); font-weight: 600; color: var(--ag-ink3); }
+.ag-day::before, .ag-day::after { content: ""; flex: 1; height: 1px; background: var(--ag-hair); }
+
+/* ---- One message ---- */
+.ag-msg { display: flex; gap: 12px; min-width: 0; animation: ag-rise .24s ease-out both; }
+.ag-msg.is-me { flex-direction: column; align-items: flex-end; gap: 4px; }
+.ag-msg-av { flex: none; width: 36px; height: 36px; display: grid; place-items: center; }
+.ag-msg-body { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-content: start; padding-top: 6px; overflow-wrap: anywhere; }
+.ag-msg.is-error .ag-msg-body { color: var(--ag-red); }
+.ag-bubble {
+    max-width: min(78%, 640px); display: grid; gap: 6px; padding: 10px 14px; border-radius: 16px 16px 5px 16px;
+    background: var(--ag-tint); color: var(--ag-ink); overflow-wrap: anywhere;
+}
+.ag-app .ag-bubble p { font-size: var(--fb); line-height: 1.5; white-space: pre-wrap; }
+.ag-bubble-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.ag-about {
+    display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 8px; border-radius: 6px;
+    background: color-mix(in srgb, var(--ag-ink) 8%, transparent); color: var(--ag-ink2); font-size: var(--ft); font-weight: 600;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ag-about svg { flex: none; width: 12px; height: 12px; }
+.ag-msg-when { font-size: var(--ft); color: var(--ag-ink3); }
+.ag-msg-foot { display: flex; align-items: center; gap: 10px; min-height: 22px; }
+.ag-app .ag-msg-act {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 7px; font-size: var(--ft); font-weight: 500; color: var(--ag-ink2);
+    transition: background-color .12s, color .12s;
+}
+.ag-app .ag-msg-act:hover:not(:disabled) { color: var(--ag-ink); background: var(--ag-raise); }
+.ag-msg-act svg { width: 13px; height: 13px; }
+.ag-msg-plan { box-shadow: inset 0 0 0 1px var(--ag-hair); border: 0; background: var(--ag-bg); }
+
+/* ---- A task started from the conversation ---- */
+.ag-started {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-width: 620px; padding: 12px 14px; border-radius: 12px;
+    background: var(--ag-bg); box-shadow: inset 0 0 0 1px var(--ag-hair);
+}
+.ag-started.is-you { box-shadow: inset 0 0 0 1px var(--ag-ambline); }
+.ag-started.is-stuck { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ag-red) 45%, transparent); }
+.ag-started.is-gone { color: var(--ag-ink2); }
+.ag-started-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ag-started-top b { font-size: var(--fb); font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-started-top .ag-soft { flex: none; font-size: var(--ft); }
+.ag-started-now { display: flex; align-items: center; gap: 10px; min-height: 26px; font-size: var(--fsm); }
+.ag-started-now > svg { flex: none; width: 16px; height: 16px; color: var(--ag-brand); }
+.ag-started-step { flex: none; font-weight: 600; color: var(--ag-ink); font-variant-numeric: tabular-nums; }
+.ag-started-line { flex: 1; color: var(--ag-ink2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-app .ag-started-view {
+    flex: none; display: inline-flex; align-items: center; gap: 2px; margin: -3px -6px -3px 0; padding: 3px 4px 3px 9px; border-radius: 7px;
+    font-size: var(--fsm); font-weight: 600; color: var(--ag-ink); transition: background-color .12s;
+}
+.ag-app .ag-started-view:hover { background: var(--ag-raise); }
+.ag-started-view svg { width: 15px; height: 15px; color: var(--ag-ink2); }
+
+/* ---- Argus at work ---- */
+.ag-orb { position: relative; width: 36px; height: 36px; display: grid; place-items: center; }
+.ag-orb .ag-mark { position: relative; z-index: 1; }
+/* A sweep that travels around the mark... */
+.ag-orb::before {
+    content: ""; position: absolute; inset: 0; border-radius: 50%;
+    background: conic-gradient(from 0deg, transparent 0 45%, var(--ag-brand));
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+    animation: ag-turn 1.5s linear infinite;
+}
+/* ...a soft breath behind it... */
+.ag-orb::after { content: ""; position: absolute; inset: 2px; border-radius: 50%; background: var(--ag-tint); animation: ag-breathe 2.6s ease-in-out infinite; }
+/* ...and one small dot going the other way. */
+.ag-orb i { position: absolute; inset: -3px; animation: ag-turn 3.4s linear infinite reverse; }
+.ag-orb i::before { content: ""; position: absolute; left: 50%; top: 0; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--ag-brand); }
+.ag-msg.is-live .ag-msg-body { min-height: 52px; padding-top: 8px; gap: 8px; }
+.ag-app .ag-phase { min-height: 1.45em; font-size: var(--fsm); font-weight: 600; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-phase span, .ag-ltools li.is-running span {
+    display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom;
+    color: transparent; background: linear-gradient(90deg, var(--ag-ink2) 0 38%, var(--ag-ink) 50%, var(--ag-ink2) 62% 100%) 0 0 / 240% 100%;
+    -webkit-background-clip: text; background-clip: text; animation: ag-shine 2.2s linear infinite, ag-rise .22s ease-out both;
+}
+.ag-ltools { display: grid; gap: 4px; }
+.ag-ltools li { display: flex; align-items: center; gap: 9px; min-height: 22px; font-size: var(--fsm); color: var(--ag-ink2); animation: ag-rise .2s ease-out both; }
+.ag-ltools li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-ltools svg { flex: none; width: 14px; height: 14px; color: var(--ag-brand); }
+.ag-ltools li.is-failed svg { color: var(--ag-red); }
+.ag-spin { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--ag-brand) 25%, transparent); border-top-color: var(--ag-brand); animation: ag-turn .8s linear infinite; }
+.ag-live-text { padding-top: 2px; }
+
+/* The box knows Argus is busy: a slow glow, and a line that travels over it. */
+.ag-chat-desk { position: relative; padding: 12px 14px 12px; border-top: 1px solid var(--ag-hair); }
+.ag-chat-desk::before {
+    content: ""; position: absolute; left: 0; right: 0; top: -1px; height: 2px; opacity: 0; transition: opacity .3s;
+    background: linear-gradient(90deg, transparent 0 30%, var(--ag-brand) 50%, transparent 70% 100%) 0 0 / 220% 100% no-repeat;
+}
+.ag-chat.is-working .ag-chat-desk::before { opacity: 1; animation: ag-sweep 2.4s linear infinite; }
+.ag-chat.is-working .ag-box-row:not(:focus-within) { animation: ag-glow 2.8s ease-in-out infinite; }
+.ag-box-acts { display: inline-flex; align-items: center; gap: 6px; }
+
+@keyframes ag-rise { from { opacity: 0; transform: translateY(5px); } }
+@keyframes ag-breathe { 50% { transform: scale(.82); opacity: .55; } }
+@keyframes ag-shine { from { background-position: 100% 0; } to { background-position: -140% 0; } }
+@keyframes ag-sweep { from { background-position: 180% 0; } to { background-position: -80% 0; } }
+@keyframes ag-glow {
+    0%, 100% { box-shadow: inset 0 0 0 1px var(--ag-hair), 0 0 0 0 transparent; }
+    50% { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ag-brand) 55%, transparent), 0 0 0 5px var(--ag-tint); }
+}
+
+/* ---- Messages that wait ---- */
+.ag-queue { display: grid; gap: 6px; padding: 10px 14px 0; border-top: 1px solid var(--ag-hair); }
+.ag-queue + .ag-chat-desk { border-top: 0; }
+.ag-queue li {
+    display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 4px 6px 4px 10px; border-radius: 10px;
+    background: var(--ag-raise); animation: ag-rise .2s ease-out both;
+}
+.ag-q-tag { flex: none; padding: 1px 8px; border-radius: 6px; background: var(--ag-tint); color: var(--ag-ink); font-size: var(--ft); font-weight: 600; line-height: 1.6; }
+.ag-queue li.is-failed .ag-q-tag { background: var(--ag-redbg); color: var(--ag-red); }
+.ag-q-text { flex: 1; font-size: var(--fsm); color: var(--ag-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-q-text em { font-style: normal; color: var(--ag-ink2); }
+.ag-app .ag-q-now {
+    flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 9px; border-radius: 7px;
+    font-size: var(--ft); font-weight: 600; color: var(--ag-ink); box-shadow: inset 0 0 0 1px var(--ag-edge); transition: background-color .12s;
+}
+.ag-app .ag-q-now:hover { background: var(--ag-paper); }
+.ag-q-now svg { width: 13px; height: 13px; }
+
+/* ---- Nothing said yet ---- */
+.ag-hint { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 14px; align-items: start; padding: 6px 2px 4px; }
+.ag-hint b { display: block; font-size: var(--f3); font-weight: 600; }
+.ag-app .ag-hint p { margin-top: 2px; max-width: 64ch; font-size: var(--fsm); }
+.ag-hint-ex { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.ag-app .ag-hint-ex button {
+    max-width: 100%; padding: 8px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--ag-hair); background: var(--ag-bg);
+    font-size: var(--fsm); line-height: 1.4; text-align: start; color: var(--ag-ink); transition: background-color .12s, box-shadow .12s;
+}
+.ag-app .ag-hint-ex button:hover { background: var(--ag-raise); box-shadow: inset 0 0 0 1px var(--ag-edge); }
+
+.ag-app .ag-sec-clear { gap: 6px; padding: 4px 9px; }
+.ag-sec-clear svg { width: 14px; height: 14px; }
+
+/* ---- "Attach a chat": on <body>, so nothing clips it ---- */
+.ag-app-pop {
+    --z: var(--fs-scale, 1);
+    --fb: calc(14.5px * var(--z)); --fsm: calc(13px * var(--z)); --ft: calc(12px * var(--z));
+    --ag-raise: color-mix(in srgb, var(--ag-ink) 4%, var(--ag-paper));
+    --ag-hair: color-mix(in srgb, var(--ag-ink) 9%, transparent);
+    --ag-lift: 0 18px 44px -18px rgb(0 0 0 / .55), 0 3px 10px -4px rgb(0 0 0 / .3);
+    color: var(--ag-ink); font-size: var(--fb); line-height: 1.5;
+}
+.ag-app-pop * { box-sizing: border-box; min-width: 0; }
+.ag-app-pop ul { margin: 0; padding: 0; list-style: none; }
+.ag-app-pop .ag-pop-scrim { position: fixed; inset: 0; z-index: 300; }
+.ag-app-pop .ag-pop {
+    position: fixed; z-index: 301; bottom: auto; display: grid; grid-template-rows: auto minmax(0, 1fr);
+    border: 1px solid var(--ag-edge); border-radius: 14px; background: var(--ag-paper); box-shadow: var(--ag-lift);
+    overflow: hidden; outline: none; transform-origin: top left; animation: ag-pop-in .14s ease-out both;
+}
+.ag-app-pop .ag-pop.is-up { transform-origin: bottom left; }
+.ag-app-pop .ag-search { padding: 11px 14px; border-bottom: 1px solid var(--ag-hair); }
+.ag-app-pop .ag-search:focus-within { color: var(--ag-brand) !important; }
+.ag-app-pop .ag-search input { min-width: 0; padding: 0; font-size: var(--fb); }
+.ag-app-pop .ag-search input::placeholder { color: var(--ag-ink3); opacity: 1; }
+.ag-app-pop .ag-pick { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 6px; }
+.ag-app-pop .ag-pick li.ag-soft { padding: 16px 10px; font-size: var(--fsm); color: var(--ag-ink2); }
+.ag-app-pop .ag-pick button { padding: 8px 10px; border-radius: 9px; transition: background-color .1s; }
+.ag-app-pop .ag-pick button:hover, .ag-app-pop .ag-pick button:focus-visible { background: var(--ag-raise); }
+.ag-app-pop .ag-pick b { font-size: var(--fb); font-weight: 500; color: var(--ag-ink); }
+.ag-app-pop .ag-pick span { font-size: var(--ft); color: var(--ag-ink2); }
+@keyframes ag-pop-in { from { opacity: 0; transform: scale(.97); } }
+
+@media (prefers-reduced-motion: reduce) {
+    .ag-msg, .ag-ltools li, .ag-queue li, .ag-orb::before, .ag-orb::after, .ag-orb i, .ag-spin, .ag-chat.is-working .ag-chat-who i,
+    .ag-chat.is-working .ag-chat-desk::before, .ag-chat.is-working .ag-box-row:not(:focus-within), .ag-app-pop .ag-pop { animation: none; }
+    .ag-phase span, .ag-ltools li.is-running span { animation: none; background: none; color: var(--ag-ink); }
+    /* Still told apart from a resting mark: a ring that stands still. */
+    .ag-orb::before { background: var(--ag-brand); opacity: .55; }
+    .ag-orb i { display: none; }
+    .ag-chat.is-working .ag-chat-desk::before { opacity: 0; }
+    .ag-chat.is-working .ag-box-row:not(:focus-within) { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ag-brand) 55%, transparent); }
+    .ag-chat-who i, .ag-chat-clear, .ag-earlier, .ag-jump, .ag-msg-act, .ag-started-view, .ag-q-now, .ag-hint-ex button, .ag-chat-desk::before { transition: none; }
+}
+
+@screen phone {
+    .ag-chat { border-radius: 16px; }
+    .ag-chat-hd { padding: 6px 8px 6px 14px; }
+    .ag-app .ag-chat-clear { min-height: 40px; }
+    .ag-chat-clear span { display: none; }
+    .ag-chat-clear svg { width: 18px; height: 18px; }
+    .ag-thread { max-height: calc(var(--app-h, 100vh) * .5); }
+    .ag-thread-in { gap: 14px; padding: 14px 12px 12px; }
+    .ag-msg { gap: 8px; }
+    .ag-msg-av { width: 30px; height: 30px; }
+    .ag-msg-av > .ag-mark { width: 22px; height: 22px; }
+    .ag-msg-body { padding-top: 4px; }
+    .ag-orb { width: 30px; height: 30px; }
+    .ag-orb .ag-mark { width: 18px; height: 18px; }
+    .ag-bubble { max-width: 88%; }
+    .ag-app .ag-bubble p { font-size: 15.5px; }
+    .ag-started { max-width: 100%; }
+    .ag-started-now { flex-wrap: wrap; gap: 4px 10px; }
+    .ag-started-line { flex: 1 1 100%; order: 3; }
+    .ag-app .ag-started-view { margin-left: auto; min-height: 36px; }
+    .ag-app .ag-msg-act, .ag-app .ag-earlier, .ag-app .ag-jump { min-height: 38px; }
+    .ag-chat-desk { padding: 10px 10px 10px; }
+    .ag-queue { padding: 8px 10px 0; }
+    .ag-queue li { flex-wrap: wrap; padding: 6px 6px 6px 10px; }
+    .ag-q-text { flex: 1 1 calc(100% - 90px); }
+    .ag-app .ag-q-now { min-height: 38px; margin-left: auto; }
+    .ag-queue .ag-x { width: 38px; height: 38px; }
+    .ag-hint { grid-template-columns: minmax(0, 1fr); }
+    .ag-hint > .ag-mark { display: none; }
+    .ag-hint-ex { flex-direction: column; }
+    .ag-app .ag-hint-ex button { min-height: 44px; }
+    .ag-app .ag-sec-clear { min-height: 40px; }
+}

@@ -38,7 +38,7 @@ function blankState(uid, username = '') {
         slack: { webhookUrl: '' },
         schedules: [],
         notes: [],
-        prefs: { voice: 'brief', ping: 'done', quietFrom: '22:00', quietTo: '07:30', model: '', effort: '', skin: 'theme' },
+        prefs: { voice: 'brief', ping: 'done', quietFrom: '22:00', quietTo: '07:30', model: '', effort: '', skin: 'theme', repair: true, repairAsk: true },
         chat: [],
         log: [],
         usage: { month: '', jobs: 0, steps: 0, seconds: 0, approvals: 0, since: 0 },

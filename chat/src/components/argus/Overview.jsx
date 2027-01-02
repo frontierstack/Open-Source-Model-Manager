@@ -163,7 +163,7 @@ export default function Overview({ snap }) {
 
                 <aside className="ag-stack">
                     <section className="ag-sec">
-                        <SectionTitle action="Schedules" onAction={() => ui.go('schedules')}>Coming up</SectionTitle>
+                        <SectionTitle action="Automations" onAction={() => ui.go('schedules')}>Coming up</SectionTitle>
                         <div className="ag-card">
                             {upcoming.length ? (
                                 <ul className="ag-up">

@@ -1,14 +1,40 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowUp, MessageSquare, Paperclip, Repeat, Search, Square, X } from 'lucide-react';
+import './argus-chat.css';
 import Sheet from '../Sheet';
 import { ArgusMark } from './bits';
 import { searchChats, useArgus, when } from '../../utils/argus';
 import { TOUCH_QUERY, matches, usePhone, useOverlay } from '../../utils/overlay';
 
 /** Pick one of your chats for Argus to read with this task. */
-function ChatPicker({ onPick, onClose }) {
+function ChatPicker({ onPick, onClose, anchor }) {
     const phone = usePhone();
+    const skin = useArgus(s => s.skin);
     const ref = useRef(null);
+    const [place, setPlace] = useState(null);
+    // Under the button it belongs to, or above it when the page ends first.
+    const measure = useCallback(() => {
+        const el = anchor && anchor.current;
+        if (!el) return;
+        const r = el.getBoundingClientRect();
+        const vw = window.innerWidth, vh = window.innerHeight, gap = 8, edge = 12;
+        const width = Math.min(420, vw - edge * 2);
+        const left = Math.max(edge, Math.min(r.left, vw - width - edge));
+        const below = vh - r.bottom - gap - edge, above = r.top - gap - edge;
+        const up = below < 280 && above > below;
+        const maxHeight = Math.max(180, Math.min(420, up ? above : below));
+        setPlace(up ? { left, width, maxHeight, bottom: vh - r.top + gap } : { left, width, maxHeight, top: r.bottom + gap });
+    }, [anchor]);
+    useLayoutEffect(() => {
+        if (phone) return undefined;
+        measure();
+        window.addEventListener('resize', measure);
+        // The page moved under it (the list's own scrolling does not count).
+        const onScroll = (e) => { if (!(ref.current && e.target && e.target.nodeType && ref.current.contains(e.target))) measure(); };
+        window.addEventListener('scroll', onScroll, true);
+        return () => { window.removeEventListener('resize', measure); window.removeEventListener('scroll', onScroll, true); };
+    }, [phone, measure]);
     const [q, setQ] = useState('');
     const [list, setList] = useState(null);
     const [error, setError] = useState('');
@@ -42,11 +68,14 @@ function ChatPicker({ onPick, onClose }) {
         </>
     );
     if (phone) return <Sheet open onClose={onClose} title="Attach a chat"><div className="argus ag-sheet">{body}</div></Sheet>;
-    return (
-        <>
+    // On <body>: the card around the box clips what hangs out of it.
+    return createPortal(
+        <div className="argus ag-app-pop" data-skin={skin} onClick={(e) => e.stopPropagation()}>
             <div className="ag-pop-scrim" onClick={onClose} />
-            <div className="ag-pop" ref={ref} role="dialog" aria-label="Attach a chat">{body}</div>
-        </>
+            <div className={`ag-pop${place && place.bottom != null ? ' is-up' : ''}`} ref={ref} role="dialog" aria-label="Attach a chat"
+                style={place || { visibility: 'hidden' }}>{body}</div>
+        </div>,
+        document.body,
     );
 }
 
@@ -62,6 +91,7 @@ export default function TaskBox({ onSend, onStop, busy = false, fill = null, pla
     const [context, setContext] = useState(null);
     const [picking, setPicking] = useState(false);
     const box = useRef(null);
+    const attach = useRef(null);
 
     useLayoutEffect(() => {
         const el = box.current;
@@ -84,7 +114,7 @@ export default function TaskBox({ onSend, onStop, busy = false, fill = null, pla
 
     const send = () => {
         const say = text.trim();
-        if (!say || busy) return;
+        if (!say) return;             // while Argus is answering, the message waits its turn
         onSend(say, { context, persist });
         setText('');
         setContext(null);
@@ -99,12 +129,13 @@ export default function TaskBox({ onSend, onStop, busy = false, fill = null, pla
             <div className="ag-box-row">
                 <ArgusMark size={30} />
                 <textarea ref={box} rows={1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} aria-label={placeholder} placeholder={placeholder} />
-                {busy && onStop
-                    ? <button type="button" className="ag-box-go is-stop" onClick={onStop} aria-label="Stop" title="Stop"><Square strokeWidth={2.4} /></button>
-                    : <button type="submit" className="ag-box-go" disabled={!text.trim() || busy} aria-label="Plan it" title="Plan it"><ArrowUp strokeWidth={2.4} /></button>}
+                <span className="ag-box-acts">
+                    {busy && onStop && <button type="button" className="ag-box-go is-stop" onClick={onStop} aria-label="Stop Argus" title="Stop what Argus is doing"><Square strokeWidth={2.4} /></button>}
+                    <button type="submit" className="ag-box-go" disabled={!text.trim()} aria-label={busy ? 'Add to the queue' : 'Send'} title={busy ? 'Add to the queue' : 'Send'}><ArrowUp strokeWidth={2.4} /></button>
+                </span>
             </div>
             <div className="ag-box-opts">
-                <button type="button" className="ag-opt" onClick={() => setPicking(true)} title="Argus reads this chat for the task">
+                <button type="button" className="ag-opt" ref={attach} aria-haspopup="dialog" aria-expanded={picking} onClick={() => setPicking(true)} title="Argus reads this chat for the task">
                     <Paperclip strokeWidth={1.9} /><span>Attach a chat</span>
                 </button>
                 {context && (
@@ -119,7 +150,7 @@ export default function TaskBox({ onSend, onStop, busy = false, fill = null, pla
                 </button>
                 {persist && <span className="ag-box-hint">Keeps working, testing and fixing until it is finished.</span>}
             </div>
-            {picking && <ChatPicker onClose={() => setPicking(false)} onPick={(c) => { setContext(c); setPicking(false); if (box.current) box.current.focus(); }} />}
+            {picking && <ChatPicker anchor={attach} onClose={() => setPicking(false)} onPick={(c) => { setContext(c); setPicking(false); if (box.current) box.current.focus(); }} />}
         </form>
     );
 }

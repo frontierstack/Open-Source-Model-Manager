@@ -101,7 +101,7 @@ function allowance({ rules, access, stepKind = null }) {
 function refusalFor(al, name, args = null, effective = null) {
     const n = String(name || '');
     // Argus's own tools are judged by their own gates.
-    if (/^(chats|plan_job|job_result|notify_user|add_step|only_new)$/.test(n)) return null;
+    if (/^(chats|tasks|plan_job|job_result|notify_user|add_step|only_new)$/.test(n)) return null;
     if (al.web === 'off' && (isWebTool(n) || isWebTool(effective))) {
         return 'The web is turned off for Argus (Connections). Do this step without it, or say that it needs the web.';
     }
@@ -454,6 +454,66 @@ function jobShaped(text) {
     return JOB_VERB_RE.test(body);
 }
 
+// A message about something that already exists: "fix the news report task",
+// "pause that schedule", "why did the digest fail", "run the commit monitor
+// now". Planned as a NEW task it starts in an empty folder and is blocked at
+// once ("/workspace is empty and no news site URLs were provided"): it has to
+// reach the existing automation or task instead.
+const MANAGE_VERB_RE = /\b(?:fix|repair|debug|troubleshoot|change|edit|modify|update|adjust|tweak|improve|rename|reschedule|pause|resume|stop|disable|enable|turn (?:it |that |this )?(?:on|off)|switch (?:it |that |this )?(?:on|off)|delete|remove|re-?run|run|test|retry|restart|unblock|continue|look at|check on|why (?:did|is|does|has|was|are|were))\b/i;
+const EXISTING_NOUN_RE = /\b(?:the|my|that|this|our|existing|current|last|latest|previous|blocked|failed|stuck)\b[^.!?\n]{0,70}\b(?:tasks?|schedules?|automations?|jobs?|runs?)\b/i;
+const GENERIC_WORDS = new Set('the a an and or to of for in on at my me it is with from this that task tasks schedule automation job run report reports test fix check new every day daily'.split(' '));
+const wordsOf = (t) => (String(t || '').toLowerCase().match(/[a-z0-9][a-z0-9.-]{2,}/g) || []).map(w => (w.length > 4 ? w.replace(/(?:es|s)$/, '') : w));
+function refersToExisting(text, { schedules = [], jobs = [] } = {}) {
+    const raw = String(text || '').trim();
+    if (raw.length < 6 || raw.length > 3000) return null;
+    if (!schedules.length && !jobs.length) return null;
+    if (!MANAGE_VERB_RE.test(raw)) return null;
+    const mine = new Set(wordsOf(raw).filter(w => !GENERIC_WORDS.has(w)));
+    const score = (t) => { const seen = new Set(); let n = 0; for (const w of wordsOf(t)) { if (!GENERIC_WORDS.has(w) && mine.has(w) && !seen.has(w)) { seen.add(w); n += 1; } } return n; };
+    let best = null;
+    for (const sc of schedules) { const n = score(`${sc.text} ${(sc.plan && sc.plan.title) || ''} ${(sc.output && sc.output.name) || ''}`); if (n && (!best || n > best.n)) best = { kind: 'schedule', id: sc.id, n }; }
+    for (const j of jobs.slice(0, 40)) { const n = score(`${j.title} ${j.short || ''}`); if (n && (!best || n > best.n)) best = { kind: 'job', id: j.id, n }; }
+    const named = EXISTING_NOUN_RE.test(raw);
+    if (!named && !(best && best.n >= 2)) return null;
+    return best || { kind: null, id: null, n: 0 };
+}
+
+// ── Self-repair: a blocked task is looked at before the person is asked ──
+function repairPrompt({ job, details = '', why = '', result = '', scheduled = false, tried = [] }) {
+    const steps = (job.steps || []).map((x, i) => `${i + 1}. [${x.status || 'todo'}] ${clip(x.t, 160)}${x.note ? ` — ${clip(x.note, 220)}` : ''}${x.error ? ` — ERROR: ${clip(x.error, 220)}` : ''}`).join('\n');
+    return [
+        'You are Argus, a background agent. One of your own tasks is BLOCKED. Work out why and what gets it going again.',
+        `TASK: ${clip(job.goal || job.title, 900)}`,
+        scheduled ? 'It is a run of an automation (it repeats on a schedule).' : 'It is a one-time task.',
+        details ? `ITS DETAILS (the instructions every step is given):\n${clip(details, 5000)}` : 'It has no further details.',
+        `STEPS SO FAR:\n${steps}`,
+        `WHY IT STOPPED: ${clip(why, 600)}`,
+        result ? `WHAT THE BLOCKED STEP WROTE (end of it):\n${String(result).slice(-2500)}` : '',
+        tried.length ? `ALREADY TRIED, do not suggest the same again:\n${tried.map(t => `- ${clip(t, 200)}`).join('\n')}` : '',
+        '',
+        'Choose ONE action:',
+        '- "retry": the failure was passing (a time-out, a busy model, a site that did not answer once, a tool that failed by chance). Nothing needs to change.',
+        '- "instruct": the step went about it the wrong way or lacked an instruction YOU can give from what is written above (another source for the same thing, a different tool or route, a value that is already in the details, a clearer order of work). Write that instruction in "text" as plain orders to yourself, 1 to 5 sentences, concrete. Never invent facts, addresses, names, credentials or files that are not above.',
+        '- "needs_user": only the person can supply what is missing (a sign-in, a key, a choice between options, a file or address that is nowhere above). Put the exact question in "text".',
+        '- "none": it cannot be done at all as asked. Say why in "cause".',
+        scheduled ? 'For "instruct", set "keep": true when later runs of the automation need the same instruction, false when it only concerns this run.' : '',
+        '',
+        'Reply with JSON only: {"cause": "one sentence, plain words", "action": "retry|instruct|needs_user|none", "text": "...", "keep": true|false, "say": "one sentence for the person: what you will do or what you need"}',
+    ].filter(x => x !== '').join('\n');
+}
+function parseRepair(raw) {
+    const body = jsonIn(raw);
+    if (!body) return null;
+    let o = null;
+    try { o = JSON.parse(body); } catch (_) { try { o = JSON.parse(require('jsonrepair').jsonrepair(body)); } catch (__) { return null; } }
+    if (!o || typeof o !== 'object') return null;
+    const action = String(o.action || '').toLowerCase().replace(/[^a-z_]/g, '');
+    if (!['retry', 'instruct', 'needs_user', 'none'].includes(action)) return null;
+    const text = clip(String(o.text || '').trim(), 1200);
+    if (action === 'instruct' && text.length < 12) return null;
+    return { action, text, keep: o.keep === true, cause: clip(String(o.cause || '').trim(), 300), say: clip(String(o.say || o.cause || '').trim(), 300) };
+}
+
 /** A plan worth showing before it runs (anything more than one plain lookup). */
 function planWorthShowing(plan, rules) {
     if (!plan || !Array.isArray(plan.steps) || !plan.steps.length) return false;
@@ -650,7 +710,8 @@ function chatBrief({ name = 'the user', jobs = [], rules, al, schedules = [], ca
         allowedLine(al),
         open.length ? `\nOpen tasks right now:\n${open.join('\n')}` : '\nNo task is open right now.',
         done.length ? `Recently finished:\n${done.join('\n')}` : '',
-        schedules.length ? `Schedules: ${schedules.filter(s => s.on).slice(0, 8).map(s => `${s.text} (${scheduleWords(s)})`).join('; ') || 'none switched on'}.` : '',
+        schedules.length ? `\nAutomations (tasks that repeat on a schedule):\n${schedules.slice(0, 20).map(s => `- ${clip(s.text, 110)} [${s.id}]: ${scheduleWords(s)}, ${s.on ? 'on' : 'OFF'}${s.lastState ? ` — last run: ${s.lastState}` : ''}`).join('\n')}` : '',
+        'To look at, fix, change, pause, test or re-run an automation or task that ALREADY EXISTS, use the tasks tool (read it first, then change / run / retry / reply). Never plan a new task for that: a new task starts in an empty folder and knows nothing of the existing one. Change ONLY what the user asked for, or what the cause of a blocked run requires: never take out or rewrite other parts of an automation (where its result is sent, its sources, its format) on your own judgment; if you think such a part is wrong, say so and ask. After a change, say exactly what you changed (the old wording and the new), run it once as the test, and say that the run has started and where to watch it.',
     ].filter(Boolean).join('\n');
 }
 
@@ -661,7 +722,8 @@ module.exports = {
     cap, clip, guessKind, noteOf, shortTitle,
     planPrompt, parsePlan, fallbackPlan, cleanSteps, cleanSchedule, jsonIn,
     scheduleFromText, scheduleDue, nextRun, scheduleWords, inQuietHours, minutesOf,
-    detectHandoff, jobShaped, planWorthShowing, planSentence,
+    repairPrompt, parseRepair,
+    detectHandoff, jobShaped, refersToExisting, planWorthShowing, planSentence,
     wantsPersist, parseCheck, workKind, CHECK_STEP, FIX_STEP,
     persona, stepPrompt, chatBrief, allowedLine,
     cleanDetails, parseNothingNew, designBlock, MAX_DETAILS, withoutDelivery,

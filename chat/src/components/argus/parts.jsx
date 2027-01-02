@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState } from 'react';
-import { ArrowRight, ChevronRight } from 'lucide-react';
+import { ArrowRight, ChevronRight, CornerDownLeft } from 'lucide-react';
 import { Status, StatusIcon, Tag } from './bits';
-import { STATUS_LABEL, approveJob, declineJob } from '../../utils/argus';
+import { STATUS_LABEL, approveJob, declineJob, sendChat, useArgus } from '../../utils/argus';
 
 /** What every screen may do: say something, try something, go somewhere. */
 export const ArgusUI = createContext(null);
@@ -136,5 +136,41 @@ export function Skeleton() {
                 {[0, 1, 2, 3].map(i => <div key={i} className="ag-skel" style={{ height: 44 }} />)}
             </div>
         </div>
+    );
+}
+
+/**
+ * Tell Argus about one automation or task in words: what to fix or change.
+ * The message carries what it is about, and the answer shows under Tasks.
+ */
+export function AskArgus({ about, placeholder = 'Tell Argus what to change or fix', suggestions = [], autoFocus = false, onSent }) {
+    const ui = useUI();
+    const [text, setText] = useState('');
+    const [busy, setBusy] = useState(false);
+    // Sent from where you are: while Argus is answering, the message waits its turn.
+    const send = (say) => {
+        const t = String(say || text).trim();
+        if (!t || busy) return;
+        setBusy(true);
+        ui.run(sendChat(t, null, false, about).then((r) => {
+            setText('');
+            if (onSent) onSent();
+            ui.say(r && r.queued ? 'Queued for Argus. The answer appears under Tasks.' : 'Sent to Argus. The answer appears under Tasks.', 'success');
+        })).finally(() => setBusy(false));
+    };
+    return (
+        <form className="ag-ask" onSubmit={(e) => { e.preventDefault(); send(); }}>
+            <div className="ag-ask-box">
+                <textarea className="ag-input" rows={2} value={text} maxLength={4000} autoFocus={autoFocus} placeholder={placeholder} aria-label={placeholder}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !('ontouchstart' in window)) { e.preventDefault(); send(); } }} />
+                <button type="submit" className="ag-btn" disabled={busy || !text.trim()}><CornerDownLeft strokeWidth={2} />Send</button>
+            </div>
+            {suggestions.length > 0 && (
+                <div className="ag-ask-sug">
+                    {suggestions.map(sg => <button key={sg} type="button" disabled={busy} onClick={() => send(sg)}>{sg}</button>)}
+                </div>
+            )}
+        </form>
     );
 }

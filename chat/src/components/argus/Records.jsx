@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArgusMark, Tag } from './bits';
-import { Empty, Head, Seg, useUI } from './parts';
+import { Empty, Head, Seg, Toggle, useUI } from './parts';
 import {
     T12, clearDone, clock, dayLabel, daysAgo, eraseAll, setPrefs, span,
 } from '../../utils/argus';
@@ -115,6 +115,24 @@ export function Preferences({ snap }) {
                             </div>
                         </div>
                         <p className="ag-soft ag-sm">Between {T12(prefs.quietFrom || '22:00')} and {T12(prefs.quietTo || '07:30')} tasks keep running, and approvals wait until morning.</p>
+                    </section>
+
+                    <section className="ag-card ag-form">
+                        <h3>When a task gets blocked</h3>
+                        <div className="ag-row" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
+                            <span>Argus looks into its own blocked tasks</span>
+                            <Toggle on={prefs.repair !== false} label="Argus looks into its own blocked tasks" onChange={(repair) => set({ repair })} />
+                        </div>
+                        <p className="ag-soft ag-sm">Argus works out why a step failed and what would get it going again: another try, a different route, or a question only you can answer.</p>
+                        {prefs.repair !== false && (
+                            <>
+                                <Seg label="Fixes" value={prefs.repairAsk === false ? 'auto' : 'ask'} onChange={(v) => set({ repairAsk: v !== 'auto' })}
+                                    options={[['ask', 'Suggest the fix and wait for me', 1], ['auto', 'Fix it without asking']]} />
+                                <p className="ag-soft ag-sm">{prefs.repairAsk === false
+                                    ? 'Argus applies its fix and runs the step again, up to two times per task, and tells you what it changed. Steps that need your approval still ask.'
+                                    : 'The fix is shown on the blocked task with an Apply button. Nothing changes until you press it.'}</p>
+                            </>
+                        )}
                     </section>
 
                     <section className="ag-card ag-form">

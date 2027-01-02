@@ -96,6 +96,8 @@ function create(deps) {
             ...(job.wait ? { wait: job.wait } : {}), ...(job.stuck ? { stuck: job.stuck } : {}), ...(job.was ? { was: job.was } : {}),
             ...(job.status === 'you' ? { approval: core.approvalFor(job, rules) } : {}),
             ...(job.resultNote ? { resultPreview: core.clip(job.resultNote, 240) } : {}),
+            ...(job.status === 'stuck' && job.suggest ? { suggest: { action: job.suggest.action, cause: job.suggest.cause, say: job.suggest.say, text: job.suggest.text, keep: !!job.suggest.keep } } : {}),
+            ...(Array.isArray(job.fixes) && job.fixes.length ? { fixes: job.fixes.slice(-4) } : {}),
             ...(job.persist ? { persist: { on: !!job.persist.on, round: job.persist.round || 0, max: job.persist.max || PERSIST_ROUNDS, done: !!job.persist.done } } : {}),
             artifactCount: (job.artifacts || []).length,
             createdAt: job.createdAt, updatedAt: job.updatedAt, ...(job.startedAt ? { startedAt: job.startedAt } : {}), ...(job.finishedAt ? { finishedAt: job.finishedAt } : {}),
@@ -154,7 +156,22 @@ function create(deps) {
             return names.filter(n => { const base = String(n).replace(/-\d+$/, ''); return base === n || !set.has(base); });
         } catch (_) { return []; }
     }
-    const scheduleView = s => ({
+    /** The runs of one automation, newest first: what the list and Argus itself go by. */
+    function runsOf(acct, s, max = 10) {
+        if (!acct || !acct.jobs) return [];
+        return [...acct.jobs.values()].filter(j => j.source && j.source.scheduleId === s.id)
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, max)
+            .map(j => ({
+                id: j.id, at: j.createdAt || j.updatedAt || 0, status: j.status,
+                state: j.status === 'done' ? (j.nothingNew ? 'quiet' : 'done') : j.status === 'stuck' ? 'stuck' : j.status === 'you' ? 'you' : 'open',
+                ...(j.status === 'done' && j.updatedAt && j.createdAt ? { seconds: Math.max(1, Math.round((j.updatedAt - j.createdAt) / 1000)) } : {}),
+                ...(j.status === 'stuck' && j.stuck ? { note: core.clip(j.stuck, 220) } : j.resultNote ? { note: core.clip(j.resultNote, 220) } : {}),
+            }));
+    }
+    const RUN_WORDS = { done: 'finished', quiet: 'nothing new', stuck: 'BLOCKED', you: 'waiting for approval', open: 'running' };
+    const scheduleView = (s, acct = null) => ({
+        ...(acct && acct.jobs ? { runs: runsOf(acct, s) } : {}),
+        ...(s.plan && Array.isArray(s.plan.steps) && s.plan.steps.length ? { steps: s.plan.steps.map(x => ({ t: x.t, k: x.k })) } : {}),
         id: s.id, text: s.text, time: s.time, days: s.days, every: s.every || 0, on: !!s.on, auto: !!s.auto,
         ...(s.lastRunAt ? { lastRunAt: s.lastRunAt } : {}), ...(s.lastJobId ? { lastJobId: s.lastJobId } : {}), nextAt: core.nextRun(s) || undefined,
         ...(s.from ? { from: s.from } : {}),
@@ -178,7 +195,7 @@ function create(deps) {
         return {
             me: { name: st.name || st.username || 'there', username: st.username || '' },
             summary: summaryOf(acct), jobs, rules: st.rules, kinds: core.KINDS, willAsk: willAsk(acct),
-            access: accessView(st), schedules: st.schedules.map(scheduleView), log: st.log.slice(0, 400),
+            access: accessView(st), schedules: st.schedules.map(x => scheduleView(x, acct)), log: st.log.slice(0, 400),
             prefs: st.prefs, models: modelNames(), chat: chatView(acct),
             usage: { jobs: st.usage.jobs, steps: st.usage.steps, seconds: st.usage.seconds, approvals: st.usage.approvals, since: st.usage.since },
         };
@@ -859,8 +876,10 @@ function create(deps) {
             job.status = 'stuck'; job.stuck = why;
             store.saveJob(acct, job, { now: true }); emitJob(acct, job); sync(acct.uid, 'jobs');
             addLog(acct, `Stopped at "${step.t}": ${why}`, 'own', job);
-            notice(acct, 'stuck', `"${job.short}" is blocked: ${why}`, job.id);
-            pushText(acct, `Blocked — ${job.title}\n${why}`, { job });
+            // Argus looks at its own blocked task first; the person hears of it
+            // with the fix (or the question) instead of a bare "Blocked".
+            if (canRepair(acct, job)) repairJob(acct, job).catch(e => { log.warn(`[Argus] ${job.short}: self-repair failed (${e.message})`); tellBlocked(acct, job); });
+            else tellBlocked(acct, job);
             return false;
         }
         step.status = 'done';
@@ -911,6 +930,58 @@ function create(deps) {
         }
         store.saveJob(acct, job, { now: true }); emitJob(acct, job); sync(acct.uid, 'jobs', 'usage');
         return true;
+    }
+
+    // ── Self-repair ───────────────────────────────────────────────────────
+    const REPAIR_TRIES = Math.max(0, Number(process.env.ARGUS_REPAIR_TRIES) || 2);
+    function tellBlocked(acct, job) {
+        if (!acct.jobs.has(job.id) || job.status !== 'stuck') return;
+        const extra = job.suggest && job.suggest.say ? ` ${job.suggest.say}` : '';
+        notice(acct, 'stuck', `"${job.short}" is blocked: ${job.stuck}${extra}`, job.id);
+        pushText(acct, `Blocked — ${job.title}\n${job.stuck}${extra ? `\n${extra.trim()}` : ''}`, { job });
+    }
+    const canRepair = (acct, job) => acct.state.prefs.repair !== false && REPAIR_TRIES > 0 && (job.repairTries || 0) < REPAIR_TRIES
+        && !(job.persist && job.at >= job.steps.length) && !((job.steps[job.at] || {}).declined);
+    /** Carry out what a diagnosis found. Returns false when there was nothing to carry out. */
+    function applyFix(acct, job, fix, by = 'own') {
+        if (!fix || job.status !== 'stuck' || !/^(retry|instruct)$/.test(fix.action)) return false;
+        job.repairTries = (job.repairTries || 0) + 1;
+        if (!Array.isArray(job.fixes)) job.fixes = [];
+        job.fixes.push({ t: fix.action === 'retry' ? 'Tried the step again.' : fix.text, say: fix.say || '', ts: Date.now(), by });
+        if (job.fixes.length > 8) job.fixes = job.fixes.slice(-8);
+        delete job.suggest;
+        addLog(acct, `${by === 'you' ? 'You applied the fix Argus suggested' : 'Argus corrected its own task'}: ${core.clip(fix.say || fix.text || 'tried again', 160)}`, by === 'you' ? 'you' : 'told', job);
+        if (fix.action === 'retry') actions.retry(acct, job);
+        else actions.reply(acct, job, fix.text, { keep: !!fix.keep, by: 'argus' });
+        return true;
+    }
+    async function repairJob(acct, job) {
+        const st = acct.state;
+        const step = job.steps[job.at] || {};
+        const sched = scheduleOf(acct, job);
+        job.live = { text: 'Looking into why this is blocked.', tools: [] };
+        emitJob(acct, job);
+        let fix = null;
+        try {
+            const r = await requestModelCompletion({
+                messages: [{ role: 'user', content: core.repairPrompt({ job, details: job.brief || (sched && sched.details) || '', why: job.stuck || step.error || '', result: step.result || '', scheduled: !!sched, tried: (job.fixes || []).map(f => f.t) }) }],
+                model: st.prefs.model || undefined, temperature: 0.2, maxTokens: 500, disableThinking: true, preferFree: true, waitMs: 30000,
+            });
+            fix = core.parseRepair(r && r.content);
+        } finally { job.live = null; }
+        if (!acct.jobs.has(job.id) || job.status !== 'stuck') return;
+        if (!fix) { emitJob(acct, job); tellBlocked(acct, job); return; }
+        job.suggest = { ...fix, at: Date.now() };
+        const fixable = /^(retry|instruct)$/.test(fix.action);
+        if (fixable && st.prefs.repairAsk === false) {
+            const say = fix.say || fix.cause;
+            if (applyFix(acct, job, fix, 'own')) { notice(acct, 'fix', `"${job.short}" was blocked. Argus is correcting it: ${say}`, job.id); return; }
+        }
+        store.saveJob(acct, job, { now: true }); emitJob(acct, job); sync(acct.uid, 'jobs');
+        if (fixable) {
+            notice(acct, 'stuck', `"${job.short}" is blocked. Argus suggests a fix: ${fix.say || fix.text}`, job.id);
+            pushText(acct, `Blocked — ${job.title}\n${job.stuck}\nSuggested fix: ${fix.say || fix.text}\nOpen the task to apply it.`, { job });
+        } else tellBlocked(acct, job);
     }
 
     function askApproval(acct, job, step) {
@@ -1072,14 +1143,15 @@ function create(deps) {
             start(acct, job);
         },
         /** What the person answers when a task is blocked: kept with the task, and the step runs again. */
-        reply(acct, job, text, { keep = false } = {}) {
+        reply(acct, job, text, { keep = false, by = 'you' } = {}) {
             if (job.status !== 'stuck') return false;
             const t = core.clip(String(text || '').trim(), 4000);
             if (t.length < 2) return false;
             if (!Array.isArray(job.replies)) job.replies = [];
-            job.replies.push({ t, ts: Date.now() });
+            job.replies.push({ t, ts: Date.now(), ...(by === 'argus' ? { by: 'argus' } : {}) });
             if (job.replies.length > 12) job.replies = job.replies.slice(-12);
-            addLog(acct, `You answered: ${core.clip(t.replace(/\s+/g, ' '), 140)}`, 'you', job);
+            if (by !== 'argus') addLog(acct, `You answered: ${core.clip(t.replace(/\s+/g, ' '), 140)}`, 'you', job);
+            delete job.suggest;
             // On a schedule the answer is needed by every run after this one too.
             const sched = keep ? scheduleOf(acct, job) : null;
             if (sched) {
@@ -1476,12 +1548,39 @@ function create(deps) {
 
     // ── the chat with Argus ───────────────────────────────────────────────
     const chatRuns = new Map();           // uid -> { ctl, text, tools }
-    async function chatTurn(acct, text, conversationId = null, { persist = false } = {}) {
+    // A plan made while chatting starts by itself: the conversation goes on,
+    // the task runs beside it and stops only where the permissions say so.
+    // (ARGUS_AUTO_START=0 brings back the Start button.)
+    async function startFromChat(acct, msg) {
+        if (process.env.ARGUS_AUTO_START === '0' || !msg || !msg.plan || msg.plan.on) return;
+        try {
+            const { job, schedule } = await startPlan(acct, msg);
+            const asks = (msg.plan.steps || []).some(x => core.needsApproval({ ...x, status: 'todo' }, acct.state.rules));
+            msg.t = schedule
+                ? `Added the automation "${msg.plan.title}" (${core.scheduleWords(schedule)}) and started its first run.`
+                : `Started "${job.title}": ${job.steps.length} step${job.steps.length === 1 ? '' : 's'}.${asks ? ' It will ask you before the steps that need your approval.' : ''}`;
+            store.saveState(acct);
+        } catch (e) { log.warn(`[Argus] a plan from the chat could not be started: ${e.message}`); }
+    }
+    function lastStateOf(acct, s) {
+        const r = runsOf(acct, s, 1)[0];
+        return r ? `${RUN_WORDS[r.state] || r.state}${r.note && r.state === 'stuck' ? ` (${core.clip(r.note, 140)})` : ''}` : '';
+    }
+    async function chatTurn(acct, text, conversationId = null, { persist = false, about = null } = {}) {
         const keepGoing = !!persist || core.wantsPersist(text);
         const st = acct.state;
         let attached = null;
         if (conversationId && st.access.chats !== 'off') attached = await conversationOf(acct, conversationId).catch(() => null);
-        store.addChat(acct, { r: 'me', t: text, ...(attached ? { context: { conversationId: attached.id, title: attached.title } } : {}) });
+        // What the message is about: named by the page (the box on an automation
+        // or a task), else read from the words.
+        let focus = null;
+        if (about && about.scheduleId) { const sc = st.schedules.find(x => x.id === String(about.scheduleId)); if (sc) focus = { kind: 'schedule', id: sc.id, title: sc.text, named: true }; }
+        else if (about && about.jobId) { const j = acct.jobs.get(String(about.jobId)); if (j) focus = { kind: 'job', id: j.id, title: j.title, named: true }; }
+        if (!focus) {
+            const hit = core.refersToExisting(text, { schedules: st.schedules, jobs: [...acct.jobs.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)) });
+            if (hit) focus = { kind: hit.kind, id: hit.id, title: hit.kind === 'schedule' ? (st.schedules.find(x => x.id === hit.id) || {}).text : hit.kind === 'job' ? (acct.jobs.get(hit.id) || {}).title : '' };
+        }
+        store.addChat(acct, { r: 'me', t: text, ...(attached ? { context: { conversationId: attached.id, title: attached.title } } : {}), ...(focus && focus.named ? { about: { kind: focus.kind, id: focus.id, title: core.clip(focus.title || '', 90) } } : {}) });
         const run = { ctl: new AbortController(), text: '', tools: [], plan: null };
         chatRuns.set(acct.uid, run);
         sync(acct.uid, 'chat');
@@ -1489,7 +1588,7 @@ function create(deps) {
 
         // Work, not a question: the plan is on screen in a second or two, without
         // a model turn deciding whether to plan (it tended to just do the work).
-        if (process.env.ARGUS_QUICK_PLAN !== '0' && core.jobShaped(text)) {
+        if (process.env.ARGUS_QUICK_PLAN !== '0' && !focus && core.jobShaped(text)) {
             try {
                 const p = await makePlan(acct, text, attached ? transcript(attached.messages, { maxChars: 5000 }) : '');
                 if (keepGoing) p.persist = true;
@@ -1497,6 +1596,7 @@ function create(deps) {
                     const plan = { id: store.newId(5), title: p.title, short: p.short, goal: text, steps: p.steps, ...(p.schedule ? { schedule: p.schedule } : {}), ...(keepGoing ? { persist: true } : {}), ...(attached ? { conversationId: attached.id } : {}) };
                     chatRuns.delete(acct.uid);
                     const msg = store.addChat(acct, { r: 'it', t: core.planSentence(plan, st.rules), plan });
+                    await startFromChat(acct, msg);
                     emit(acct.uid, { type: 'chat_done', message: { ...msg, plan: planView(acct, msg.plan) } });
                     sync(acct.uid, 'chat');
                     return;
@@ -1507,7 +1607,7 @@ function create(deps) {
         const al = core.allowance({ rules: st.rules, access: st.access, stepKind: null });
         const name = st.name || st.username || 'the user';
         const jobs = [...acct.jobs.values()].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-        const system = `${core.persona({ name, voice: st.prefs.voice, notes: st.notes })}\n\n${core.chatBrief({ name, jobs, rules: st.rules, al, schedules: st.schedules })}`;
+        const system = `${core.persona({ name, voice: st.prefs.voice, notes: st.notes })}\n\n${core.chatBrief({ name, jobs, rules: st.rules, al, schedules: st.schedules.map(x => ({ ...x, lastState: lastStateOf(acct, x) })) })}`;
         const history = st.chat.slice(-15, -1).map(m => ({
             role: m.r === 'me' ? 'user' : 'assistant',
             content: core.clip(`${m.t || ''}${m.plan ? `\n[You showed a plan: "${m.plan.title}" — ${m.plan.on ? 'the user started it' : m.plan.dropped ? 'the user discarded it' : 'waiting for the user to press Start'}]` : ''}`, 3000) || '(no text)',
@@ -1517,12 +1617,15 @@ function create(deps) {
         for (const m of history) { if (turns.length && turns[turns.length - 1].role === m.role) turns[turns.length - 1].content += `\n\n${m.content}`; else turns.push({ ...m }); }
         if (turns.length && turns[0].role === 'assistant') turns.shift();
         if (turns.length && turns[turns.length - 1].role === 'user') turns.pop();
+        const focusNote = focus && focus.id
+            ? `\n\n[${focus.named ? 'The user wrote this on the page of' : 'This reads as being about'} the existing ${focus.kind === 'schedule' ? 'automation' : 'task'} "${core.clip(focus.title || '', 120)}" (id ${focus.id}). Start with tasks(action="read", id="${focus.id}"), then do what was asked to THAT ${focus.kind === 'schedule' ? 'automation' : 'task'} with the tasks tool. Do not plan a new task for it.${focus.named ? '' : ' If the user clearly means something else, follow the user.'}]`
+            : focus ? '\n\n[This reads as being about an automation or task that already exists: call tasks(action="list") to find it, then work on it with the tasks tool. Do not plan a new task for it.]' : '';
         const ask = attached
-            ? `${text}\n\n[The user attached their chat "${attached.title}" (id ${attached.id}). Its latest messages, newest last — call chats with action "read" and this id for more:]\n${transcript(attached.messages, { maxChars: 9000 })}`
-            : text;
+            ? `${text}${focusNote}\n\n[The user attached their chat "${attached.title}" (id ${attached.id}). Its latest messages, newest last — call chats with action "read" and this id for more:]\n${transcript(attached.messages, { maxChars: 9000 })}`
+            : `${text}${focusNote}`;
         const argus = {
             mode: 'chat', al, label: 'Argus tasks', uid: acct.uid, persist: keepGoing,
-            force: ['plan_job', 'job_result', ...(al.chats !== 'off' ? ['chats'] : [])],
+            force: ['tasks', 'plan_job', 'job_result', ...(al.chats !== 'off' ? ['chats'] : [])],
             setPlan: (p) => { run.plan = p; },
             attached: attached ? { conversationId: attached.id, title: attached.title } : null,
         };
@@ -1541,6 +1644,7 @@ function create(deps) {
         const msg = store.addChat(acct, {
             r: 'it', t, ...(r.chips.length ? { chips: r.chips.slice(-24) } : {}), ...(run.plan ? { plan: run.plan } : {}), ...(error && !r.aborted ? { error: true } : {}),
         });
+        if (run.plan && !r.aborted) await startFromChat(acct, msg);
         emit(acct.uid, { type: 'chat_done', message: { ...msg, ...(msg.plan ? { plan: planView(acct, msg.plan) } : {}) } });
         sync(acct.uid, 'chat');
     }
@@ -1726,6 +1830,7 @@ function create(deps) {
 
     // ── Argus's own tools ─────────────────────────────────────────────────
     const A = ctx => (ctx && ctx._req && ctx._req.argus) || null;
+    let changeSchedule = () => { throw new Error('Argus is still starting.'); };   // set with the routes
     const acctOfCtx = async (ctx) => { const a = A(ctx); return a ? store.load(a.uid) : null; };
 
     function registerTools(tools) {
@@ -1849,6 +1954,157 @@ function create(deps) {
                     ...(plan.schedule ? { schedule: core.scheduleWords(plan.schedule) } : {}),
                     note: 'The plan is on screen with Start and Discard buttons. Reply with ONE short sentence (for example how often it will ask for approval). Do not list the steps and do not start the work.',
                 };
+            },
+        });
+
+        // The automations and tasks that already exist, for Argus to look at and
+        // put right when the user asks in words ("fix the news report task").
+        tools.registerTool({
+            name: 'tasks',
+            build(ctx) {
+                const a = A(ctx);
+                if (!a || a.mode !== 'chat') return null;
+                return {
+                    type: 'function',
+                    function: {
+                        name: 'tasks',
+                        description: 'Look at, change, test and unblock the user\'s EXISTING Argus automations (tasks that repeat on a schedule) and tasks. Use it whenever the user talks about one that is already there: fix it, change what it does or when it runs, pause it, run it now, find out why it is blocked.\n\naction "list": every automation and the recent tasks with ids and state. "read" (id): an automation\'s task line, details (its full instructions), schedule, steps and last runs with what blocked them; or a task\'s steps and outcomes. "change" (id of an automation): set any of text, details (whole new text), edits [{find, replace}] inside the details, append (added to the details), time "HH:MM", days [0-6, 0 = Sunday], every (minutes, 0 = once a day), on, auto (run without asking), output_name, formats ["pdf","html"]. "run" (id of an automation): start one run now, the way to test a change. "retry" (id of a blocked task): run its blocked step again. "reply" (id of a blocked task, text): give it the answer it asked for and continue; keep true also adds the answer to its automation for later runs. "pause" / "resume" (id). Deleting is the user\'s: say where (Automations, the bin icon).',
+                        parameters: {
+                            type: 'object',
+                            properties: {
+                                action: { type: 'string', enum: ['list', 'read', 'change', 'run', 'retry', 'reply', 'pause', 'resume'] },
+                                id: { type: 'string', description: 'Id of the automation or task (from list), or words from its name.' },
+                                text: { type: 'string', description: 'change: the new one-line task. reply: the answer for the blocked task.' },
+                                details: { type: 'string', description: 'change: the complete new details.' },
+                                edits: { type: 'array', items: { type: 'object', properties: { find: { type: 'string' }, replace: { type: 'string' } } }, description: 'change: exact pieces of the details to replace.' },
+                                append: { type: 'string', description: 'change: text added at the end of the details.' },
+                                time: { type: 'string' }, days: { type: 'array', items: { type: 'number' } }, every: { type: 'number' },
+                                on: { type: 'boolean' }, auto: { type: 'boolean' }, keep: { type: 'boolean' },
+                                output_name: { type: 'string' }, formats: { type: 'array', items: { type: 'string' } },
+                            },
+                            required: ['action'],
+                        },
+                    },
+                };
+            },
+            async execute(args, ctx) {
+                const acct = await acctOfCtx(ctx);
+                if (!acct) return { error: 'tasks is only available to Argus.' };
+                const st = acct.state;
+                const a = args || {};
+                const action = String(a.action || (a.id ? 'read' : 'list')).toLowerCase();
+                const jobsByAge = [...acct.jobs.values()].sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0));
+                const schedLine = (s) => ({ id: s.id, kind: 'automation', task: core.clip(s.text, 160), runs: core.scheduleWords(s), on: !!s.on, asksFirst: !s.auto, ...(lastStateOf(acct, s) ? { lastRun: lastStateOf(acct, s) } : { lastRun: 'has not run yet' }) });
+                const jobLine = (j) => ({ id: j.id, kind: 'task', title: core.clip(j.title, 120), status: core.STATUS_LABEL[j.status] || j.status, ...(j.source && j.source.scheduleId ? { ofAutomation: j.source.scheduleId } : {}), ...(j.status === 'stuck' && j.stuck ? { blockedBecause: core.clip(j.stuck, 300) } : {}) });
+                const listing = () => ({ automations: st.schedules.map(schedLine), tasks: jobsByAge.slice(0, 14).map(jobLine) });
+                if (action === 'list') return { success: true, ...listing() };
+                const want = String(a.id || a.name || a.title || '').trim();
+                const low = want.toLowerCase();
+                const words = low.split(/\s+/).filter(w => w.length > 2);
+                const fuzzy = (t) => { const x = String(t || '').toLowerCase(); return words.length ? words.filter(w => x.includes(w)).length / words.length : 0; };
+                let sched = st.schedules.find(x => x.id === want) || null;
+                let job = sched ? null : (acct.jobs.get(want) || null);
+                if (!sched && !job && words.length) {
+                    const sc = st.schedules.map(x => ({ x, f: fuzzy(`${x.text} ${(x.output && x.output.name) || ''}`) })).sort((p, q) => q.f - p.f)[0];
+                    const jb = jobsByAge.map(x => ({ x, f: fuzzy(`${x.title} ${x.short || ''}`) })).sort((p, q) => q.f - p.f)[0];
+                    const wantsJob = /^(retry|reply)$/.test(action);
+                    if (!wantsJob && sc && sc.f >= 0.5 && (!jb || sc.f >= jb.f)) sched = sc.x;
+                    else if (jb && jb.f >= 0.5) job = jb.x;
+                    else if (sc && sc.f >= 0.5) sched = sc.x;
+                }
+                if (!sched && !job) return { success: false, error: want ? `Nothing here is called "${core.clip(want, 80)}". Use an id from this list.` : 'Say which one: pass an id from this list.', ...listing() };
+                // A blocked run stands for its automation when the automation is what gets changed.
+                if (job && !sched && /^(change|run|pause|resume)$/.test(action) && job.source && job.source.scheduleId) sched = st.schedules.find(x => x.id === job.source.scheduleId) || null;
+                if (sched && !job && /^(retry|reply)$/.test(action)) job = jobsByAge.find(j => j.source && j.source.scheduleId === sched.id && j.status === 'stuck') || null;
+                const budget = Math.max(4000, Math.min((ctx && ctx.resultBudgetChars) || 12000, 24000));
+                const readSched = (s) => {
+                    const runs = runsOf(acct, s, 5);
+                    const lastJob = runs[0] ? acct.jobs.get(runs[0].id) : null;
+                    return {
+                        success: true, kind: 'automation', id: s.id, task: s.text, runs: core.scheduleWords(s), time: s.time, days: s.days, every: s.every || 0, on: !!s.on, asksFirst: !s.auto,
+                        ...(s.details ? { details: core.clip(s.details, budget) } : { details: '(none: the one-line task is all it has)' }),
+                        ...(s.template && s.template.code ? { designTemplate: `${s.template.name || 'template.html'} (${Math.round(s.template.code.length / 1024)} KB; its look is kept, changed only by the user)` } : {}),
+                        ...(s.output && s.output.name ? { resultFile: `${s.output.name} as ${(s.output.formats || ['pdf']).join(' + ')}` } : {}),
+                        ...(s.plan && Array.isArray(s.plan.steps) ? { steps: s.plan.steps.map((x, i) => `${i + 1}. ${x.t}`) } : { steps: '(planned at the next run)' }),
+                        lastRuns: runs.map(r => ({ task: r.id, when: new Date(r.at).toISOString().slice(0, 16).replace('T', ' '), outcome: RUN_WORDS[r.state] || r.state, ...(r.note ? { note: r.note } : {}) })),
+                        ...(lastJob ? { lastRunSteps: lastJob.steps.map((x, i) => ({ step: i + 1, text: core.clip(x.t, 140), status: x.status || 'todo', ...(x.note ? { outcome: core.clip(x.note, 300) } : {}), ...(x.error ? { error: core.clip(x.error, 300) } : {}) })) } : {}),
+                        workFolder: `argus-s-${s.id} (kept between runs)`,
+                        next: 'change what is wrong (action "change"), then action "run" to test it; job_result reads a run in full.',
+                    };
+                };
+                const readJob = (j) => ({
+                    success: true, kind: 'task', id: j.id, title: j.title, status: core.STATUS_LABEL[j.status] || j.status, asked: core.clip(j.goal, 800),
+                    ...(j.source && j.source.scheduleId ? { ofAutomation: j.source.scheduleId } : {}),
+                    ...(j.stuck ? { blockedBecause: j.stuck } : {}),
+                    ...(j.suggest ? { ownDiagnosis: { cause: j.suggest.cause, suggested: j.suggest.action, text: j.suggest.text } } : {}),
+                    steps: j.steps.map((x, i) => ({ step: i + 1, text: core.clip(x.t, 160), status: x.status || 'todo', ...(x.note ? { outcome: core.clip(x.note, 400) } : {}), ...(x.error ? { error: core.clip(x.error, 300) } : {}) })),
+                    ...(j.status === 'stuck' ? { next: j.source && j.source.scheduleId ? 'A run of an automation: change the automation (action "change" with its id) and start a new run, or reply / retry this one.' : 'reply with what it needs (action "reply"), or retry.' } : {}),
+                });
+                try {
+                    if (action === 'read') return sched ? readSched(sched) : readJob(job);
+                    if (action === 'change') {
+                        if (!sched) return { success: false, error: 'Only an automation can be changed this way. For a single task: reply (give it what it needs) or retry.', ...(job ? { task: jobLine(job) } : {}) };
+                        const b = {};
+                        if (typeof a.text === 'string' && a.text.trim()) b.text = a.text;
+                        let details = typeof a.details === 'string' ? a.details : null;
+                        const missed = [];
+                        if (Array.isArray(a.edits) && a.edits.length) {
+                            let d = details != null ? details : (sched.details || '');
+                            for (const e of a.edits.slice(0, 20)) {
+                                const find = String((e && e.find) || '');
+                                if (!find) continue;
+                                if (d.includes(find)) d = d.split(find).join(String((e && e.replace) || '')); else missed.push(core.clip(find, 80));
+                            }
+                            details = d;
+                        }
+                        if (typeof a.append === 'string' && a.append.trim()) details = `${details != null ? details : (sched.details || '')}\n\n${a.append.trim()}`.trim();
+                        if (missed.length && details === (sched.details || '')) return { success: false, error: `These pieces are not in the details, so nothing was changed: ${missed.map(m => `"${m}"`).join(', ')}. Read the automation and copy the text exactly.` };
+                        if (details != null) b.details = details;
+                        for (const k of ['time', 'days', 'every', 'on', 'auto']) if (a[k] != null) b[k] = a[k];
+                        if (a.output_name || a.formats) b.output = { name: a.output_name || (sched.output && sched.output.name) || '', formats: a.formats || (sched.output && sched.output.formats) || ['pdf'] };
+                        if (!Object.keys(b).length) return { success: false, error: 'Nothing to change was given. Pass text, details, edits, append, time, days, every, on, auto, output_name or formats.' };
+                        const before = { text: sched.text, details: sched.details || '', when: core.scheduleWords(sched), on: !!sched.on, auto: !!sched.auto };
+                        changeSchedule(acct, sched, b);
+                        const changed = [];
+                        if (sched.text !== before.text) changed.push('task line');
+                        if ((sched.details || '') !== before.details) changed.push(`details (${before.details.length} → ${(sched.details || '').length} characters)`);
+                        if (core.scheduleWords(sched) !== before.when) changed.push(`schedule: ${core.scheduleWords(sched)}`);
+                        if (!!sched.on !== before.on) changed.push(sched.on ? 'switched on' : 'paused');
+                        if (!!sched.auto !== before.auto) changed.push(sched.auto ? 'runs without asking' : 'asks first');
+                        if (b.output) changed.push('result file');
+                        if (!changed.length) return { success: true, changed: [], note: 'It already was like that; nothing changed.' };
+                        addLog(acct, `Argus changed the automation "${core.clip(sched.text, 80)}" as you asked: ${changed.join(', ')}`, 'told');
+                        return { success: true, id: sched.id, changed, ...(missed.length ? { notFound: missed } : {}), next: 'Tell the user exactly what you changed (old wording → new). action "run" starts one run now as the test.' };
+                    }
+                    if (action === 'pause' || action === 'resume') {
+                        if (sched) { changeSchedule(acct, sched, { on: action === 'resume' }); addLog(acct, `Argus ${action === 'resume' ? 'switched on' : 'paused'} the automation "${core.clip(sched.text, 80)}" as you asked`, 'told'); return { success: true, id: sched.id, on: !!sched.on }; }
+                        if (job.status === 'done') return { success: false, error: 'That task is finished.' };
+                        actions[action](acct, job); emitJob(acct, job);
+                        return { success: true, id: job.id, status: core.STATUS_LABEL[job.status] || job.status };
+                    }
+                    if (action === 'run') {
+                        if (!sched) return { success: false, error: 'Only an automation can be run again. For a blocked task use retry or reply.' };
+                        const open = jobsByAge.find(j => j.source && j.source.scheduleId === sched.id && /^(work|wait|plan)$/.test(j.status));
+                        if (open) return { success: false, error: `A run of it is still going (task ${open.id}).`, task: jobLine(open) };
+                        const made = await runSchedule(acct, sched, { manual: true });
+                        if (!made) return { success: false, error: 'It is already starting.' };
+                        return { success: true, started: made.id, title: made.title, steps: made.steps.map((x, i) => `${i + 1}. ${x.t}`), note: `The run has started as task ${made.id}; it takes minutes and shows under Tasks. Tell the user it is running and stop here: do not wait for it.${sched.auto ? '' : ' Steps that need approval will ask the user first.'}` };
+                    }
+                    if (action === 'retry' || action === 'reply') {
+                        if (!job) return { success: false, error: 'No blocked task was found for that. List the tasks first.' };
+                        if (job.status !== 'stuck') return { success: false, error: `That task is not blocked (it is ${core.STATUS_LABEL[job.status] || job.status}).` };
+                        if (action === 'reply') {
+                            const text = String(a.text || '').trim();
+                            if (text.length < 2) return { success: false, error: 'Pass text: what the task asked for.' };
+                            actions.reply(acct, job, text, { keep: !!a.keep });
+                        } else actions.retry(acct, job);
+                        emitJob(acct, job);
+                        return { success: true, id: job.id, status: core.STATUS_LABEL[job.status] || job.status, note: 'It is running again and shows under Tasks. Tell the user and stop here.' };
+                    }
+                    return { success: false, error: 'action must be list, read, change, run, retry, reply, pause or resume.' };
+                } catch (e) {
+                    return { success: false, error: e.message };
+                }
             },
         });
 
@@ -2118,6 +2374,14 @@ function create(deps) {
                 res.json({ job: jobLite(acct, job, { live: true }) });
             }));
         }
+        // The fix Argus suggested for a blocked task: carry it out, or put it aside.
+        app.post('/api/argus/jobs/:id/fix', requireAuth, wrap((req, res, acct) => {
+            const job = jobOf(acct, req);
+            if (!job.suggest) throw bad('There is no suggested fix for this task.', 409);
+            if (req.body && req.body.apply === false) { delete job.suggest; store.saveJob(acct, job, { now: true }); emitJob(acct, job); }
+            else if (!applyFix(acct, job, job.suggest, 'you')) throw bad('This suggestion cannot be applied by itself. Answer the question in the box instead.', 409);
+            res.json({ job: jobLite(acct, job) });
+        }));
         app.post('/api/argus/jobs/:id/reply', requireAuth, wrap((req, res, acct) => {
             const job = jobOf(acct, req);
             const b = req.body || {};
@@ -2285,12 +2549,9 @@ function create(deps) {
             store.saveState(acct, { now: true });
             addLog(acct, `New schedule: ${made.text} (${core.scheduleWords(made)})`, 'you');
             sync(acct.uid, 'schedules');
-            res.json({ schedules: acct.state.schedules.map(scheduleView) });
+            res.json({ schedules: acct.state.schedules.map(x => scheduleView(x, acct)) });
         }));
-        const schedOf = (acct, req) => { const s = acct.state.schedules.find(x => x.id === String(req.params.id)); if (!s) throw bad('This schedule is no longer here.', 404); return s; };
-        app.put('/api/argus/schedules/:id', requireAuth, wrap((req, res, acct) => {
-            const s = schedOf(acct, req);
-            const b = req.body || {};
+        changeSchedule = (acct, s, b) => {
             const c = cleanSched(b, s);
             if (b.text != null && c.text !== s.text) { if (!c.text || c.text.length < 4) throw bad('Say what the task is.'); delete s.plan; }
             Object.assign(s, c);
@@ -2305,9 +2566,16 @@ function create(deps) {
             if (b.output !== undefined) { const o = cleanOutput(b.output); if (o) s.output = o; else delete s.output; }
             if (b.on != null) { s.on = !!b.on; if (s.on) s.createdAt = Date.now(); }
             if (b.auto != null) s.auto = !!b.auto;
+            if (b.replan) delete s.plan;
             store.saveState(acct, { now: true });
             sync(acct.uid, 'schedules');
-            res.json({ schedules: acct.state.schedules.map(scheduleView) });
+            return s;
+        };
+        const schedOf = (acct, req) => { const s = acct.state.schedules.find(x => x.id === String(req.params.id)); if (!s) throw bad('This schedule is no longer here.', 404); return s; };
+        app.put('/api/argus/schedules/:id', requireAuth, wrap((req, res, acct) => {
+            const s = schedOf(acct, req);
+            changeSchedule(acct, s, req.body || {});
+            res.json({ schedules: acct.state.schedules.map(x => scheduleView(x, acct)) });
         }));
         // The design template itself, to look at or keep (the list carries only its name and size).
         app.get('/api/argus/schedules/:id/template', requireAuth, wrap((req, res, acct) => {
@@ -2325,7 +2593,7 @@ function create(deps) {
             const runs = [...acct.jobs.values()].filter(j => j.source && j.source.scheduleId === s.id);
             if (!runs.length) { try { await sandbox.deleteWorkspaceBucketByOwner(sandbox.workspaceOwnerDir(acct.uid), `argus-s-${s.id}`); } catch (_) { /* never made */ } }
             sync(acct.uid, 'schedules');
-            res.json({ schedules: acct.state.schedules.map(scheduleView) });
+            res.json({ schedules: acct.state.schedules.map(x => scheduleView(x, acct)) });
         }));
         app.post('/api/argus/schedules/:id/run', requireAuth, wrap(async (req, res, acct) => {
             const s = schedOf(acct, req);
@@ -2345,6 +2613,8 @@ function create(deps) {
             if (typeof b.model === 'string') p.model = b.model && modelNames().includes(b.model) ? b.model : '';
             if (['', 'off', 'low', 'medium', 'high', 'xhigh'].includes(b.effort)) p.effort = b.effort;
             if (['theme', 'argus'].includes(b.skin)) p.skin = b.skin;
+            if (typeof b.repair === 'boolean') p.repair = b.repair;
+            if (typeof b.repairAsk === 'boolean') p.repairAsk = b.repairAsk;
             store.saveState(acct);
             sync(acct.uid, 'prefs');
             res.json({ prefs: p, me: { name: st.name || st.username || 'there', username: st.username || '' } });
@@ -2356,7 +2626,7 @@ function create(deps) {
             if (!text) throw bad('Write a message.');
             if (text.length > 20000) throw bad('That message is too long. Attach the chat or a file instead.');
             if (chatRuns.has(acct.uid)) return res.status(409).json({ busy: true, error: 'Argus is still answering.' });
-            chatTurn(acct, text, req.body && req.body.conversationId ? String(req.body.conversationId) : null, { persist: !!(req.body && req.body.persist) }).catch((e) => {
+            chatTurn(acct, text, req.body && req.body.conversationId ? String(req.body.conversationId) : null, { persist: !!(req.body && req.body.persist), about: (req.body && req.body.about) || null }).catch((e) => {
                 chatRuns.delete(acct.uid);
                 log.error(`[Argus] chat turn failed: ${e.stack || e.message}`);
                 const msg = store.addChat(acct, { r: 'it', t: `That did not work: ${e.message}`, error: true });

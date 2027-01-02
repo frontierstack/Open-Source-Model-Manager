@@ -20,7 +20,7 @@ import { loadSnapshot, useArgus, wantSnapshot } from '../../utils/argus';
 const NAV = [
     ['overview', 'Overview', LayoutDashboard],
     ['tasks', 'Tasks', ListChecks],
-    ['schedules', 'Schedules', CalendarClock],
+    ['schedules', 'Automations', CalendarClock],
     ['permissions', 'Permissions', ShieldCheck],
     ['connections', 'Connections', Plug],
     ['activity', 'Activity', ActivityIcon],
